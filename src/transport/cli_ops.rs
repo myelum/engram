@@ -1,0 +1,301 @@
+//! Operator CLI commands (`init`, `status`, `check`, `backup`, `restore`, `migrate`, `revoke`)
+//! and bounded stdin/stdout helpers (never exposed over MCP, `ARCHITECTURE.md:59`).
+
+use std::fs;
+use std::io::{self, IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use serde_json::json;
+
+use crate::app::{AppDispatcher, Capabilities, Clock, SystemClock};
+use crate::contract::{
+    ChangeOp, DomainError, EnvelopeOk, ErrorCode, MAX_INPUT_BYTES, WIRE_VERSION,
+    canonical_to_serde_value, encode_envelope_with_lf, format_error_envelope,
+    parse_positive_decimal_id, parse_strict_json,
+};
+use crate::source::git::inspect_git_worktree;
+use crate::store::ledger::LedgerStore;
+use crate::store::migrations::{run_operator_migrate, run_operator_restore};
+use crate::store::{
+    ProjectPaths, build_project_paths, compute_project_key, compute_root_id, resolve_data_dir,
+    resolve_registered_root,
+};
+
+/// Writes exact bytes to stdout and flushes.
+pub fn write_stdout(text: &str) {
+    let mut out = io::stdout().lock();
+    let _ = out.write_all(text.as_bytes());
+    let _ = out.flush();
+}
+
+/// Writes a compact diagnostic code line to stderr (never echoes request bodies or secrets).
+pub fn write_stderr_code(code: &str, msg: &str) {
+    let mut err = io::stderr().lock();
+    let _ = writeln!(err, "engram[{code}]: {msg}");
+}
+
+/// Emits a domain error envelope on stdout and returns its stable exit code.
+pub fn emit_domain_error(err: &DomainError) -> ExitCode {
+    let envelope = format_error_envelope(err, None);
+    write_stdout(&envelope);
+    ExitCode::from(err.code.exit_code())
+}
+
+/// Emits an operator success envelope on stdout and returns exit 0.
+pub fn emit_ok_json(data: serde_json::Value) -> ExitCode {
+    let env = EnvelopeOk {
+        v: WIRE_VERSION,
+        ok: true,
+        data,
+        truncated: false,
+    };
+    match encode_envelope_with_lf(&env) {
+        Ok((s, _)) => {
+            write_stdout(&s);
+            ExitCode::SUCCESS
+        }
+        Err(_) => emit_domain_error(&DomainError::new(
+            ErrorCode::InternalError,
+            "failed encoding operator response",
+        )),
+    }
+}
+
+/// Reads bounded stdin bytes up to `MAX_INPUT_BYTES + 1` (rejects oversize payloads cleanly).
+pub fn read_bounded_stdin() -> Result<Vec<u8>, DomainError> {
+    let mut buf = Vec::new();
+    let stdin = io::stdin();
+    let mut handle = stdin.lock().take((MAX_INPUT_BYTES + 1) as u64);
+    handle
+        .read_to_end(&mut buf)
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed reading stdin"))?;
+    if buf.len() > MAX_INPUT_BYTES {
+        return Err(DomainError::new(
+            ErrorCode::InvalidInput,
+            "stdin input exceeds 64 KiB limit",
+        ));
+    }
+    Ok(buf)
+}
+
+/// Reads optional `changes[]` JSON array from stdin for `engram commit` (empty if TTY or blank).
+pub fn read_commit_changes_stdin(empty_flag: bool) -> Result<Vec<ChangeOp>, DomainError> {
+    if empty_flag || io::stdin().is_terminal() {
+        return Ok(Vec::new());
+    }
+    let bytes = read_bounded_stdin()?;
+    let trimmed = bytes
+        .iter()
+        .copied()
+        .skip_while(u8::is_ascii_whitespace)
+        .count();
+    if trimmed == 0 {
+        return Ok(Vec::new());
+    }
+    let ast = parse_strict_json(&bytes).map_err(|_| {
+        DomainError::new(
+            ErrorCode::InvalidInput,
+            "stdin changes must be valid strict JSON (no duplicate keys, depth <= 12)",
+        )
+    })?;
+    let val = canonical_to_serde_value(&ast);
+    serde_json::from_value::<Vec<ChangeOp>>(val).map_err(|_| {
+        DomainError::new(
+            ErrorCode::InvalidInput,
+            "stdin changes must be a JSON array of valid change objects",
+        )
+    })
+}
+
+/// Resolves bound registered `ProjectPaths` from explicit `--root` or current working directory.
+pub fn resolve_bound_paths(explicit_root: Option<&Path>) -> Result<ProjectPaths, DomainError> {
+    let data_dir = resolve_data_dir()?;
+    let target = match explicit_root {
+        Some(p) => p.to_path_buf(),
+        None => std::env::current_dir()
+            .map_err(|_| DomainError::new(ErrorCode::IoError, "cannot read current directory"))?,
+    };
+    resolve_registered_root(&data_dir, &target)
+}
+
+/// Operator `engram init [--root DIR]`.
+pub fn cmd_init(root_arg: Option<PathBuf>) -> ExitCode {
+    let res = (|| -> Result<serde_json::Value, DomainError> {
+        let data_dir = resolve_data_dir()?;
+        let target = match root_arg {
+            Some(p) => p,
+            None => std::env::current_dir().map_err(|_| {
+                DomainError::new(ErrorCode::IoError, "cannot read current directory")
+            })?,
+        };
+        let canonical_root = fs::canonicalize(&target).map_err(|_| {
+            DomainError::new(ErrorCode::NotFound, "init root directory does not exist")
+        })?;
+        if !canonical_root.is_dir() {
+            return Err(DomainError::new(
+                ErrorCode::InvalidInput,
+                "init --root must be a directory",
+            ));
+        }
+        let git_info = inspect_git_worktree(&canonical_root);
+        let project_key = compute_project_key(git_info.common_dir.as_deref(), &canonical_root);
+        let root_id = compute_root_id(&canonical_root);
+        let paths = build_project_paths(data_dir, project_key, root_id.clone(), canonical_root);
+        let now = SystemClock.now_utc_secs();
+        let (project_id, head, created) = LedgerStore::init_or_register_root(&paths, now)?;
+        Ok(json!({
+            "projectId": project_id,
+            "rootId": root_id,
+            "head": head,
+            "created": created
+        }))
+    })();
+    match res {
+        Ok(val) => emit_ok_json(val),
+        Err(err) => emit_domain_error(&err),
+    }
+}
+
+/// Operator `engram status [--root DIR]`.
+pub fn cmd_status(root_arg: Option<&Path>) -> ExitCode {
+    let res = (|| -> Result<serde_json::Value, DomainError> {
+        let paths = resolve_bound_paths(root_arg)?;
+        let store = LedgerStore::open(paths)?;
+        let st = store.status(SystemClock.now_utc_secs())?;
+        serde_json::to_value(st)
+            .map_err(|_| DomainError::new(ErrorCode::InternalError, "status serialize failed"))
+    })();
+    match res {
+        Ok(val) => emit_ok_json(val),
+        Err(err) => emit_domain_error(&err),
+    }
+}
+
+/// Operator `engram check [--root DIR]`.
+pub fn cmd_check(root_arg: Option<&Path>) -> ExitCode {
+    let res = (|| -> Result<serde_json::Value, DomainError> {
+        let paths = resolve_bound_paths(root_arg)?;
+        let store = LedgerStore::open(paths)?;
+        let verified_snapshots = store.deep_check()?;
+        Ok(json!({
+            "integrity": "ok",
+            "verifiedSnapshots": verified_snapshots
+        }))
+    })();
+    match res {
+        Ok(val) => emit_ok_json(val),
+        Err(err) => emit_domain_error(&err),
+    }
+}
+
+/// Operator `engram backup --out FILE [--root DIR]`.
+pub fn cmd_backup(root_arg: Option<&Path>, out_file: &Path) -> ExitCode {
+    let res = (|| -> Result<serde_json::Value, DomainError> {
+        let paths = resolve_bound_paths(root_arg)?;
+        let store = LedgerStore::open(paths)?;
+        store.backup(out_file)?;
+        Ok(json!({
+            "backupPath": out_file.to_string_lossy(),
+            "ledgerOnly": true
+        }))
+    })();
+    match res {
+        Ok(val) => emit_ok_json(val),
+        Err(err) => emit_domain_error(&err),
+    }
+}
+
+/// Operator `engram restore --from BACKUP --dest-dir NEW_DIR`.
+pub fn cmd_restore(from_backup: &Path, dest_dir: &Path) -> ExitCode {
+    match run_operator_restore(from_backup, dest_dir, SystemClock.now_utc_secs()) {
+        Ok(new_epoch) => emit_ok_json(json!({
+            "destDir": dest_dir.to_string_lossy(),
+            "newEpoch": new_epoch.to_string()
+        })),
+        Err(err) => emit_domain_error(&err),
+    }
+}
+
+/// Operator `engram migrate --backup-dir DIR [--root DIR]`.
+pub fn cmd_migrate(root_arg: Option<&Path>, backup_dir: &Path) -> ExitCode {
+    let res = (|| -> Result<serde_json::Value, DomainError> {
+        let paths = resolve_bound_paths(root_arg)?;
+        let (applied, backup_path) = run_operator_migrate(
+            &paths.ledger_db,
+            &paths.maintenance_lock,
+            backup_dir,
+            SystemClock.now_utc_secs(),
+        )?;
+        Ok(json!({
+            "appliedMigrations": applied,
+            "backupPath": backup_path
+        }))
+    })();
+    match res {
+        Ok(val) => emit_ok_json(val),
+        Err(err) => emit_domain_error(&err),
+    }
+}
+
+/// Operator `engram revoke --story ID --expect-claim FENCE --confirm [--root DIR]`.
+pub fn cmd_revoke(
+    root_arg: Option<&Path>,
+    story: &str,
+    expect_claim: &str,
+    confirm: bool,
+) -> ExitCode {
+    if !confirm {
+        return emit_domain_error(&DomainError::new(
+            ErrorCode::InvalidInput,
+            "revoke requires explicit --confirm flag",
+        ));
+    }
+    let res = (|| -> Result<serde_json::Value, DomainError> {
+        let claim_id = parse_positive_decimal_id(expect_claim, "expect-claim")?;
+        let paths = resolve_bound_paths(root_arg)?;
+        let mut store = LedgerStore::open(paths)?;
+        let event_id = store.operator_revoke(story, claim_id, SystemClock.now_utc_secs())?;
+        Ok(json!({
+            "eventId": event_id.to_string(),
+            "story": story,
+            "revokedClaimId": claim_id.to_string()
+        }))
+    })();
+    match res {
+        Ok(val) => emit_ok_json(val),
+        Err(err) => emit_domain_error(&err),
+    }
+}
+
+/// Launches the stdio MCP `2025-06-18` server bound to one registered root for its lifetime.
+pub fn cmd_mcp(root_arg: Option<&Path>, allow_cache_refresh: bool, allow_write: bool) -> ExitCode {
+    let paths = match resolve_bound_paths(root_arg) {
+        Ok(p) => p,
+        Err(err) => {
+            write_stderr_code("startup", &err.message);
+            return ExitCode::from(err.code.exit_code());
+        }
+    };
+    let caps = Capabilities {
+        allow_cache_refresh,
+        allow_write,
+    };
+    let mut dispatcher = match AppDispatcher::open(paths, caps, Arc::new(SystemClock)) {
+        Ok(d) => d,
+        Err(err) => {
+            write_stderr_code("startup", &err.message);
+            return ExitCode::from(err.code.exit_code());
+        }
+    };
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    if let Err(err) =
+        crate::transport::mcp::run_stdio_loop(&mut dispatcher, stdin.lock(), stdout.lock())
+    {
+        write_stderr_code("mcp_io", &err.to_string());
+        return ExitCode::from(ErrorCode::IoError.exit_code());
+    }
+    ExitCode::SUCCESS
+}
