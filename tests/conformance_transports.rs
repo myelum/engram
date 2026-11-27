@@ -183,6 +183,16 @@ fn golden_cli_and_mcp_yield_byte_identical_envelopes_and_enforce_capabilities() 
     }));
     assert_eq!(init_r["result"]["protocolVersion"], "2025-06-18");
 
+    // Calls between initialize and notifications/initialized must still fail with -32002!
+    let pre_ready = mcp.send(json!({"jsonrpc":"2.0","id":11,"method":"tools/list"}));
+    assert_eq!(pre_ready["error"]["code"], -32002);
+    // Duplicate initialize must fail with -32600!
+    let dup_init = mcp.send(json!({
+        "jsonrpc":"2.0","id":12,"method":"initialize",
+        "params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}
+    }));
+    assert_eq!(dup_init["error"]["code"], -32600);
+
     // Null JSON-RPC id must be rejected with -32600.
     let null_id = mcp.send(json!({"jsonrpc":"2.0","id":null,"method":"ping"}));
     assert_eq!(null_id["error"]["code"], -32600);
@@ -239,7 +249,12 @@ fn golden_cli_and_mcp_yield_byte_identical_envelopes_and_enforce_capabilities() 
 
     // Launch MCP with --allow-cache-refresh ONLY: exposes engram_index (12 tools), still blocks commit!
     let mut mcp_cache = McpSession::spawn(&root, &data, &["--allow-cache-refresh"]);
-    let _ = mcp_cache.send(json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}));
+    let _ = mcp_cache.send(json!({
+        "jsonrpc":"2.0","id":0,"method":"initialize",
+        "params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}
+    }));
+    mcp_cache
+        .send_notification(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n");
     let tools_c = mcp_cache.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
     let names_c: Vec<&str> = tools_c["result"]["tools"]
         .as_array()
@@ -254,7 +269,12 @@ fn golden_cli_and_mcp_yield_byte_identical_envelopes_and_enforce_capabilities() 
 
     // Launch MCP with --allow-write ONLY: exposes 16 tools (paginated across 2 pages), blocks index!
     let mut mcp_write = McpSession::spawn(&root, &data, &["--allow-write"]);
-    let _ = mcp_write.send(json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}));
+    let _ = mcp_write.send(json!({
+        "jsonrpc":"2.0","id":0,"method":"initialize",
+        "params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}
+    }));
+    mcp_write
+        .send_notification(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n");
     let p1 = mcp_write.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
     let cursor = p1["result"]["nextCursor"].as_str().unwrap().to_owned();
     let p2 = mcp_write

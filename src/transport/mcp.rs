@@ -29,11 +29,19 @@ pub const MAX_RPC_ID_BYTES: usize = 64;
 /// Maximum tools returned per `tools/list` page.
 const TOOLS_PAGE_SIZE: usize = 12;
 
+/// Per-connection MCP lifecycle handshake phase.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum McpSessionPhase {
+    #[default]
+    PreInit,
+    AwaitingInitialized,
+    Ready,
+}
+
 /// Per-connection MCP lifecycle handshake state.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct McpSessionState {
-    pub initialized: bool,
-    pub client_ready: bool,
+    pub phase: McpSessionPhase,
 }
 
 /// Runs the synchronous single-flight stdio MCP loop until EOF or framing loss.
@@ -124,8 +132,10 @@ pub fn handle_mcp_frame_with_state(
 
     // Notifications (no `id`) update lifecycle state and emit no response.
     let Some(id) = rpc_id else {
-        if method == "notifications/initialized" && session.initialized {
-            session.client_ready = true;
+        if method == "notifications/initialized"
+            && session.phase == McpSessionPhase::AwaitingInitialized
+        {
+            session.phase = McpSessionPhase::Ready;
         }
         return None;
     };
@@ -149,13 +159,13 @@ fn dispatch_mcp_method(
             "result": {}
         }),
         "tools/list" => {
-            if !session.initialized {
+            if session.phase != McpSessionPhase::Ready {
                 return rpc_error(id, -32002, "Server not initialized");
             }
             handle_tools_list(dispatcher, id, params)
         }
         "tools/call" => {
-            if !session.initialized {
+            if session.phase != McpSessionPhase::Ready {
                 return rpc_error(id, -32002, "Server not initialized");
             }
             handle_tools_call(dispatcher, id, params)
@@ -169,6 +179,9 @@ fn handle_initialize(
     id: Value,
     params: Option<CanonicalValue>,
 ) -> Value {
+    if session.phase != McpSessionPhase::PreInit {
+        return rpc_error(id, -32600, "Session already initialized");
+    }
     let Some(CanonicalValue::Object(mut map)) = params else {
         return rpc_error(id, -32602, "initialize params must be an object");
     };
@@ -178,20 +191,24 @@ fn handle_initialize(
     if proto.is_empty() || proto.len() > 64 {
         return rpc_error(id, -32602, "invalid protocolVersion");
     }
-    if let Some(caps) = map.remove("capabilities")
-        && !matches!(caps, CanonicalValue::Object(_))
-    {
-        return rpc_error(id, -32602, "initialize capabilities must be an object");
-    }
-    if let Some(info) = map.remove("clientInfo")
-        && !matches!(info, CanonicalValue::Object(_))
-    {
-        return rpc_error(id, -32602, "initialize clientInfo must be an object");
+    let Some(CanonicalValue::Object(_)) = map.remove("capabilities") else {
+        return rpc_error(id, -32602, "initialize requires object capabilities");
+    };
+    let Some(CanonicalValue::Object(info_map)) = map.remove("clientInfo") else {
+        return rpc_error(id, -32602, "initialize requires object clientInfo");
+    };
+    let name_ok = matches!(info_map.get("name"), Some(CanonicalValue::String(s)) if !s.is_empty() && s.len() <= 128);
+    if !name_ok {
+        return rpc_error(
+            id,
+            -32602,
+            "initialize clientInfo.name must be non-empty string",
+        );
     }
     if !map.is_empty() {
         return rpc_error(id, -32602, "unknown field in initialize params");
     }
-    session.initialized = true;
+    session.phase = McpSessionPhase::AwaitingInitialized;
     json!({
         "jsonrpc": "2.0",
         "id": id,

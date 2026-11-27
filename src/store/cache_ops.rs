@@ -9,10 +9,83 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use crate::contract::{DomainError, ErrorCode};
 use crate::store::cache::{
     CacheMeta, CachedFileRow, CachedSymbolRow, MAX_CACHE_DISK_BYTES, MAX_CACHE_PAYLOAD_BYTES,
-    SearchCandidate, WorktreeCache, build_escaped_fts_query, decode_symbol_row, is_sqlite_busy,
-    read_meta_conn,
+    SearchCandidate, WorktreeCache, decode_symbol_row, is_sqlite_busy, read_meta_conn,
 };
+
+/// Builds a safe escaped literal FTS5 query matching all terms (`"term1" "term2"`).
+#[must_use]
+pub fn build_escaped_fts_query(raw: &str) -> Option<String> {
+    let mut terms: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for ch in raw.chars() {
+        if ch.is_alphanumeric() || ch == '_' {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            terms.push(format!("\"{}\"", cur.replace('"', "\"\"")));
+            cur.clear();
+        }
+    }
+    if !cur.is_empty() {
+        terms.push(format!("\"{}\"", cur.replace('"', "\"\"")));
+    }
+    if terms.is_empty() {
+        None
+    } else {
+        Some(terms.join(" "))
+    }
+}
 use crate::store::file_size_or_zero;
+
+/// Compact bounded cursor key referencing a symbol row within a validated `(incarnation, generation)`
+/// snapshot without embedding arbitrary-length paths (<= 48 bytes guaranteed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompactRecallCursorKey {
+    pub is_call: u8,
+    pub not_exact: u8,
+    pub bm25_ord: u64,
+    pub first_line: u32,
+    pub rowid: i64,
+}
+
+impl CompactRecallCursorKey {
+    /// Parses a compact rank key (`is_call:not_exact:bm25_hex:first_line:rowid`).
+    pub fn parse(raw: &str) -> Result<Self, DomainError> {
+        let mut parts = raw.split(':');
+        let is_call: u8 = parts
+            .next()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| DomainError::new(ErrorCode::StaleCursor, "invalid recall cursor"))?;
+        let not_exact: u8 = parts
+            .next()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| DomainError::new(ErrorCode::StaleCursor, "invalid recall cursor"))?;
+        let bm25_ord = parts
+            .next()
+            .and_then(|s| u64::from_str_radix(s, 16).ok())
+            .ok_or_else(|| DomainError::new(ErrorCode::StaleCursor, "invalid recall cursor"))?;
+        let first_line: u32 = parts
+            .next()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| DomainError::new(ErrorCode::StaleCursor, "invalid recall cursor"))?;
+        let rowid: i64 = parts
+            .next()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| DomainError::new(ErrorCode::StaleCursor, "invalid recall cursor"))?;
+        if parts.next().is_some() {
+            return Err(DomainError::new(
+                ErrorCode::StaleCursor,
+                "invalid recall cursor",
+            ));
+        }
+        Ok(Self {
+            is_call,
+            not_exact,
+            bm25_ord,
+            first_line,
+            rowid,
+        })
+    }
+}
 
 /// Canonical rank tuple used for deterministic keyset pagination of global `recall`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -39,50 +112,13 @@ impl RecallRankKey {
         }
     }
 
-    /// Encodes the rank key as a compact deterministic string for opaque cursor payloads.
+    /// Encodes the bounded scalar rank key (<= 48 bytes; path resolved inside validated snapshot).
     #[must_use]
     pub fn encode(&self) -> String {
         format!(
-            "{}:{}:{:016x}:{}:{}:{}",
-            self.is_call, self.not_exact, self.bm25_ord, self.first_line, self.rowid, self.path_key
+            "{}:{}:{:016x}:{}:{}",
+            self.is_call, self.not_exact, self.bm25_ord, self.first_line, self.rowid
         )
-    }
-
-    /// Parses an encoded rank key back into a `RecallRankKey`.
-    pub fn parse(raw: &str) -> Result<Self, DomainError> {
-        let mut parts = raw.splitn(6, ':');
-        let is_call: u8 = parts
-            .next()
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(|| DomainError::new(ErrorCode::StaleCursor, "invalid recall cursor"))?;
-        let not_exact: u8 = parts
-            .next()
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(|| DomainError::new(ErrorCode::StaleCursor, "invalid recall cursor"))?;
-        let bm25_ord = parts
-            .next()
-            .and_then(|s| u64::from_str_radix(s, 16).ok())
-            .ok_or_else(|| DomainError::new(ErrorCode::StaleCursor, "invalid recall cursor"))?;
-        let first_line: u32 = parts
-            .next()
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(|| DomainError::new(ErrorCode::StaleCursor, "invalid recall cursor"))?;
-        let rowid: i64 = parts
-            .next()
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(|| DomainError::new(ErrorCode::StaleCursor, "invalid recall cursor"))?;
-        let path_key = parts
-            .next()
-            .ok_or_else(|| DomainError::new(ErrorCode::StaleCursor, "invalid recall cursor"))?
-            .to_owned();
-        Ok(Self {
-            is_call,
-            not_exact,
-            bm25_ord,
-            path_key,
-            first_line,
-            rowid,
-        })
     }
 }
 
@@ -158,16 +194,16 @@ impl WorktreeCache {
         }
     }
 
-    /// Atomically reads `cache_meta`, optionally validates expected `(incarnation, generation)`
-    /// inside the SAME deferred read transaction, and returns the next bounded page of keyset-sorted
-    /// candidates strictly after `after_rank` (`ARCHITECTURE.md:150, 161`).
+    /// Atomically reads `cache_meta`, validates expected `(incarnation, generation)` inside the
+    /// SAME deferred read transaction, resolves any compact cursor key's `path_key` in that
+    /// snapshot, and streams keyset-filtered candidates past any offset (`ARCHITECTURE.md:150, 161`).
     pub fn search_candidates_snapshot(
         &mut self,
         query: &str,
         include_calls: bool,
         max_candidates: usize,
         expected_cursor_gen: Option<(&str, u64)>,
-        after_rank: Option<&RecallRankKey>,
+        after_compact: Option<CompactRecallCursorKey>,
     ) -> Result<RecallSearchSnapshot, DomainError> {
         let tx = self
             .conn
@@ -183,31 +219,38 @@ impl WorktreeCache {
             ));
         }
 
-        // Fetch bounded pool larger than max_candidates so keyset continuation past rank 64 works.
-        let pool_cap = max_candidates.saturating_mul(16).max(512);
-        let mut results: Vec<SearchCandidate> = Vec::new();
-        let mut seen_rowids = BTreeSet::new();
+        let after_rank = match after_compact {
+            Some(c) => Some(resolve_cursor_rank_key(&tx, c)?),
+            None => None,
+        };
 
-        for sym in query_exact_symbols(&tx, query, include_calls, pool_cap)? {
-            if seen_rowids.insert(sym.rowid) {
-                results.push(SearchCandidate {
-                    exact_match: true,
-                    bm25_score: f64::NEG_INFINITY,
-                    symbol: sym,
-                });
-            }
+        let mut results: Vec<SearchCandidate> = Vec::new();
+        let mut exact_rowids = BTreeSet::new();
+        let need = max_candidates.saturating_add(1);
+
+        for sym in query_exact_symbols(&tx, query, include_calls, after_rank.as_ref(), need)? {
+            exact_rowids.insert(sym.rowid);
+            results.push(SearchCandidate {
+                exact_match: true,
+                bm25_score: f64::NEG_INFINITY,
+                symbol: sym,
+            });
         }
         if let Some(fts_query) = build_escaped_fts_query(query) {
-            let fts_hits = query_fts_symbols(&tx, &fts_query, include_calls, pool_cap)?;
-            append_fts_hits(&mut results, &mut seen_rowids, fts_hits);
+            let fts_hits = query_fts_symbols(
+                &tx,
+                &fts_query,
+                query,
+                include_calls,
+                after_rank.as_ref(),
+                need,
+            )?;
+            append_fts_hits(&mut results, &mut exact_rowids, fts_hits);
         }
 
         results.sort_by(|a, b| {
             RecallRankKey::from_candidate(a).cmp(&RecallRankKey::from_candidate(b))
         });
-        if let Some(after) = after_rank {
-            results.retain(|c| RecallRankKey::from_candidate(c) > *after);
-        }
         let more_candidates_exist = results.len() > max_candidates;
         results.truncate(max_candidates);
 
@@ -217,6 +260,34 @@ impl WorktreeCache {
             more_candidates_exist,
         })
     }
+}
+
+fn resolve_cursor_rank_key(
+    conn: &Connection,
+    c: CompactRecallCursorKey,
+) -> Result<RecallRankKey, DomainError> {
+    let path_key: Option<String> = conn
+        .query_row(
+            "SELECT path_key FROM symbols WHERE rowid = ?1",
+            params![c.rowid],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed resolving cursor rowid"))?;
+    let Some(path_key) = path_key else {
+        return Err(DomainError::new(
+            ErrorCode::StaleCursor,
+            "recall cursor anchor row no longer exists",
+        ));
+    };
+    Ok(RecallRankKey {
+        is_call: c.is_call,
+        not_exact: c.not_exact,
+        bm25_ord: c.bm25_ord,
+        path_key,
+        first_line: c.first_line,
+        rowid: c.rowid,
+    })
 }
 
 fn append_fts_hits(
@@ -239,61 +310,120 @@ fn query_exact_symbols(
     conn: &Connection,
     query: &str,
     include_calls: bool,
-    limit: usize,
+    after_rank: Option<&RecallRankKey>,
+    need_per_tier: usize,
 ) -> Result<Vec<CachedSymbolRow>, DomainError> {
     let exact_sql = if include_calls {
         "SELECT rowid, path_key, blob_id, parser_version, kind, is_call, name, enclosing_symbol, signature, first_line, last_line, ordinal
          FROM symbols WHERE name = ?1
-         ORDER BY is_call ASC, path_key ASC, first_line ASC, rowid ASC LIMIT ?2"
+         ORDER BY is_call ASC, path_key ASC, first_line ASC, rowid ASC"
     } else {
         "SELECT rowid, path_key, blob_id, parser_version, kind, is_call, name, enclosing_symbol, signature, first_line, last_line, ordinal
          FROM symbols WHERE name = ?1 AND is_call = 0
-         ORDER BY path_key ASC, first_line ASC, rowid ASC LIMIT ?2"
+         ORDER BY path_key ASC, first_line ASC, rowid ASC"
     };
-    let lim = i64::try_from(limit).unwrap_or(512);
     let mut stmt = conn
         .prepare(exact_sql)
         .map_err(|_| DomainError::new(ErrorCode::Corrupt, "exact search prepare failed"))?;
-    let mapped = stmt
-        .query_map(params![query, lim], decode_symbol_row)
+    let mut rows = stmt
+        .query(params![query])
         .map_err(|_| DomainError::new(ErrorCode::Corrupt, "exact search query failed"))?;
-    mapped
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "exact row decode failed"))
+    let mut out = Vec::new();
+    let mut decl_taken = 0usize;
+    let mut call_taken = 0usize;
+    while let Some(row) = rows
+        .next()
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "exact row decode failed"))?
+    {
+        let sym = decode_symbol_row(row)
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "exact row decode failed"))?;
+        let cand = SearchCandidate {
+            exact_match: true,
+            bm25_score: f64::NEG_INFINITY,
+            symbol: sym,
+        };
+        if after_rank.is_some_and(|a| RecallRankKey::from_candidate(&cand) <= *a) {
+            continue;
+        }
+        let tier_count = if cand.symbol.is_call {
+            &mut call_taken
+        } else {
+            &mut decl_taken
+        };
+        if *tier_count >= need_per_tier {
+            if !include_calls || (decl_taken >= need_per_tier && call_taken >= need_per_tier) {
+                break;
+            }
+            continue;
+        }
+        *tier_count += 1;
+        out.push(cand.symbol);
+    }
+    Ok(out)
 }
 
 fn query_fts_symbols(
     conn: &Connection,
     fts_query: &str,
+    exact_name: &str,
     include_calls: bool,
-    limit: usize,
+    after_rank: Option<&RecallRankKey>,
+    need_per_tier: usize,
 ) -> Result<Vec<(CachedSymbolRow, f64)>, DomainError> {
     let fts_sql = if include_calls {
         "SELECT s.rowid, s.path_key, s.blob_id, s.parser_version, s.kind, s.is_call, s.name, s.enclosing_symbol, s.signature, s.first_line, s.last_line, s.ordinal,
                 bm25(symbol_fts, 4.0, 1.0) AS score
          FROM symbol_fts JOIN symbols s ON s.rowid = symbol_fts.rowid
-         WHERE symbol_fts MATCH ?1
-         ORDER BY s.is_call ASC, score ASC, s.path_key ASC, s.first_line ASC, s.rowid ASC LIMIT ?2"
+         WHERE symbol_fts MATCH ?1 AND s.name != ?2
+         ORDER BY s.is_call ASC, score ASC, s.path_key ASC, s.first_line ASC, s.rowid ASC"
     } else {
         "SELECT s.rowid, s.path_key, s.blob_id, s.parser_version, s.kind, s.is_call, s.name, s.enclosing_symbol, s.signature, s.first_line, s.last_line, s.ordinal,
                 bm25(symbol_fts, 4.0, 1.0) AS score
          FROM symbol_fts JOIN symbols s ON s.rowid = symbol_fts.rowid
-         WHERE symbol_fts MATCH ?1 AND s.is_call = 0
-         ORDER BY score ASC, s.path_key ASC, s.first_line ASC, s.rowid ASC LIMIT ?2"
+         WHERE symbol_fts MATCH ?1 AND s.is_call = 0 AND s.name != ?2
+         ORDER BY score ASC, s.path_key ASC, s.first_line ASC, s.rowid ASC"
     };
-    let lim = i64::try_from(limit).unwrap_or(512);
     let mut stmt = conn
         .prepare(fts_sql)
         .map_err(|_| DomainError::new(ErrorCode::Corrupt, "symbol FTS prepare failed"))?;
-    let decode_scored = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(CachedSymbolRow, f64)> {
-        Ok((decode_symbol_row(r)?, r.get::<_, f64>(12)?))
-    };
-    let mapped = stmt
-        .query_map(params![fts_query, lim], decode_scored)
+    let mut rows = stmt
+        .query(params![fts_query, exact_name])
         .map_err(|_| DomainError::new(ErrorCode::Corrupt, "symbol FTS query failed"))?;
-    mapped
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "FTS row decode failed"))
+    let mut out = Vec::new();
+    let mut decl_taken = 0usize;
+    let mut call_taken = 0usize;
+    while let Some(row) = rows
+        .next()
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "FTS row decode failed"))?
+    {
+        let sym = decode_symbol_row(row)
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "FTS row decode failed"))?;
+        let score: f64 = row
+            .get(12)
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "FTS score decode failed"))?;
+        let cand = SearchCandidate {
+            exact_match: false,
+            bm25_score: score,
+            symbol: sym,
+        };
+        if after_rank.is_some_and(|a| RecallRankKey::from_candidate(&cand) <= *a) {
+            continue;
+        }
+        let tier_count = if cand.symbol.is_call {
+            &mut call_taken
+        } else {
+            &mut decl_taken
+        };
+        if *tier_count >= need_per_tier {
+            if !include_calls || (decl_taken >= need_per_tier && call_taken >= need_per_tier) {
+                break;
+            }
+            continue;
+        }
+        *tier_count += 1;
+        out.push((cand.symbol, score));
+    }
+    Ok(out)
 }
 
 fn upsert_file_and_symbols_tx(

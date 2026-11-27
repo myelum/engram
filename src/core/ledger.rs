@@ -525,22 +525,51 @@ mod tests {
             supersedes: vec![],
             contradicts: vec![],
         });
-        assert_eq!(
-            rev,
-            hash_memory_rev(&MemoryRevPreimage {
-                id: "D17".to_owned(),
-                kind: MemoryKind::Decision,
-                text_hash: h1,
-                story: Some("S42".to_owned()),
-                archived: false,
-                pinned: false,
-                last_touch: 1_795_700_000,
-                origin: "agent".to_owned(),
-                verification_status: VerificationStatus::Unverified,
-                evidence: None,
-                supersedes: vec![],
-                contradicts: vec![],
-            })
+        let expected_rev_preimage = format!(
+            "engram.v1.memory_rev\0{{\"archived\":false,\"contradicts\":[],\"evidence\":null,\"id\":\"D17\",\"kind\":\"decision\",\"lastTouch\":1795700000,\"origin\":\"agent\",\"pinned\":false,\"story\":\"S42\",\"supersedes\":[],\"textHash\":\"{}\",\"verificationStatus\":\"unverified\"}}",
+            hex::encode(h1)
         );
+        let expected_rev: [u8; 32] = Sha256::digest(expected_rev_preimage.as_bytes()).into();
+        assert_eq!(rev, expected_rev, "memory_rev golden preimage mismatch");
+
+        let bucket = hash_id_rev_bucket("engram.v1.bucket.active_mem", &[("D17".to_owned(), rev)]);
+        let expected_bucket_preimage = format!(
+            "engram.v1.bucket.active_mem\0[[\"D17\",\"{}\"]]",
+            hex::encode(rev)
+        );
+        let expected_bucket: [u8; 32] = Sha256::digest(expected_bucket_preimage.as_bytes()).into();
+        assert_eq!(bucket, expected_bucket, "bucket golden preimage mismatch");
+
+        let buckets = [bucket; NUM_BUCKETS];
+        let set_root = hash_set_root("engram.v1.set.active_mem", &buckets);
+        let bucket_hex = hex::encode(bucket);
+        let items: Vec<String> = (0..NUM_BUCKETS)
+            .map(|_| format!("\"{bucket_hex}\""))
+            .collect();
+        let expected_set_preimage = format!("engram.v1.set.active_mem\0[{}]", items.join(","));
+        let expected_set: [u8; 32] = Sha256::digest(expected_set_preimage.as_bytes()).into();
+        assert_eq!(set_root, expected_set, "set_root golden preimage mismatch");
+
+        let snap = hash_snapshot(&SnapshotPreimage {
+            project_id: "00000000-0000-4000-8000-000000000001".to_owned(),
+            seq: 1,
+            parent: None,
+            restored_from: None,
+            at: 1_795_700_000,
+            actor: "admin".to_owned(),
+            message: "genesis".to_owned(),
+            active_memory_set: set_root,
+            archived_memory_set: set_root,
+            ticket_set: set_root,
+            edge_set: set_root,
+            changes_digest: expected_bucket,
+        });
+        let s_hex = hex::encode(set_root);
+        let c_hex = hex::encode(expected_bucket);
+        let expected_snap_preimage = format!(
+            "engram.v1.snapshot\0{{\"activeMemorySet\":\"{s_hex}\",\"actor\":\"admin\",\"archivedMemorySet\":\"{s_hex}\",\"at\":1795700000,\"changesDigest\":\"{c_hex}\",\"edgeSet\":\"{s_hex}\",\"format\":\"engram.snapshot.v1\",\"message\":\"genesis\",\"parent\":null,\"projectId\":\"00000000-0000-4000-8000-000000000001\",\"restoredFrom\":null,\"seq\":1,\"ticketSet\":\"{s_hex}\"}}"
+        );
+        let expected_snap: [u8; 32] = Sha256::digest(expected_snap_preimage.as_bytes()).into();
+        assert_eq!(snap, expected_snap, "snapshot golden preimage mismatch");
     }
 }

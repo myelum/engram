@@ -5,6 +5,7 @@
 //! bodies/expression initializers/comments/string literals, and screens all extracted text.
 
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use tree_sitter::{Language, Node, Parser};
 
@@ -12,7 +13,7 @@ use crate::contract::{detect_secret, limits};
 use crate::source::paths::{FileSkipReason, SourceLanguage};
 
 /// Extractor grammar/query version stored alongside cached outlines.
-pub const PARSER_VERSION: i64 = 2;
+pub const PARSER_VERSION: i64 = 3;
 
 /// Hard AST nesting limit for iterative traversal so adversarial inputs cannot stack-overflow.
 const MAX_AST_DEPTH: usize = 256;
@@ -31,11 +32,23 @@ pub struct ExtractedSymbol {
 }
 
 /// Parses UTF-8 source text for `lang`, extracts declarations and syntactic call sites,
-/// rejects error recovery trees, strips bodies/comments/string-literals, and screens secrets.
+/// rejects error recovery trees, strips bodies/defaults/comments/strings, and screens secrets.
 pub fn extract_symbols(
     lang: SourceLanguage,
     source: &str,
 ) -> Result<Vec<ExtractedSymbol>, FileSkipReason> {
+    extract_symbols_with_deadline(lang, source, None)
+}
+
+/// Deadline-aware symbol extraction returning `FileSkipReason::Raced` if `deadline` elapses.
+pub fn extract_symbols_with_deadline(
+    lang: SourceLanguage,
+    source: &str,
+    deadline: Option<Instant>,
+) -> Result<Vec<ExtractedSymbol>, FileSkipReason> {
+    if deadline.is_some_and(|d| Instant::now() >= d) {
+        return Err(FileSkipReason::Raced);
+    }
     let mut parser = Parser::new();
     parser
         .set_language(&tree_sitter_language(lang))
@@ -43,6 +56,9 @@ pub fn extract_symbols(
     let tree = parser
         .parse(source, None)
         .ok_or(FileSkipReason::ParseError)?;
+    if deadline.is_some_and(|d| Instant::now() >= d) {
+        return Err(FileSkipReason::Raced);
+    }
     if tree.root_node().has_error() {
         return Err(FileSkipReason::ParseError);
     }
@@ -55,6 +71,7 @@ pub fn extract_symbols(
         tree.root_node(),
         source.as_bytes(),
         lang,
+        deadline,
         &mut scope_stack,
         &mut ordinals,
         &mut raw,
@@ -79,16 +96,26 @@ enum WalkStep<'a> {
     PopScope,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "iterative AST walker threads deadline and extraction accumulators"
+)]
 fn walk_iterative(
     root: Node<'_>,
     src: &[u8],
     lang: SourceLanguage,
+    deadline: Option<Instant>,
     scope: &mut Vec<String>,
     ordinals: &mut BTreeMap<(String, String, u32), u32>,
     out: &mut Vec<ExtractedSymbol>,
 ) -> Result<(), FileSkipReason> {
     let mut stack: Vec<WalkStep<'_>> = vec![WalkStep::Enter(root, 0)];
+    let mut steps = 0usize;
     while let Some(step) = stack.pop() {
+        steps += 1;
+        if steps.is_multiple_of(64) && deadline.is_some_and(|d| Instant::now() >= d) {
+            return Err(FileSkipReason::Raced);
+        }
         match step {
             WalkStep::PopScope => {
                 scope.pop();
@@ -135,7 +162,7 @@ fn process_ast_node(
     };
     let enclosing = scope.last().cloned();
     let raw_sig = extract_signature_slice(node, src, is_call);
-    let sig = sanitize_signature(&raw_sig, lang);
+    let sig = sanitize_signature(&raw_sig, lang)?;
     if detect_secret(&name).is_some()
         || detect_secret(&sig).is_some()
         || enclosing
@@ -150,7 +177,7 @@ fn process_ast_node(
             .as_ref()
             .is_some_and(|e| e.len() > limits::SYMBOL_NAME)
     {
-        return Ok(false);
+        return Err(FileSkipReason::ParseError);
     }
 
     let first_line = u32::try_from(node.start_position().row + 1).unwrap_or(1);
@@ -228,7 +255,17 @@ fn classify_js_ts(node: Node<'_>, src: &[u8]) -> Option<(&'static str, bool, Str
         "interface_declaration" => Some(("interface", false, field_text(node, "name", src)?)),
         "type_alias_declaration" => Some(("type", false, field_text(node, "name", src)?)),
         "enum_declaration" => Some(("enum", false, field_text(node, "name", src)?)),
-        "method_definition" => Some(("method", false, field_text(node, "name", src)?)),
+        "method_definition" => {
+            let name_node = node.child_by_field_name("name")?;
+            if name_node.kind() == "computed_property_name" {
+                return None;
+            }
+            Some((
+                "method",
+                false,
+                node_text(name_node, src)?.trim().to_owned(),
+            ))
+        }
         "variable_declarator" => {
             let val = node.child_by_field_name("value")?;
             if matches!(
@@ -360,8 +397,9 @@ fn extract_signature_slice(node: Node<'_>, src: &[u8], is_call: bool) -> String 
     raw.trim_end_matches(['=', '>', ' ']).to_owned()
 }
 
-/// Strips block/line comments and string literal bodies, collapses whitespace, and caps at 512 bytes.
-fn sanitize_signature(raw: &str, lang: SourceLanguage) -> String {
+/// Strips comments, string literals, and `= <default>` literal defaults; returns `ParseError`
+/// when the sanitized signature exceeds `limits::SIGNATURE` instead of silently truncating.
+fn sanitize_signature(raw: &str, lang: SourceLanguage) -> Result<String, FileSkipReason> {
     let mut out = String::with_capacity(raw.len().min(limits::SIGNATURE));
     let chars: Vec<char> = raw.chars().collect();
     let mut i = 0usize;
@@ -403,6 +441,16 @@ fn sanitize_signature(raw: &str, lang: SourceLanguage) -> String {
             prev_space = false;
             continue;
         }
+        // Strip literal default expressions (`= 42`, `= true`, `= "x"`) while preserving `=>` and `==`.
+        if ch == '='
+            && chars.get(i + 1).copied() != Some('>')
+            && chars.get(i + 1).copied() != Some('=')
+            && i > 0
+            && !matches!(chars[i - 1], '!' | '<' | '>' | '=')
+        {
+            i = skip_default_expr(&chars, i + 1);
+            continue;
+        }
         if ch == '{' {
             break;
         }
@@ -420,14 +468,33 @@ fn sanitize_signature(raw: &str, lang: SourceLanguage) -> String {
 
     let trimmed = out.trim();
     if trimmed.len() <= limits::SIGNATURE {
-        trimmed.to_owned()
+        Ok(trimmed.to_owned())
     } else {
-        let mut end = limits::SIGNATURE;
-        while end > 0 && !trimmed.is_char_boundary(end) {
-            end -= 1;
-        }
-        trimmed[..end].trim_end().to_owned()
+        Err(FileSkipReason::ParseError)
     }
+}
+
+fn skip_default_expr(chars: &[char], mut idx: usize) -> usize {
+    let mut depth = 0i32;
+    while idx < chars.len() {
+        let c = chars[idx];
+        if c == '"' || c == '\'' || c == '`' {
+            idx = skip_quoted_literal(chars, idx + 1, c);
+            continue;
+        }
+        if matches!(c, '(' | '[' | '{') {
+            depth += 1;
+        } else if matches!(c, ')' | ']' | '}') {
+            if depth == 0 {
+                break;
+            }
+            depth -= 1;
+        } else if depth == 0 && matches!(c, ',' | ';' | '\n') {
+            break;
+        }
+        idx += 1;
+    }
+    idx
 }
 
 fn skip_quoted_literal(chars: &[char], mut idx: usize, quote: char) -> usize {

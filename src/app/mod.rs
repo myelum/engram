@@ -66,7 +66,7 @@ pub struct DispatchResult {
 
 /// Single dispatcher owning the verified `engram.db` connection and bound worktree `SourceEngine`.
 pub struct AppDispatcher {
-    ledger: LedgerStore,
+    ledger: Option<LedgerStore>,
     source: SourceEngine,
     paths: ProjectPaths,
     caps: Capabilities,
@@ -80,15 +80,16 @@ impl AppDispatcher {
         caps: Capabilities,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, DomainError> {
-        let ledger = LedgerStore::open(paths.clone())?;
+        let ledger = LedgerStore::open_with_mode(paths.clone(), !caps.allow_write)?;
         let source = SourceEngine::new(
             paths.root_path.clone(),
             paths.cache_db.clone(),
             ledger.project_id().to_owned(),
             paths.root_id.clone(),
+            ledger.root_fs_identity().to_owned(),
         )?;
         Ok(Self {
-            ledger,
+            ledger: Some(ledger),
             source,
             paths,
             caps,
@@ -103,14 +104,23 @@ impl AppDispatcher {
     }
 
     /// Mutable access to underlying `LedgerStore` for operator CLI commands only.
-    pub fn ledger_mut(&mut self) -> &mut LedgerStore {
-        &mut self.ledger
+    pub fn ledger_mut(&mut self) -> Result<&mut LedgerStore, DomainError> {
+        self.ledger.as_mut().ok_or_else(|| {
+            DomainError::new(
+                ErrorCode::Corrupt,
+                "ledger handle closed after integrity failure",
+            )
+        })
     }
 
     /// Shared access to underlying `LedgerStore` for operator CLI commands only.
-    #[must_use]
-    pub fn ledger(&self) -> &LedgerStore {
-        &self.ledger
+    pub fn ledger(&self) -> Result<&LedgerStore, DomainError> {
+        self.ledger.as_ref().ok_or_else(|| {
+            DomainError::new(
+                ErrorCode::Corrupt,
+                "ledger handle closed after integrity failure",
+            )
+        })
     }
 
     /// Dispatches one validated `RequestV1` through the single canonical execution path.
@@ -142,10 +152,18 @@ impl AppDispatcher {
             };
         };
 
+        let touches_ledger = !matches!(
+            req.op,
+            OperationV1::Recall(_) | OperationV1::Outline(_) | OperationV1::Index(_)
+        );
         let receipt_probe = durable_mutation_probe(&req.op, &self.paths.root_id);
         let outcome = self.execute_op(req.op, budget);
         let outcome = match outcome {
-            Err(err) if err.code == ErrorCode::IoError => {
+            Err(err) if touches_ledger && err.code == ErrorCode::Corrupt => {
+                let _ = self.ledger.take();
+                Err(err)
+            }
+            Err(err) if touches_ledger && err.code == ErrorCode::IoError => {
                 self.recover_after_ambiguous_io(err, receipt_probe, budget)
             }
             other => other,
@@ -169,50 +187,66 @@ impl AppDispatcher {
         let clock = self.clock.clone();
         let now_fn = || clock.now_utc_secs();
         match op {
-            OperationV1::Boot(a) => self.ledger.boot(&a, now_fn(), budget),
-            OperationV1::MemorySearch(a) => self.ledger.memory_search(&a, budget),
-            OperationV1::Decay(a) => self.ledger.decay(&a, now_fn(), budget),
-            OperationV1::Ready(a) => self.ledger.ready(&a, budget),
             OperationV1::Recall(a) => {
-                self.source
-                    .recall(&a, self.caps.allow_cache_refresh, now_fn(), budget)
+                return self
+                    .source
+                    .recall(&a, self.caps.allow_cache_refresh, now_fn(), budget);
             }
             OperationV1::Outline(a) => {
-                self.source
-                    .outline(&a, self.caps.allow_cache_refresh, now_fn(), budget)
+                return self
+                    .source
+                    .outline(&a, self.caps.allow_cache_refresh, now_fn(), budget);
             }
-            OperationV1::Index(a) => self.source.index(&a, now_fn(), budget),
-            OperationV1::Commit(a) => self.ledger.commit(&a, &now_fn, budget),
-            OperationV1::Rollback(a) => self.ledger.rollback(&a, &now_fn, budget),
-            OperationV1::History(a) => self.ledger.history(&a, budget),
-            OperationV1::Diff(a) => self.ledger.diff(&a, budget),
-            OperationV1::Claim(a) => self.ledger.claim(&a, &now_fn, budget),
-            OperationV1::Heartbeat(a) => self.ledger.heartbeat(&a, &now_fn, budget),
-            OperationV1::Release(a) => self.ledger.release(&a, &now_fn, budget),
-            OperationV1::Claims(a) => self.ledger.claims(&a, now_fn(), budget),
-            OperationV1::Activity(a) => self.ledger.activity(&a, budget),
+            OperationV1::Index(a) => return self.source.index(&a, now_fn(), budget),
+            _ => {}
+        }
+        let ledger = self.ledger.as_mut().ok_or_else(|| {
+            DomainError::new(
+                ErrorCode::Corrupt,
+                "ledger closed after integrity failure; restore from verified backup",
+            )
+        })?;
+        match op {
+            OperationV1::Boot(a) => ledger.boot(&a, now_fn(), budget),
+            OperationV1::MemorySearch(a) => ledger.memory_search(&a, budget),
+            OperationV1::Decay(a) => ledger.decay(&a, now_fn(), budget),
+            OperationV1::Ready(a) => ledger.ready(&a, budget),
+            OperationV1::Commit(a) => ledger.commit(&a, &now_fn, budget),
+            OperationV1::Rollback(a) => ledger.rollback(&a, &now_fn, budget),
+            OperationV1::History(a) => ledger.history(&a, budget),
+            OperationV1::Diff(a) => ledger.diff(&a, budget),
+            OperationV1::Claim(a) => ledger.claim(&a, &now_fn, budget),
+            OperationV1::Heartbeat(a) => ledger.heartbeat(&a, &now_fn, budget),
+            OperationV1::Release(a) => ledger.release(&a, &now_fn, budget),
+            OperationV1::Claims(a) => ledger.claims(&a, now_fn(), budget),
+            OperationV1::Activity(a) => ledger.activity(&a, budget),
             OperationV1::Inspect(a) => {
                 let source = &self.source;
-                self.ledger
-                    .inspect(&a, now_fn(), budget, |p, b| source.verify_evidence(p, b))
+                ledger.inspect(&a, now_fn(), budget, |p, b| source.verify_evidence(p, b))
+            }
+            OperationV1::Recall(_) | OperationV1::Outline(_) | OperationV1::Index(_) => {
+                Err(DomainError::new(
+                    ErrorCode::InternalError,
+                    "unexpected L2 operation in ledger branch",
+                ))
             }
         }
     }
 
-    /// On ambiguous `IoError`, reopens and verifies `engram.db` and resolves any committed receipt
-    /// (`ARCHITECTURE.md:172`).
+    /// On ambiguous `IoError`, closes the suspect connection FIRST, reopens/verifies `engram.db`,
+    /// fails closed if verification fails, and probes any committed durable receipt (`ARCHITECTURE.md:172`).
     fn recover_after_ambiguous_io(
         &mut self,
         orig: DomainError,
         probe: Option<(String, [u8; 32])>,
         budget: EffectiveBudget,
     ) -> Result<String, DomainError> {
-        let reopened = LedgerStore::open(self.paths.clone())?;
-        self.ledger = reopened;
+        let _ = self.ledger.take();
+        let reopened = LedgerStore::open_with_mode(self.paths.clone(), !self.caps.allow_write)?;
+        self.ledger = Some(reopened);
         if let Some((req_id, digest)) = probe
-            && let Some(receipt) = self
-                .ledger
-                .probe_committed_receipt(&req_id, &digest, budget)?
+            && let Some(ledger) = self.ledger.as_ref()
+            && let Some(receipt) = ledger.probe_committed_receipt(&req_id, &digest, budget)?
         {
             return Ok(receipt);
         }

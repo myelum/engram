@@ -306,11 +306,7 @@ fn is_likely_secret_literal(val: &str, quoted: bool) -> bool {
     }
     if quoted {
         let trimmed = val.trim();
-        if trimmed.len() < 8 || trimmed.bytes().all(|b| b == trimmed.as_bytes()[0]) {
-            return false;
-        }
-        let has_alpha = trimmed.bytes().any(|b| b.is_ascii_alphabetic());
-        return has_alpha;
+        return trimmed.len() >= 4;
     }
     if val.len() < 12 || val.chars().any(char::is_whitespace) {
         return false;
@@ -338,6 +334,8 @@ mod tests {
         let sig = "pub fn verify_password(hash: &str, password: &str) -> Result<bool, AuthError>";
         assert_eq!(detect_secret(sha), None);
         assert_eq!(detect_secret(uuid), None);
+        assert!(detect_secret("password = \"12345678\"").is_some());
+        assert_eq!(detect_secret("password = \"changeme\""), None);
         assert_eq!(detect_secret(sig), None);
         assert_eq!(detect_secret("api_key = env.API_KEY"), None);
         assert_eq!(detect_secret("password = \"placeholder\""), None);

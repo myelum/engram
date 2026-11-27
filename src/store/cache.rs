@@ -183,8 +183,9 @@ impl WorktreeCache {
             return Ok(CacheOpenResult::NeedsRebuild);
         }
         let lock_file = match acquire_cache_lock_shared(parent, read_only)? {
-            Some(f) => f,
-            None => return Ok(CacheOpenResult::Busy),
+            CacheLockOutcome::Locked(f) => f,
+            CacheLockOutcome::Missing => return Ok(CacheOpenResult::NeedsRebuild),
+            CacheLockOutcome::Busy => return Ok(CacheOpenResult::Busy),
         };
         if !db_path.exists() {
             return Ok(CacheOpenResult::NeedsRebuild);
@@ -195,11 +196,30 @@ impl WorktreeCache {
 
     /// Acquires an exclusive lifecycle lock (`cache.lock`), double-checks whether a concurrent
     /// initializer already produced a valid cache, and otherwise rebuilds cleanly with a fresh
-    /// incarnation UUID. Returns `CacheOpenResult::Busy` if other cache handles are open.
+    /// incarnation UUID. Propagates `Busy`/privacy/I/O errors without deleting files.
     pub fn open_or_rebuild_quiesced(
         db_path: &Path,
         project_id: &str,
         root_id: &str,
+    ) -> Result<CacheOpenResult, DomainError> {
+        Self::rebuild_quiesced_inner(db_path, project_id, root_id, false)
+    }
+
+    /// Acquires exclusive `cache.lock` after a query-time `Corrupt` error, verifies table/FTS
+    /// health (`integrity_check` + `symbols` + `symbols_fts`), and rebuilds only if damaged.
+    pub fn rebuild_if_corrupt_quiesced(
+        db_path: &Path,
+        project_id: &str,
+        root_id: &str,
+    ) -> Result<CacheOpenResult, DomainError> {
+        Self::rebuild_quiesced_inner(db_path, project_id, root_id, true)
+    }
+
+    fn rebuild_quiesced_inner(
+        db_path: &Path,
+        project_id: &str,
+        root_id: &str,
+        deep_verify: bool,
     ) -> Result<CacheOpenResult, DomainError> {
         let Some(parent) = db_path.parent() else {
             return Err(DomainError::new(
@@ -214,19 +234,15 @@ impl WorktreeCache {
             return Ok(CacheOpenResult::Busy);
         }
 
-        // Double-check under exclusive lock: another process may have finished initializing.
-        if db_path.exists() && verify_db_and_sidecars(db_path).is_ok() {
-            let check = open_and_check_handle(
-                db_path,
-                project_id,
-                root_id,
-                false,
-                open_cache_lock_file(&lock_path, false)?,
-            )?;
-            if matches!(check, CacheOpenResult::Ready(_)) {
+        // Double-check under exclusive lock: only unlink on confirmed incompatibility or corruption.
+        match recheck_existing_cache_locked(db_path, &lock_path, project_id, root_id, deep_verify)?
+        {
+            LockedRecheck::Healthy => {
                 drop(lock_file);
                 return Self::open_existing(db_path, project_id, root_id, false);
             }
+            LockedRecheck::Busy => return Ok(CacheOpenResult::Busy),
+            LockedRecheck::Rebuild => {}
         }
 
         // Safe to replace because exclusive `cache.lock` proves no live handles exist.
@@ -387,12 +403,12 @@ impl WorktreeCache {
         Ok(Some(rows))
     }
 
-    /// Removes a file from cache ONLY if its current `file_gen` matches `expected_file_gen`
-    /// (when `Some`), preventing a stale worker from deleting a newer writer's publish.
+    /// Removes a file from cache ONLY if its current `file_gen` matches `expected_file_gen`,
+    /// preventing a stale worker from deleting a newer writer's publish.
     pub fn remove_file_fenced(
         &mut self,
         path_key: &str,
-        expected_file_gen: Option<u64>,
+        expected_file_gen: u64,
     ) -> Result<bool, DomainError> {
         let tx = match self
             .conn
@@ -407,17 +423,15 @@ impl WorktreeCache {
                 ));
             }
         };
-        let deleted = match expected_file_gen {
-            Some(fg) => tx
-                .execute(
-                    "DELETE FROM files WHERE path_key = ?1 AND file_gen = ?2",
-                    params![path_key, i64::try_from(fg).unwrap_or(i64::MAX)],
-                )
-                .map_err(|_| DomainError::new(ErrorCode::IoError, "failed fenced file delete"))?,
-            None => tx
-                .execute("DELETE FROM files WHERE path_key = ?1", params![path_key])
-                .map_err(|_| DomainError::new(ErrorCode::IoError, "failed deleting cached file"))?,
-        };
+        let deleted = tx
+            .execute(
+                "DELETE FROM files WHERE path_key = ?1 AND file_gen = ?2",
+                params![
+                    path_key,
+                    i64::try_from(expected_file_gen).unwrap_or(i64::MAX)
+                ],
+            )
+            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed fenced file delete"))?;
         if deleted > 0 {
             tx.execute(
                 "UPDATE cache_meta SET generation = generation + 1, next_file_gen = next_file_gen + 1 WHERE singleton = 1",
@@ -430,19 +444,86 @@ impl WorktreeCache {
         Ok(deleted > 0)
     }
 
-    /// Lists all cached `path_key`s (used by discovery cleanup of deleted files).
-    pub fn list_cached_paths(&self) -> Result<Vec<String>, DomainError> {
+    /// Lists all cached `(path_key, file_gen)` pairs for fenced cleanup of deleted files.
+    pub fn list_cached_path_gens(&self) -> Result<Vec<(String, u64)>, DomainError> {
         let mut stmt = self
             .conn
-            .prepare("SELECT path_key FROM files ORDER BY path_key ASC")
+            .prepare("SELECT path_key, file_gen FROM files ORDER BY path_key ASC")
             .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed preparing cached paths"))?;
         let rows = stmt
-            .query_map([], |r| r.get(0))
+            .query_map([], |r| {
+                let p: String = r.get(0)?;
+                let fg: i64 = r.get(1)?;
+                Ok((p, u64::try_from(fg).unwrap_or(0)))
+            })
             .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed querying cached paths"))?
-            .collect::<Result<Vec<String>, _>>()
+            .collect::<Result<Vec<_>, _>>()
             .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed decoding cached paths"))?;
         Ok(rows)
     }
+}
+
+enum LockedRecheck {
+    Healthy,
+    Busy,
+    Rebuild,
+}
+
+fn recheck_existing_cache_locked(
+    db_path: &Path,
+    lock_path: &Path,
+    project_id: &str,
+    root_id: &str,
+    deep_verify: bool,
+) -> Result<LockedRecheck, DomainError> {
+    if !db_path.exists() {
+        return Ok(LockedRecheck::Rebuild);
+    }
+    if let Err(err) = verify_db_and_sidecars(db_path) {
+        return if err.code == ErrorCode::Corrupt {
+            Ok(LockedRecheck::Rebuild)
+        } else {
+            Err(err)
+        };
+    }
+    let check_lock = open_cache_lock_file(lock_path, false)?;
+    match open_and_check_handle(db_path, project_id, root_id, false, check_lock)? {
+        CacheOpenResult::Ready(c) => {
+            let healthy = !deep_verify || verify_cache_tables_healthy(&c.conn);
+            Ok(if healthy {
+                LockedRecheck::Healthy
+            } else {
+                LockedRecheck::Rebuild
+            })
+        }
+        CacheOpenResult::Busy => Ok(LockedRecheck::Busy),
+        CacheOpenResult::NeedsRebuild => Ok(LockedRecheck::Rebuild),
+    }
+}
+
+enum CacheLockOutcome {
+    Locked(File),
+    Missing,
+    Busy,
+}
+
+fn verify_cache_tables_healthy(conn: &Connection) -> bool {
+    let quick_ok = conn
+        .query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))
+        .is_ok_and(|s| s == "ok");
+    if !quick_ok {
+        return false;
+    }
+    let sym_ok = conn
+        .query_row("SELECT COUNT(*) FROM symbols", [], |r| r.get::<_, i64>(0))
+        .is_ok();
+    let fts_ok = conn
+        .execute(
+            "INSERT INTO symbol_fts(symbol_fts, rank) VALUES('integrity-check', 1)",
+            [],
+        )
+        .is_ok();
+    sym_ok && fts_ok
 }
 
 fn open_and_check_handle(
@@ -498,19 +579,20 @@ fn open_and_check_handle(
     }
 }
 
-fn acquire_cache_lock_shared(parent: &Path, read_only: bool) -> Result<Option<File>, DomainError> {
+fn acquire_cache_lock_shared(
+    parent: &Path,
+    read_only: bool,
+) -> Result<CacheLockOutcome, DomainError> {
     let lock_path = parent.join("cache.lock");
     if read_only && !lock_path.exists() {
-        // Read-only mode never creates files; open lock only if present.
-        let dummy = File::open(parent)
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening cache dir"))?;
-        return Ok(Some(dummy));
+        // Read-only mode never creates files AND never bypasses the lifecycle lock!
+        return Ok(CacheLockOutcome::Missing);
     }
     let file = open_cache_lock_file(&lock_path, read_only)?;
     if file.try_lock_shared().is_err() {
-        return Ok(None);
+        return Ok(CacheLockOutcome::Busy);
     }
-    Ok(Some(file))
+    Ok(CacheLockOutcome::Locked(file))
 }
 
 fn open_cache_lock_file(lock_path: &Path, read_only: bool) -> Result<File, DomainError> {
@@ -573,28 +655,7 @@ pub(super) fn decode_symbol_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Cache
     })
 }
 
-/// Builds a safe escaped literal FTS5 query matching all terms (`"term1" "term2"`).
-#[must_use]
-pub fn build_escaped_fts_query(raw: &str) -> Option<String> {
-    let mut terms: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    for ch in raw.chars() {
-        if ch.is_alphanumeric() || ch == '_' {
-            cur.push(ch);
-        } else if !cur.is_empty() {
-            terms.push(format!("\"{}\"", cur.replace('"', "\"\"")));
-            cur.clear();
-        }
-    }
-    if !cur.is_empty() {
-        terms.push(format!("\"{}\"", cur.replace('"', "\"\"")));
-    }
-    if terms.is_empty() {
-        None
-    } else {
-        Some(terms.join(" "))
-    }
-}
+pub use crate::store::cache_ops::build_escaped_fts_query;
 
 /// Returns true when a rusqlite error is SQLite `BUSY` or `LOCKED`.
 #[must_use]

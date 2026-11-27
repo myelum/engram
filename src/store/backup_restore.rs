@@ -14,8 +14,8 @@ use crate::store::migrations::{
     verify_ledger_on_open,
 };
 use crate::store::{
-    MaintenanceLockGuard, ensure_private_dir, open_private_file_create, publish_file_no_clobber,
-    sync_dir, verify_db_and_sidecars, verify_private_path,
+    MaintenanceLockGuard, ensure_private_dir, open_private_file_create, publish_dir_no_clobber,
+    publish_file_no_clobber, sync_dir, verify_db_and_sidecars, verify_private_path,
 };
 
 /// Takes a consistent SQLite online backup of `engram.db` into a new private destination file
@@ -98,7 +98,7 @@ fn online_backup_ledger_at_version(
         let _ = fs::remove_file(&tmp_file);
         return Err(err);
     }
-    sync_dir(parent);
+    sync_dir(parent)?;
     Ok(())
 }
 
@@ -149,7 +149,7 @@ pub fn run_operator_restore(
             "backup file does not exist",
         ));
     }
-    verify_private_path(backup_file, false)?;
+    verify_db_and_sidecars(backup_file)?;
     if dest_project_dir.exists() {
         return Err(DomainError::new(
             ErrorCode::Conflict,
@@ -175,21 +175,11 @@ pub fn run_operator_restore(
         }
     };
 
-    if dest_project_dir.exists() {
+    if let Err(err) = publish_dir_no_clobber(&staging_dir, dest_project_dir) {
         let _ = fs::remove_dir_all(&staging_dir);
-        return Err(DomainError::new(
-            ErrorCode::Conflict,
-            "restore destination appeared concurrently; refusing to overwrite",
-        ));
+        return Err(err);
     }
-    if fs::rename(&staging_dir, dest_project_dir).is_err() {
-        let _ = fs::remove_dir_all(&staging_dir);
-        return Err(DomainError::new(
-            ErrorCode::Conflict,
-            "failed publishing restored directory without overwrite",
-        ));
-    }
-    sync_dir(dest_parent);
+    sync_dir(dest_parent)?;
     Ok(new_epoch)
 }
 
@@ -264,7 +254,7 @@ fn stage_and_fence_restore(
     let _ = deep_check_conn(&conn, &src_project_id)?;
     drop(conn);
     verify_db_and_sidecars(&dest_db)?;
-    sync_dir(staging_dir);
+    sync_dir(staging_dir)?;
     Ok(new_epoch)
 }
 

@@ -25,9 +25,10 @@ use crate::store::cache::{CacheOpenResult, CachedSymbolRow, SearchCandidate, Wor
 use crate::store::cache_ops::RecallRankKey;
 use crate::store::ledger_read::{digest_filter, pack_paged_list};
 
-/// Verified global recall outcome pairing emitted items, whether more remain, and snapshot tag.
+/// Verified global recall outcome pairing emitted items, last examined key, whether more remain, and snapshot tag.
 struct VerifiedRecallOutcome {
     pairs: Vec<(String, SymbolHit)>,
+    last_examined_key: Option<String>,
     has_unexamined: bool,
     incarnation: String,
     generation: u64,
@@ -58,7 +59,16 @@ impl SourceEngine {
             );
         }
 
-        let mut cache = match self.open_cache_for_recall(allow_cache_refresh)? {
+        let filter_hash = digest_filter(&[
+            &self.root_id,
+            &PARSER_VERSION.to_string(),
+            &args.query,
+            if args.include_calls { "1" } else { "0" },
+        ]);
+        // Parse continuation cursor FIRST before opening any rebuild-capable cache (`ARCHITECTURE.md:161`).
+        let parsed_cursor = parse_recall_cursor(args.cursor.as_deref(), &filter_hash)?;
+        let is_continuation = parsed_cursor.is_some();
+        let mut cache = match self.open_recall_cache(is_continuation, allow_cache_refresh)? {
             CacheOpenResult::Ready(c) => c,
             CacheOpenResult::Busy => {
                 skipped.busy += 1;
@@ -70,15 +80,13 @@ impl SourceEngine {
             }
         };
 
-        let filter_hash = digest_filter(&[&args.query, if args.include_calls { "1" } else { "0" }]);
-        let parsed_cursor = parse_recall_cursor(args.cursor.as_deref(), &filter_hash)?;
-        let is_continuation = parsed_cursor.is_some();
-
         let mut discovery_exhausted = false;
         if !is_continuation && allow_cache_refresh {
             match run_bounded_discovery(&self.root, &self.git, &mut cache, now_secs, &mut skipped) {
                 Ok(disc) => discovery_exhausted = disc.exhausted,
                 Err(e) if e.code == ErrorCode::Corrupt => {
+                    drop(cache);
+                    self.try_rebuild_corrupt_cache(true);
                     skipped.needs_index += 1;
                     return empty_partial_recall(skipped, budget);
                 }
@@ -97,6 +105,14 @@ impl SourceEngine {
         ) {
             Ok(v) => v,
             Err(e) if e.code == ErrorCode::Corrupt => {
+                drop(cache);
+                self.try_rebuild_corrupt_cache(allow_cache_refresh && !is_continuation);
+                if is_continuation {
+                    return Err(DomainError::new(
+                        ErrorCode::StaleCursor,
+                        "recall cursor invalidated by cache corruption",
+                    ));
+                }
                 skipped.needs_index += 1;
                 return empty_partial_recall(skipped, budget);
             }
@@ -111,6 +127,38 @@ impl SourceEngine {
             limit,
             budget,
         )
+    }
+
+    fn open_recall_cache(
+        &self,
+        is_continuation: bool,
+        allow_cache_refresh: bool,
+    ) -> Result<CacheOpenResult, DomainError> {
+        if !is_continuation {
+            return self.open_cache_for_recall(allow_cache_refresh);
+        }
+        match WorktreeCache::open_existing(
+            &self.cache_db_path,
+            &self.project_id,
+            &self.root_id,
+            true,
+        )? {
+            CacheOpenResult::NeedsRebuild => Err(DomainError::new(
+                ErrorCode::StaleCursor,
+                "recall cursor stale; worktree cache missing or rebuilt",
+            )),
+            other => Ok(other),
+        }
+    }
+
+    fn try_rebuild_corrupt_cache(&self, allowed: bool) {
+        if allowed {
+            let _ = WorktreeCache::rebuild_if_corrupt_quiesced(
+                &self.cache_db_path,
+                &self.project_id,
+                &self.root_id,
+            );
+        }
     }
 
     #[expect(
@@ -149,6 +197,8 @@ impl SourceEngine {
 
         let live_blob = hash_working_blob(self.git.blob_alg, &read.bytes);
         let filter_hash = digest_filter(&[
+            &self.root_id,
+            &PARSER_VERSION.to_string(),
             &args.query,
             &read.path_key,
             if args.include_calls { "1" } else { "0" },
@@ -157,7 +207,8 @@ impl SourceEngine {
         let after_idx =
             validate_blob_cursor(args.cursor.as_deref(), "recall", &filter_hash, &live_blob)?;
 
-        if start.elapsed() >= L2_SERVICE_DEADLINE {
+        let deadline = start + L2_SERVICE_DEADLINE;
+        if Instant::now() >= deadline {
             skipped.discovery_limit += 1;
             return empty_partial_recall(skipped, budget);
         }
@@ -170,9 +221,14 @@ impl SourceEngine {
             can_publish,
             pre_io_gen,
             now_secs,
+            Some(deadline),
             &mut skipped,
         )?;
-        // Revalidate live path binding/blob before emitting spans (`ARCHITECTURE.md:159`).
+        // Revalidate live path binding/blob and interactive deadline before emitting spans (`ARCHITECTURE.md:159, 165`).
+        if Instant::now() >= deadline {
+            skipped.busy += 1;
+            return empty_partial_recall(skipped, budget);
+        }
         if !self.revalidate_live_blob(&read.path_key, &live_blob) {
             skipped.busy += 1;
             return empty_partial_recall(skipped, budget);
@@ -202,6 +258,9 @@ impl SourceEngine {
         allow_cache_refresh: bool,
         expected_gen: Option<u64>,
     ) {
+        let Some(fg) = expected_gen else {
+            return;
+        };
         if !allow_cache_refresh {
             return;
         }
@@ -211,7 +270,7 @@ impl SourceEngine {
             &self.root_id,
             false,
         ) {
-            let _ = c.remove_file_fenced(rel_path, expected_gen);
+            let _ = c.remove_file_fenced(rel_path, fg);
         }
     }
 
@@ -230,7 +289,7 @@ impl SourceEngine {
         skipped: &mut SkippedCounts,
     ) -> Result<VerifiedRecallOutcome, DomainError> {
         let expected_gen = parsed_cursor.map(|c| (c.incarnation.as_str(), c.generation));
-        let after_rank = parsed_cursor.map(|c| &c.after_rank);
+        let after_rank = parsed_cursor.map(|c| c.after_rank);
         let mut snap = cache.search_candidates_snapshot(
             &args.query,
             args.include_calls,
@@ -253,9 +312,11 @@ impl SourceEngine {
             }
         }
 
-        let (pairs, stopped_early) = self.emit_verified_candidates(snap.candidates, start, skipped);
+        let (pairs, last_examined_key, stopped_early) =
+            self.emit_verified_candidates(snap.candidates, start, skipped);
         Ok(VerifiedRecallOutcome {
             pairs,
+            last_examined_key,
             has_unexamined: snap.more_candidates_exist || stopped_early,
             incarnation: snap.meta.incarnation,
             generation: snap.meta.generation,
@@ -321,9 +382,10 @@ impl SourceEngine {
         candidates: Vec<SearchCandidate>,
         start: Instant,
         skipped: &mut SkippedCounts,
-    ) -> (Vec<(String, SymbolHit)>, bool) {
+    ) -> (Vec<(String, SymbolHit)>, Option<String>, bool) {
         let mut verified_blobs: BTreeMap<String, Result<String, FileSkipReason>> = BTreeMap::new();
         let mut pairs = Vec::new();
+        let mut last_examined_key: Option<String> = None;
         let mut stopped_early = false;
         for cand in candidates {
             let path = &cand.symbol.path_key;
@@ -340,6 +402,7 @@ impl SourceEngine {
                 verified_blobs.insert(path.clone(), check);
             }
             let rank_key = RecallRankKey::from_candidate(&cand).encode();
+            last_examined_key = Some(rank_key.clone());
             match verified_blobs.get(path) {
                 Some(Ok(live_blob))
                     if *live_blob == cand.symbol.blob_id
@@ -364,7 +427,7 @@ impl SourceEngine {
                 None => {}
             }
         }
-        (pairs, stopped_early)
+        (pairs, last_examined_key, stopped_early)
     }
 }
 
@@ -381,11 +444,17 @@ fn pack_global_recall_page(
     } else {
         Coverage::Indexed
     };
+    let trailing = if outcome.has_unexamined {
+        outcome.last_examined_key
+    } else {
+        None
+    };
     let inc = outcome.incarnation;
     let gen_val = outcome.generation;
-    pack_paged_list(
+    crate::store::ledger_read::pack_paged_list_with_tail(
         outcome.pairs,
         limit,
+        trailing,
         budget,
         |key| CursorPayload {
             v: 1,

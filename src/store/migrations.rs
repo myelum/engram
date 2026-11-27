@@ -261,7 +261,7 @@ pub fn migration_checksum(sql: &str) -> [u8; 32] {
     bytes
 }
 
-/// Applies common safety PRAGMAs on a ledger connection (`engram.db`).
+/// Applies common safety PRAGMAs on a writable ledger connection (`engram.db`).
 pub fn configure_ledger_connection(conn: &Connection) -> Result<(), DomainError> {
     conn.busy_timeout(Duration::from_millis(250))
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed to set busy_timeout"))?;
@@ -272,6 +272,17 @@ pub fn configure_ledger_connection(conn: &Connection) -> Result<(), DomainError>
          PRAGMA wal_autocheckpoint = 1000;",
     )
     .map_err(|_| DomainError::new(ErrorCode::IoError, "failed to configure SQLite PRAGMAs"))?;
+    Ok(())
+}
+
+/// Applies non-mutating PRAGMAs on a read-only ledger connection without touching journal mode.
+pub fn configure_ledger_readonly(conn: &Connection) -> Result<(), DomainError> {
+    conn.busy_timeout(Duration::from_millis(250))
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed to set busy_timeout"))?;
+    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA query_only = ON;")
+        .map_err(|_| {
+            DomainError::new(ErrorCode::IoError, "failed to configure read-only PRAGMAs")
+        })?;
     Ok(())
 }
 
@@ -390,7 +401,8 @@ pub fn verify_migration_checksums_up_to(
     Ok(())
 }
 
-/// Applies all embedded migrations transactionally during fresh `init` or operator `migrate`.
+/// Applies all embedded migrations as ONE atomic rollback unit, validating FKs, `quick_check`,
+/// and (when upgrading an existing ledger) full logical invariants BEFORE bumping `user_version`.
 pub fn apply_pending_migrations(
     conn: &mut Connection,
     now_secs: i64,
@@ -404,14 +416,18 @@ pub fn apply_pending_migrations(
             "cannot migrate a database from a newer engram version",
         ));
     }
-    let mut applied = 0usize;
-    for mig in LEDGER_MIGRATIONS {
-        if mig.version <= current_ver {
-            continue;
-        }
-        let tx = conn
-            .transaction()
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed starting migration tx"))?;
+    let pending: Vec<&Migration> = LEDGER_MIGRATIONS
+        .iter()
+        .filter(|m| m.version > current_ver)
+        .collect();
+    if pending.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn
+        .transaction()
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed starting migration tx"))?;
+    let mut final_ver = current_ver;
+    for mig in &pending {
         tx.execute_batch(mig.sql)
             .map_err(|_| DomainError::new(ErrorCode::Corrupt, "migration SQL execution failed"))?;
         let checksum = migration_checksum(mig.sql);
@@ -420,25 +436,35 @@ pub fn apply_pending_migrations(
             params![mig.version, checksum.as_slice(), now_secs],
         )
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed recording migration row"))?;
-        let fk_issues: i64 = tx
-            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
-                r.get(0)
-            })
-            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "migration FK check failed"))?;
-        if fk_issues != 0 {
-            return Err(DomainError::new(
-                ErrorCode::Corrupt,
-                "migration left foreign-key violations",
-            ));
-        }
-        run_quick_check(&tx)?;
-        tx.pragma_update(None, "application_id", LEDGER_APPLICATION_ID)
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting application_id"))?;
-        tx.pragma_update(None, "user_version", mig.version)
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed updating user_version"))?;
-        tx.commit()
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed committing migration"))?;
-        applied += 1;
+        final_ver = mig.version;
     }
-    Ok(applied)
+    let fk_issues: i64 = tx
+        .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+            r.get(0)
+        })
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "migration FK check failed"))?;
+    if fk_issues != 0 {
+        return Err(DomainError::new(
+            ErrorCode::Corrupt,
+            "migration left foreign-key violations",
+        ));
+    }
+    run_quick_check(&tx)?;
+    if current_ver > 0 {
+        let project_id: String = tx
+            .query_row(
+                "SELECT project_id FROM project WHERE singleton = 1",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "missing project singleton"))?;
+        crate::store::ledger_check::deep_check_conn(&tx, &project_id)?;
+    }
+    tx.pragma_update(None, "application_id", LEDGER_APPLICATION_ID)
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting application_id"))?;
+    tx.pragma_update(None, "user_version", final_ver)
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed updating user_version"))?;
+    tx.commit()
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed committing migration"))?;
+    Ok(pending.len())
 }
