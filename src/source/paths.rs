@@ -9,13 +9,12 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-#[cfg(unix)]
-use crate::contract::ErrorCode;
-use crate::contract::{DomainError, SkippedCounts, limits};
+use crate::contract::{DomainError, ErrorCode, SkippedCounts, limits};
 pub(crate) use crate::source::policy::EXCLUDED_DIRS;
 pub use crate::source::policy::{
     SourceLanguage, is_excluded_relative_path, is_ignored_by_repo_policy, language_for_path,
 };
+#[cfg(not(unix))]
 use crate::store::path_fs_identity;
 
 /// Hard file input cap for L2 hashing and tree-sitter parsing (1 MiB).
@@ -68,9 +67,9 @@ pub struct RootHandle {
 }
 
 impl RootHandle {
-    /// Opens and verifies the registered root directory descriptor (no symlink follow on Unix).
-    pub fn open(root_path: PathBuf) -> Result<Self, DomainError> {
-        let fs_identity = path_fs_identity(&root_path)?;
+    /// Opens the registered root directory descriptor (no symlink follow on Unix) and
+    /// authenticates the opened descriptor directly against the ledger's stored `expected_fs_identity`.
+    pub fn open(root_path: PathBuf, expected_fs_identity: &str) -> Result<Self, DomainError> {
         #[cfg(unix)]
         {
             use rustix::fs::{Mode, OFlags, fstat, open};
@@ -89,20 +88,27 @@ impl RootHandle {
                 DomainError::new(ErrorCode::IoError, "failed stating registered root handle")
             })?;
             let fd_id = format!("unix:{}:{}", st.st_dev, st.st_ino);
-            if fd_id != fs_identity {
+            if fd_id != expected_fs_identity {
                 return Err(DomainError::new(
                     ErrorCode::UnregisteredRoot,
-                    "registered root directory changed during open",
+                    "opened root directory descriptor does not match registered root identity",
                 ));
             }
             Ok(Self {
                 path: root_path,
-                fs_identity,
+                fs_identity: fd_id,
                 dir_fd: fd,
             })
         }
         #[cfg(not(unix))]
         {
+            let fs_identity = path_fs_identity(&root_path)?;
+            if fs_identity != expected_fs_identity {
+                return Err(DomainError::new(
+                    ErrorCode::UnregisteredRoot,
+                    "root directory identity does not match registered root",
+                ));
+            }
             Ok(Self {
                 path: root_path,
                 fs_identity,
@@ -256,8 +262,18 @@ fn read_confined_unix(
     let file = handle.into_inner();
 
     let after = fstat(&file).map_err(map_errno_to_skip)?;
-    let path_after = statat(&parent_fd, leaf_name.as_str(), AtFlags::SYMLINK_NOFOLLOW)
-        .map_err(map_errno_to_skip)?;
+    // Revalidate the full root-relative binding from the authenticated root FD to detect mid-read dir swaps.
+    let (recheck_parent_fd, recheck_leaf, recheck_key) =
+        walk_to_parent_unix(&root.dir_fd, &exact_key)?;
+    if recheck_key != exact_key {
+        return Err(FileSkipReason::Raced);
+    }
+    let path_after = statat(
+        &recheck_parent_fd,
+        recheck_leaf.as_str(),
+        AtFlags::SYMLINK_NOFOLLOW,
+    )
+    .map_err(map_errno_to_skip)?;
     if FileType::from_raw_mode(path_after.st_mode) != FileType::RegularFile {
         return Err(FileSkipReason::Denied);
     }
@@ -308,7 +324,11 @@ fn walk_to_parent_unix(
         if !is_last && ftype != FileType::Directory {
             return Err(FileSkipReason::Denied);
         }
-        let exact_name = recover_os_entry_name_fd(&cur_fd, comp, (st.st_dev, st.st_ino))?;
+        let exact_name = recover_os_entry_name_fd(
+            &cur_fd,
+            comp,
+            (i128::from(st.st_dev), u128::from(st.st_ino)),
+        )?;
         exact_parts.push(exact_name.clone());
         if is_last {
             return Ok((cur_fd, exact_name, exact_parts.join("/")));
@@ -328,7 +348,7 @@ fn walk_to_parent_unix(
 fn recover_os_entry_name_fd(
     parent_fd: &rustix::fd::OwnedFd,
     requested: &str,
-    target_dev_ino: (u64, u64),
+    target_dev_ino: (i128, u128),
 ) -> Result<String, FileSkipReason> {
     use rustix::fs::{AtFlags, Dir, FileType, statat};
     use rustix::io::dup;
@@ -352,7 +372,7 @@ fn recover_os_entry_name_fd(
         }
         if let Ok(st) = statat(parent_fd, name, AtFlags::SYMLINK_NOFOLLOW)
             && FileType::from_raw_mode(st.st_mode) != FileType::Symlink
-            && (st.st_dev, st.st_ino) == target_dev_ino
+            && (i128::from(st.st_dev), u128::from(st.st_ino)) == target_dev_ino
         {
             same_handle.push(name.to_owned());
         }

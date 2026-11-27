@@ -141,7 +141,6 @@ impl LedgerStore {
         let ledger_path = self.paths.ledger_db.clone();
 
         self.run_write_tx(clock_fn, |tx, now_secs| {
-            enforce_storage_cap(tx, &ledger_path)?;
             let epoch = load_current_epoch_tx(tx)?;
             let existing = load_claim_head_tx(tx, epoch, &args.story)?;
             let decision = evaluate_heartbeat(
@@ -152,6 +151,9 @@ impl LedgerStore {
                 args.model.as_deref(),
                 now_secs,
             )?;
+            if !matches!(decision, HeartbeatDecision::ReplayWithoutExtend { .. }) {
+                enforce_storage_cap(tx, &ledger_path)?;
+            }
             let final_expires = apply_heartbeat_decision_tx(
                 tx,
                 epoch,

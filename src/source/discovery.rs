@@ -255,6 +255,17 @@ fn visit_discovery_candidate(
         return Ok(true);
     };
 
+    // Skip an individually over-budget file AND advance the watermark so one large dirty file
+    // cannot stall opportunistic discovery indefinitely.
+    if size_if_dirty > MAX_DISCOVERY_INPUT_BYTES {
+        if size_if_dirty > crate::source::paths::MAX_SOURCE_FILE_BYTES {
+            skipped.too_large += 1;
+        } else {
+            skipped.discovery_limit += 1;
+        }
+        st.last_examined = rel_path.to_owned();
+        return Ok(true);
+    }
     // Reserve input bytes BEFORE reading/parsing so discovery never exceeds 256 KiB.
     if st.reserved_bytes.saturating_add(size_if_dirty) > MAX_DISCOVERY_INPUT_BYTES {
         report.exhausted = true;
@@ -315,8 +326,9 @@ fn build_pruned_walker(root: &std::path::Path) -> WalkBuilder {
     walker
         .hidden(false)
         .follow_links(false)
+        .parents(false)
         .git_ignore(true)
-        .git_global(true)
+        .git_global(false)
         .git_exclude(true)
         .sort_by_file_name(|a, b| a.as_encoded_bytes().cmp(b.as_encoded_bytes()))
         .filter_entry(|entry| {
@@ -418,39 +430,54 @@ pub fn refresh_single_file(
     let Some(lang) = language_for_path(target.rel_path) else {
         return Ok(RefreshOutcome::Skipped);
     };
-    let existing = cache.get_file(target.rel_path)?;
-    let expected_gen = existing.as_ref().map(|r| r.file_gen);
-
-    let read =
-        match read_confined_file(root, target.rel_path, true, Some(git.common_dir.as_deref())) {
-            Ok(r) => r,
+    let policy = Some(git.common_dir.as_deref());
+    // Resolve exact OS directory-entry spelling BEFORE capturing the pre-IO `file_gen` fence!
+    let resolved_key =
+        match crate::source::paths::resolve_confined_spelling(root, target.rel_path, policy) {
+            Ok(k) => k,
             Err(FileSkipReason::Missing) => {
-                if existing.is_some() {
-                    let _ = cache.remove_file_fenced(target.rel_path, expected_gen)?;
+                if let Some(ex) = cache.get_file(target.rel_path)? {
+                    let _ = cache.remove_file_fenced(target.rel_path, ex.file_gen)?;
                     return Ok(RefreshOutcome::Removed);
                 }
                 return Ok(RefreshOutcome::Skipped);
             }
             Err(reason) => {
                 reason.record(skipped);
-                if existing.is_some() {
-                    let _ = cache.remove_file_fenced(target.rel_path, expected_gen)?;
+                if let Some(ex) = cache.get_file(target.rel_path)? {
+                    let _ = cache.remove_file_fenced(target.rel_path, ex.file_gen)?;
                 }
                 return Ok(RefreshOutcome::Skipped);
             }
         };
 
-    // If case/spelling recovered a distinct path_key, re-check fence for that exact key before publish.
-    let (existing_for_key, fence_gen) = if read.path_key == target.rel_path {
-        (existing, expected_gen)
-    } else {
-        let ex = cache.get_file(&read.path_key)?;
-        let fg = ex.as_ref().map(|r| r.file_gen);
-        (ex, fg)
+    let existing = cache.get_file(&resolved_key)?;
+    let expected_gen = existing.as_ref().map(|r| r.file_gen);
+
+    let read = match read_confined_file(root, &resolved_key, true, policy) {
+        Ok(r) => r,
+        Err(FileSkipReason::Missing) => {
+            if let Some(fg) = expected_gen {
+                let _ = cache.remove_file_fenced(&resolved_key, fg)?;
+                return Ok(RefreshOutcome::Removed);
+            }
+            return Ok(RefreshOutcome::Skipped);
+        }
+        Err(reason) => {
+            reason.record(skipped);
+            if let Some(fg) = expected_gen {
+                let _ = cache.remove_file_fenced(&resolved_key, fg)?;
+            }
+            return Ok(RefreshOutcome::Skipped);
+        }
     };
+    if read.path_key != resolved_key {
+        skipped.busy += 1;
+        return Ok(RefreshOutcome::Skipped);
+    }
 
     let blob_id = crate::source::git::hash_working_blob(git.blob_alg, &read.bytes);
-    if is_cached_row_unchanged(existing_for_key.as_ref(), &read, &blob_id, target.index_oid) {
+    if is_cached_row_unchanged(existing.as_ref(), &read, &blob_id, target.index_oid) {
         return Ok(RefreshOutcome::Unchanged);
     }
     publish_verified_read(
@@ -459,7 +486,7 @@ pub fn refresh_single_file(
             blob_id: &blob_id,
             lang,
             index_oid: target.index_oid,
-            expected_file_gen: fence_gen,
+            expected_file_gen: expected_gen,
             now_secs: target.now_secs,
         },
         cache,
@@ -492,8 +519,8 @@ pub fn publish_verified_read(
         Ok(s) => s,
         Err(reason) => {
             reason.record(skipped);
-            if input.expected_file_gen.is_some() {
-                let _ = cache.remove_file_fenced(&input.read.path_key, input.expected_file_gen)?;
+            if let Some(fg) = input.expected_file_gen {
+                let _ = cache.remove_file_fenced(&input.read.path_key, fg)?;
             }
             return Ok(RefreshOutcome::Skipped);
         }

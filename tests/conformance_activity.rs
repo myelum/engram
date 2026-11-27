@@ -282,11 +282,13 @@ fn rollback_fences_unrelated_claims_and_operator_revoke_checks_fence() {
     // Operator revoke refuses wrong fence, succeeds with exact fence.
     assert!(
         app.ledger_mut()
+            .unwrap()
             .operator_revoke("S43", fence + 99, &|| t0 + 5)
             .is_err()
     );
     let rev_ev = app
         .ledger_mut()
+        .unwrap()
         .operator_revoke("S43", fence, &|| t0 + 5)
         .unwrap();
     assert!(rev_ev > fence);
@@ -358,7 +360,7 @@ fn heartbeat_samples_clock_inside_writer_lock_after_expiry() {
     );
     assert_eq!(rc, 0, "{c1}");
     let fence1 = c1["data"]["claimId"].as_str().unwrap().to_owned();
-    let ledger_db = app.ledger().paths().ledger_db.clone();
+    let ledger_db = app.ledger().unwrap().paths().ledger_db.clone();
 
     // Hold a second SQLite writer lock while the heartbeat starts at T+89s, then advance the
     // injected clock to T+95s BEFORE releasing the lock -> heartbeat must observe expired time!

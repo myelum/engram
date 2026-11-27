@@ -84,8 +84,17 @@ impl LedgerStore {
     }
 }
 
-/// Runs the full deep integrity check on any open ledger connection (used by `check` and `restore`).
+/// Runs the full deep integrity check in a single consistent savepoint transaction
+/// (works on both standalone connections and inside active migration transactions).
 pub fn deep_check_conn(conn: &Connection, project_id: &str) -> Result<u64, DomainError> {
+    conn.execute_batch("SAVEPOINT engram_deep_check;")
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed starting check savepoint"))?;
+    let res = deep_check_inner(conn, project_id);
+    let _ = conn.execute_batch("RELEASE SAVEPOINT engram_deep_check;");
+    res
+}
+
+fn deep_check_inner(conn: &Connection, project_id: &str) -> Result<u64, DomainError> {
     let ic: Vec<String> = {
         let mut stmt = conn
             .prepare("PRAGMA integrity_check")
@@ -284,8 +293,28 @@ fn verify_one_id_set_family(
             ));
         }
         for (idx, bhash) in buckets.iter().enumerate() {
-            verify_one_id_bucket(conn, &exists_sql, &member_sql, bucket_tag, idx as u8, bhash)?;
+            verify_one_id_bucket(
+                conn,
+                &exists_sql,
+                &member_sql,
+                bucket_tag,
+                Some(idx as u8),
+                bhash,
+            )?;
         }
+    }
+    // Also independently verify every stored bucket row, even if unreferenced by a root.
+    let mut bstmt = conn
+        .prepare(&format!("SELECT bucket_hash FROM {buckets_tbl}"))
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "check: bucket table scan failed"))?;
+    let all_buckets: Vec<Vec<u8>> = bstmt
+        .query_map([], |r| r.get(0))
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "check: bucket table query failed"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "check: bucket hash decode failed"))?;
+    for raw_bh in all_buckets {
+        let bh = blob_to_hash(&raw_bh)?;
+        verify_one_id_bucket(conn, &exists_sql, &member_sql, bucket_tag, None, &bh)?;
     }
     Ok(())
 }
@@ -295,7 +324,7 @@ fn verify_one_id_bucket(
     exists_sql: &str,
     member_sql: &str,
     bucket_tag: &str,
-    expected_idx: u8,
+    expected_idx: Option<u8>,
     bhash: &[u8; 32],
 ) -> Result<(), DomainError> {
     let exists: Option<i64> = conn
@@ -318,7 +347,9 @@ fn verify_one_id_bucket(
         .map_err(|_| DomainError::new(ErrorCode::Corrupt, "check: member decode"))?;
     let mut members = Vec::with_capacity(raw.len());
     for (id, r) in raw {
-        if bucket_index(&id) != expected_idx {
+        if let Some(exp) = expected_idx
+            && bucket_index(&id) != exp
+        {
             return Err(DomainError::new(
                 ErrorCode::Corrupt,
                 "bucket member resides in wrong radix partition",
@@ -351,15 +382,27 @@ fn verify_edge_sets(conn: &Connection) -> Result<(), DomainError> {
             ));
         }
         for (idx, bhash) in buckets.iter().enumerate() {
-            verify_one_edge_bucket(conn, idx as u8, bhash)?;
+            verify_one_edge_bucket(conn, Some(idx as u8), bhash)?;
         }
+    }
+    let mut bstmt = conn
+        .prepare("SELECT bucket_hash FROM edge_buckets")
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "check: edge bucket scan failed"))?;
+    let all_buckets: Vec<Vec<u8>> = bstmt
+        .query_map([], |r| r.get(0))
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "check: edge bucket query failed"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "check: edge bucket decode failed"))?;
+    for raw_bh in all_buckets {
+        let bh = blob_to_hash(&raw_bh)?;
+        verify_one_edge_bucket(conn, None, &bh)?;
     }
     Ok(())
 }
 
 fn verify_one_edge_bucket(
     conn: &Connection,
-    expected_idx: u8,
+    expected_idx: Option<u8>,
     bhash: &[u8; 32],
 ) -> Result<(), DomainError> {
     let exists: Option<i64> = conn
@@ -385,7 +428,9 @@ fn verify_one_edge_bucket(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| DomainError::new(ErrorCode::Corrupt, "check: edge decode"))?;
     for (story, _) in &members {
-        if bucket_index(story) != expected_idx {
+        if let Some(exp) = expected_idx
+            && bucket_index(story) != exp
+        {
             return Err(DomainError::new(
                 ErrorCode::Corrupt,
                 "edge bucket member resides in wrong radix partition",

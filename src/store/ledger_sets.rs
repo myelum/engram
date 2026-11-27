@@ -613,7 +613,16 @@ pub fn load_ticket_rev(conn: &Connection, rev: &[u8; 32]) -> Result<StoredTicket
         let rev_h = blob_to_hash(&row.0)?;
         let kind = TicketKind::parse_str(&row.2)?;
         let status = row.8.as_deref().map(StoryStatus::parse_str).transpose()?;
-        let priority = row.5.map(|p| u8::try_from(p).unwrap_or(0));
+        let priority = match row.5 {
+            None => None,
+            Some(p) if (0..=3).contains(&p) => u8::try_from(p).ok(),
+            Some(_) => {
+                return Err(DomainError::new(
+                    ErrorCode::Corrupt,
+                    "ticket_rev priority out of valid 0..=3 range",
+                ));
+            }
+        };
         Ok(StoredTicketRev {
             rev: rev_h,
             record: TicketRecord {

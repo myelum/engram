@@ -2,11 +2,11 @@
 
 use std::path::Path;
 
-use rusqlite::{Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::contract::{
-    CommitArgs, CommitData, DomainError, EffectiveBudget, ErrorCode, ErrorDetails,
-    ReleaseClaimSpec, RollbackArgs, RollbackData,
+    CommitArgs, CommitData, DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ErrorDetails,
+    ReleaseClaimSpec, RollbackArgs, RollbackData, WIRE_VERSION, encode_envelope_with_lf, fits,
 };
 use crate::core::activity::validate_fenced_release;
 use crate::core::ledger::{SnapshotPreimage, hash_changes, hash_snapshot};
@@ -14,11 +14,13 @@ use crate::store::activity_store::{
     delete_claim_head_tx, load_claim_head_tx, revoke_ineligible_claims_tx,
 };
 use crate::store::ledger::{
-    SnapshotHeader, enforce_storage_cap, load_current_epoch_tx, load_head_snapshot_tx,
-    load_snapshot_by_hash_tx, lookup_request_receipt, preflight_envelope, save_request_receipt,
-    verify_receipt_fits,
+    SnapshotHeader, load_current_epoch_tx, load_head_snapshot_tx, load_snapshot_by_hash_tx,
 };
 use crate::store::ledger_commit::apply_commit_changes;
+use crate::store::{
+    DEFAULT_LEDGER_STORAGE_CAP_BYTES, STORAGE_CAP_WAL_RESERVE_BYTES, file_size_or_zero,
+    map_sqlite_stmt_err,
+};
 
 fn check_expected_head_tx(
     tx: &Transaction<'_>,
@@ -106,7 +108,7 @@ pub(crate) fn execute_commit_tx(
         "INSERT INTO activity_events (kind, at, snapshot, epoch) VALUES ('snapshot', ?1, ?2, ?3)",
         params![now_secs, snap_hash.as_slice(), epoch],
     )
-    .map_err(|_| DomainError::new(ErrorCode::IoError, "failed appending snapshot event"))?;
+    .map_err(|e| crate::store::map_sqlite_stmt_err(&e, "failed appending snapshot event"))?;
 
     let released_event_id = match &args.release_claim {
         Some(rc) => release_claim_in_commit_tx(tx, rc, epoch, &snap_hash, now_secs)?,
@@ -308,6 +310,129 @@ pub(crate) fn insert_snapshot_row(
             changes_digest.as_slice(),
         ],
     )
-    .map_err(|_| DomainError::new(ErrorCode::IoError, "failed inserting snapshot"))?;
+    .map_err(|e| map_sqlite_stmt_err(&e, "failed inserting snapshot"))?;
+    Ok(())
+}
+
+/// Checks `requests` table for an existing idempotency receipt.
+pub fn lookup_request_receipt(
+    conn: &Connection,
+    request_id: &str,
+    expected_digest: &[u8; 32],
+) -> Result<Option<String>, DomainError> {
+    let existing: Option<(Vec<u8>, String)> = conn
+        .query_row(
+            "SELECT request_digest, receipt_json FROM requests WHERE request_id = ?1",
+            params![request_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed reading requests receipt"))?;
+    let Some((stored_digest, receipt_json)) = existing else {
+        return Ok(None);
+    };
+    if stored_digest.as_slice() != expected_digest.as_slice() {
+        return Err(DomainError::new(
+            ErrorCode::IdempotencyMismatch,
+            "requestId was already used with a different mutation payload",
+        ));
+    }
+    Ok(Some(receipt_json))
+}
+
+/// Persists a durable mutation receipt inside the same transaction.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "durable receipt row binds all 7 columns of requests table atomically"
+)]
+pub fn save_request_receipt(
+    tx: &Transaction<'_>,
+    request_id: &str,
+    request_digest: &[u8; 32],
+    op: &str,
+    result_snapshot: Option<&[u8; 32]>,
+    released_event_id: Option<i64>,
+    receipt_json: &str,
+    created_at: i64,
+) -> Result<(), DomainError> {
+    tx.execute(
+        "INSERT INTO requests (
+            request_id, request_digest, op, result_snapshot, released_event_id, receipt_json, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            request_id,
+            request_digest.as_slice(),
+            op,
+            result_snapshot.map(|h| h.as_slice()),
+            released_event_id,
+            receipt_json,
+            created_at,
+        ],
+    )
+    .map_err(|e| map_sqlite_stmt_err(&e, "failed persisting request receipt"))?;
+    Ok(())
+}
+
+/// Preflights a mutation receipt envelope against the caller's budget before commit.
+pub fn preflight_envelope<T: serde::Serialize>(
+    data: &T,
+    budget: EffectiveBudget,
+) -> Result<String, DomainError> {
+    let env = EnvelopeOk {
+        v: WIRE_VERSION,
+        ok: true,
+        data,
+        truncated: false,
+    };
+    let (encoded, meas) = encode_envelope_with_lf(&env)
+        .map_err(|_| DomainError::new(ErrorCode::InternalError, "receipt encoding failed"))?;
+    if !fits(meas, budget) {
+        return Err(
+            DomainError::new(ErrorCode::BudgetTooSmall, "mutation receipt exceeds budget")
+                .with_details(ErrorDetails {
+                    needed_tokens: Some(meas.tokens),
+                    needed_bytes: Some(meas.bytes),
+                    ..ErrorDetails::default()
+                }),
+        );
+    }
+    Ok(encoded)
+}
+
+/// Verifies a replayed receipt fits the caller's current budget without mutating state.
+pub fn verify_receipt_fits(receipt: &str, budget: EffectiveBudget) -> Result<String, DomainError> {
+    let tokens = crate::contract::count_tokens(receipt);
+    let bytes = receipt.len();
+    if tokens > budget.tokens || bytes > budget.bytes {
+        return Err(
+            DomainError::new(ErrorCode::BudgetTooSmall, "replayed receipt exceeds budget")
+                .with_details(ErrorDetails {
+                    needed_tokens: Some(tokens),
+                    needed_bytes: Some(bytes),
+                    ..ErrorDetails::default()
+                }),
+        );
+    }
+    Ok(receipt.to_owned())
+}
+
+/// Enforces the local ledger storage ceiling with WAL headroom (`ARCHITECTURE.md:174`).
+pub fn enforce_storage_cap(conn: &Connection, ledger_db: &Path) -> Result<(), DomainError> {
+    let cap: i64 = conn
+        .query_row(
+            "SELECT storage_cap_bytes FROM project WHERE singleton = 1",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "missing project storage cap"))?;
+    let cap_u64 = u64::try_from(cap).unwrap_or(DEFAULT_LEDGER_STORAGE_CAP_BYTES);
+    let wal_path = Path::new(&format!("{}-wal", ledger_db.to_string_lossy())).to_path_buf();
+    let used = file_size_or_zero(ledger_db).saturating_add(file_size_or_zero(&wal_path));
+    if used.saturating_add(STORAGE_CAP_WAL_RESERVE_BYTES) > cap_u64 {
+        return Err(DomainError::new(
+            ErrorCode::DiskFull,
+            "ledger reached configured storage ceiling; history is never pruned automatically",
+        ));
+    }
     Ok(())
 }

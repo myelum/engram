@@ -98,8 +98,9 @@ pub fn is_excluded_relative_path(rel_path: &str) -> bool {
     detect_secret(rel_path).is_some()
 }
 
-/// Evaluates repository `.gitignore` and `.git/info/exclude` rules along `rel_path` so direct
-/// path-scoped reads enforce the exact same ignore policy as discovery (`ARCHITECTURE.md:150, 176`).
+/// Evaluates repository `.gitignore` and `.git/info/exclude` rules top-down along `rel_path`
+/// with Git excluded-parent semantics, no-follow reads, and fail-closed error handling so direct
+/// reads and discovery agree identically (`ARCHITECTURE.md:150, 159, 176`).
 #[must_use]
 pub fn is_ignored_by_repo_policy(
     root: &Path,
@@ -109,38 +110,37 @@ pub fn is_ignored_by_repo_policy(
     if is_excluded_relative_path(rel_path) {
         return true;
     }
-    let target = root.join(rel_path);
-    let mut ignored = false;
-
+    let mut active_matchers: Vec<Gitignore> = Vec::new();
     if let Some(common) = git_common_dir {
-        let info_exclude = common.join("info").join("exclude");
-        if info_exclude.is_file()
-            && let Some(matcher) = build_gitignore(root, &info_exclude)
-        {
-            apply_match(
-                &mut ignored,
-                matcher.matched_path_or_any_parents(&target, false),
-            );
+        match load_optional_gitignore(root, &common.join("info").join("exclude")) {
+            Ok(Some(m)) => active_matchers.push(m),
+            Ok(None) => {}
+            Err(()) => return true,
         }
     }
 
-    let mut cur = root.to_path_buf();
     let components: Vec<&str> = rel_path.split('/').collect();
-    for depth in 0..components.len() {
-        if depth > 0 {
-            cur.push(components[depth - 1]);
+    let mut cur_dir = root.to_path_buf();
+    for (idx, comp) in components.iter().enumerate() {
+        // Load `.gitignore` at this directory level BEFORE testing `comp`.
+        match load_optional_gitignore(&cur_dir, &cur_dir.join(".gitignore")) {
+            Ok(Some(m)) => active_matchers.push(m),
+            Ok(None) => {}
+            Err(()) => return true,
         }
-        let gi_path = cur.join(".gitignore");
-        if gi_path.is_file()
-            && let Some(matcher) = build_gitignore(&cur, &gi_path)
-        {
-            apply_match(
-                &mut ignored,
-                matcher.matched_path_or_any_parents(&target, false),
-            );
+        cur_dir.push(comp);
+        let is_dir = idx + 1 < components.len();
+        let mut ignored = false;
+        for m in &active_matchers {
+            apply_match(&mut ignored, m.matched(&cur_dir, is_dir));
+        }
+        if ignored {
+            // Git excluded-parent semantics: once a parent directory is ignored, a nested
+            // `.gitignore` inside it cannot re-include descendants.
+            return true;
         }
     }
-    ignored
+    false
 }
 
 fn apply_match(ignored: &mut bool, m: ignore::Match<&ignore::gitignore::Glob>) {
@@ -151,8 +151,51 @@ fn apply_match(ignored: &mut bool, m: ignore::Match<&ignore::gitignore::Glob>) {
     }
 }
 
-fn build_gitignore(base_dir: &Path, ignore_file: &Path) -> Option<Gitignore> {
+/// Loads a `.gitignore` / `info/exclude` file without following symlinks; returns `Ok(None)` if
+/// absent and `Err(())` (fail closed!) if symlinked, unreadable, or malformed.
+fn load_optional_gitignore(base_dir: &Path, ignore_file: &Path) -> Result<Option<Gitignore>, ()> {
+    let meta = match std::fs::symlink_metadata(ignore_file) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 262_144 {
+        return Err(());
+    }
+    let content = read_nofollow_text(ignore_file)?;
     let mut builder = GitignoreBuilder::new(base_dir);
-    let _ = builder.add(ignore_file);
-    builder.build().ok()
+    for line in content.lines() {
+        if builder.add_line(None, line).is_err() {
+            return Err(());
+        }
+    }
+    builder.build().map(Some).map_err(|_| ())
+}
+
+fn read_nofollow_text(path: &Path) -> Result<String, ()> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{FileType, Mode, OFlags, fstat, open};
+        use std::io::Read;
+        let fd = open(
+            path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| ())?;
+        let st = fstat(&fd).map_err(|_| ())?;
+        if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+            return Err(());
+        }
+        let mut buf = String::new();
+        std::fs::File::from(fd)
+            .take(262_145)
+            .read_to_string(&mut buf)
+            .map_err(|_| ())?;
+        Ok(buf)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::read_to_string(path).map_err(|_| ())
+    }
 }

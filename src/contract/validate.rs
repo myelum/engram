@@ -111,47 +111,39 @@ fn decode_budget(budget_val: Option<CanonicalValue>) -> Result<RequestBudget, Do
     let Some(val) = budget_val else {
         return Ok(RequestBudget::default());
     };
+    let bad = || {
+        DomainError::new(
+            ErrorCode::BudgetTooSmall,
+            "Minimum budget is 128 tokens and 512 bytes.",
+        )
+    };
     let CanonicalValue::Object(mut map) = val else {
-        return Err(DomainError::new(
-            ErrorCode::BudgetTooSmall,
-            "Minimum budget is 128 tokens and 512 bytes.",
-        ));
+        return Err(bad());
     };
-    let tokens = match map.remove("tokens") {
-        None => None,
-        Some(CanonicalValue::Int(n)) if n >= 0 => usize::try_from(n).ok(),
-        _ => {
-            return Err(DomainError::new(
-                ErrorCode::BudgetTooSmall,
-                "Minimum budget is 128 tokens and 512 bytes.",
-            ));
+    let parse_dim = |v: Option<CanonicalValue>| -> Result<Option<usize>, DomainError> {
+        match v {
+            None => Ok(None),
+            Some(CanonicalValue::Int(n)) if n >= 0 => Ok(usize::try_from(n).ok()),
+            _ => Err(bad()),
         }
     };
-    let bytes = match map.remove("bytes") {
-        None => None,
-        Some(CanonicalValue::Int(n)) if n >= 0 => usize::try_from(n).ok(),
-        _ => {
-            return Err(DomainError::new(
-                ErrorCode::BudgetTooSmall,
-                "Minimum budget is 128 tokens and 512 bytes.",
-            ));
-        }
-    };
+    let tokens = parse_dim(map.remove("tokens"))?;
+    let bytes = parse_dim(map.remove("bytes"))?;
     if !map.is_empty() {
-        return Err(DomainError::new(
-            ErrorCode::BudgetTooSmall,
-            "Minimum budget is 128 tokens and 512 bytes.",
-        ));
+        return Err(bad());
     }
     Ok(RequestBudget { tokens, bytes })
 }
 
 fn decode_operation(op_name: &str, args_val: CanonicalValue) -> Result<OperationV1, DomainError> {
-    if !matches!(args_val, CanonicalValue::Object(_)) {
+    let CanonicalValue::Object(ref map) = args_val else {
         return Err(DomainError::new(
             ErrorCode::InvalidInput,
             "field args must be a JSON object",
         ));
+    };
+    if op_name == "commit" {
+        validate_commit_nested_shapes(map)?;
     }
     let sv = canonical_to_serde_value(&args_val);
     match op_name {
@@ -195,6 +187,36 @@ fn decode_operation(op_name: &str, args_val: CanonicalValue) -> Result<Operation
             "unknown operation name",
         )),
     }
+}
+
+fn validate_commit_nested_shapes(
+    map: &std::collections::BTreeMap<String, CanonicalValue>,
+) -> Result<(), DomainError> {
+    let is_obj_or_null =
+        |v: &CanonicalValue| matches!(v, CanonicalValue::Object(_) | CanonicalValue::Null);
+    if map.get("releaseClaim").is_some_and(|v| !is_obj_or_null(v)) {
+        return Err(DomainError::new(
+            ErrorCode::InvalidInput,
+            "releaseClaim must be an object",
+        ));
+    }
+    if let Some(CanonicalValue::Array(items)) = map.get("changes") {
+        for item in items {
+            let CanonicalValue::Object(cm) = item else {
+                return Err(DomainError::new(
+                    ErrorCode::InvalidInput,
+                    "each change must be an object",
+                ));
+            };
+            if cm.get("evidence").is_some_and(|v| !is_obj_or_null(v)) {
+                return Err(DomainError::new(
+                    ErrorCode::InvalidInput,
+                    "evidence must be an object",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn parse_args<T: serde::de::DeserializeOwned>(

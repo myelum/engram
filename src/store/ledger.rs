@@ -12,24 +12,27 @@ use rusqlite::{
 use uuid::Uuid;
 
 use crate::contract::{
-    CommitArgs, DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ErrorDetails, RollbackArgs,
-    WIRE_VERSION, detect_secret, encode_envelope_with_lf, fits,
+    CommitArgs, DomainError, EffectiveBudget, ErrorCode, RollbackArgs, detect_secret,
 };
 use crate::core::ledger::{
     SnapshotPreimage, hash_changes, hash_commit_request, hash_rollback_request, hash_snapshot,
 };
 use crate::store::cache::is_sqlite_busy;
 use crate::store::ledger_sets::{blob_to_hash, seed_empty_sets};
+pub use crate::store::ledger_tx::{
+    enforce_storage_cap, lookup_request_receipt, preflight_envelope, save_request_receipt,
+    verify_receipt_fits,
+};
 use crate::store::ledger_tx::{execute_commit_tx, execute_rollback_tx, insert_snapshot_row};
 use crate::store::migrations::{
-    apply_pending_migrations, configure_ledger_connection, online_backup_ledger,
-    verify_ledger_on_open,
+    apply_pending_migrations, configure_ledger_connection, configure_ledger_readonly,
+    online_backup_ledger, verify_ledger_on_open,
 };
 use crate::store::{
     DEFAULT_LEDGER_STORAGE_CAP_BYTES, MaintenanceLockGuard, ProjectPaths, RegisteredRootEntry,
-    STORAGE_CAP_WAL_RESERVE_BYTES, ensure_private_dir, file_size_or_zero, is_sqlite_disk_full,
-    open_private_file_create, path_fs_identity, publish_file_no_clobber, sync_dir,
-    update_root_registry, verify_db_and_sidecars, verify_private_path,
+    ensure_private_dir, is_sqlite_disk_full, open_private_file_create, path_fs_identity,
+    publish_file_no_clobber, sync_dir, update_root_registry, verify_db_and_sidecars,
+    verify_private_path,
 };
 
 /// Metadata for one snapshot row loaded from `snapshots`.
@@ -54,6 +57,7 @@ pub struct LedgerStore {
     pub(crate) conn: Connection,
     pub(crate) paths: ProjectPaths,
     pub(crate) project_id: String,
+    pub(crate) root_fs_identity: String,
     _lock: MaintenanceLockGuard,
 }
 
@@ -87,8 +91,8 @@ impl LedgerStore {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening engram.db for init"))?;
-        configure_ledger_connection(&conn)?;
         verify_ledger_on_open(&conn)?;
+        configure_ledger_connection(&conn)?;
 
         let fs_id = path_fs_identity(&paths.root_path)?;
         let tx = conn
@@ -135,20 +139,32 @@ impl LedgerStore {
         Ok((project_id, hex::encode(head_bytes), created))
     }
 
-    /// Opens an existing `engram.db`, checking permissions, sidecars, maintenance lock, schema
-    /// version, `PRAGMA quick_check`, root registration, and project identity (`ARCHITECTURE.md:171`).
+    /// Opens an existing `engram.db` in read-write mode (verifying header/integrity BEFORE any PRAGMA writes).
     pub fn open(paths: ProjectPaths) -> Result<Self, DomainError> {
+        Self::open_with_mode(paths, false)
+    }
+
+    /// Opens an existing `engram.db`, checking permissions, sidecars, maintenance lock, header,
+    /// `PRAGMA quick_check`, root registration, and project identity (`ARCHITECTURE.md:171`).
+    pub fn open_with_mode(paths: ProjectPaths, read_only: bool) -> Result<Self, DomainError> {
         verify_private_path(&paths.project_dir, true)?;
         verify_db_and_sidecars(&paths.ledger_db)?;
         let lock = MaintenanceLockGuard::acquire_shared(&paths.maintenance_lock)?;
 
-        let conn = Connection::open_with_flags(
-            &paths.ledger_db,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening engram.db"))?;
-        configure_ledger_connection(&conn)?;
+        let flags = if read_only {
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        };
+        let conn = Connection::open_with_flags(&paths.ledger_db, flags)
+            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening engram.db"))?;
+        // Verify header, user_version, FTS5, migrations, and quick_check BEFORE setting WAL mode.
         verify_ledger_on_open(&conn)?;
+        if read_only {
+            configure_ledger_readonly(&conn)?;
+        } else {
+            configure_ledger_connection(&conn)?;
+        }
 
         let project_id: String = conn
             .query_row(
@@ -178,8 +194,15 @@ impl LedgerStore {
             conn,
             paths,
             project_id,
+            root_fs_identity: current_fs_id,
             _lock: lock,
         })
+    }
+
+    /// Registered filesystem identity for this bound root (`unix:<dev>:<ino>` on Unix).
+    #[must_use]
+    pub fn root_fs_identity(&self) -> &str {
+        &self.root_fs_identity
     }
 
     /// Project UUID string.
@@ -207,8 +230,8 @@ impl LedgerStore {
         Ok(Some(verify_receipt_fits(&receipt, budget)?))
     }
 
-    /// Executes an idempotent write transaction with up to 3 bounded retries within 1 s,
-    /// sampling `clock_fn()` strictly AFTER each `BEGIN IMMEDIATE` acquires the writer lock.
+    /// Executes an idempotent write transaction with up to 3 bounded jittered retries strictly
+    /// within a 1 s monotonic deadline, sampling `clock_fn()` AFTER `BEGIN IMMEDIATE` acquires the lock.
     pub(crate) fn run_write_tx<T, F, C>(
         &mut self,
         clock_fn: C,
@@ -218,19 +241,32 @@ impl LedgerStore {
         C: Fn() -> i64,
         F: FnMut(&Transaction<'_>, i64) -> Result<T, DomainError>,
     {
-        let start = Instant::now();
-        let backoffs_ms = [15u64, 45, 120];
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let base_backoffs_ms = [15u64, 40, 80];
         let mut attempt = 0usize;
-        loop {
+        let res = loop {
+            let now = Instant::now();
+            if now >= deadline {
+                break Err(DomainError::new(
+                    ErrorCode::DeadlineExceeded,
+                    "ledger writer retry deadline (1s) exceeded",
+                ));
+            }
+            let rem_ms = u64::try_from((deadline - now).as_millis()).unwrap_or(1);
+            let _ = self
+                .conn
+                .busy_timeout(Duration::from_millis(rem_ms.clamp(1, 250)));
             match self.try_one_write_tx(&clock_fn, &mut body) {
-                Ok(val) => return Ok(val),
-                Err(err) if err.code == ErrorCode::Busy && attempt < backoffs_ms.len() => {
-                    sleep_with_deadline(backoffs_ms[attempt], start)?;
+                Ok(val) => break Ok(val),
+                Err(err) if err.code == ErrorCode::Busy && attempt < base_backoffs_ms.len() => {
+                    sleep_jittered_until(base_backoffs_ms[attempt], deadline)?;
                     attempt += 1;
                 }
-                Err(err) => return Err(err),
+                Err(err) => break Err(err),
             }
-        }
+        };
+        let _ = self.conn.busy_timeout(Duration::from_millis(250));
+        res
     }
 
     fn try_one_write_tx<T, F, C>(&mut self, clock_fn: &C, body: &mut F) -> Result<T, DomainError>
@@ -325,24 +361,58 @@ fn stage_and_publish_genesis_db(
         apply_pending_migrations(&mut conn, now_secs)?;
         let project_id = Uuid::new_v4().hyphenated().to_string();
         seed_genesis_project(&mut conn, &project_id, now_secs)?;
-        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        let busy: i64 = conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
+            .map_err(|_| DomainError::new(ErrorCode::IoError, "genesis WAL checkpoint failed"))?;
+        if busy != 0 {
+            return Err(DomainError::new(
+                ErrorCode::Busy,
+                "genesis WAL checkpoint did not complete cleanly",
+            ));
+        }
         verify_ledger_on_open(&conn)?;
         Ok(())
     })();
-    for suffix in ["-wal", "-shm"] {
-        let p = Path::new(&format!("{}{}", staged.to_string_lossy(), suffix)).to_path_buf();
-        let _ = fs::remove_file(&p);
-    }
     if let Err(err) = init_res {
+        for suffix in ["-wal", "-shm"] {
+            let p = Path::new(&format!("{}{}", staged.to_string_lossy(), suffix)).to_path_buf();
+            let _ = fs::remove_file(&p);
+        }
         let _ = fs::remove_file(&staged);
         return Err(err);
     }
-    if let Ok(f) = fs::File::open(&staged) {
-        let _ = f.sync_all();
+    let verify_standalone = (|| -> Result<(), DomainError> {
+        let ro = Connection::open_with_flags(
+            &staged,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed reopening staged genesis DB"))?;
+        verify_ledger_on_open(&ro)?;
+        let _ = load_head_snapshot_tx(&ro)?;
+        Ok(())
+    })();
+    if let Err(err) = verify_standalone {
+        let _ = fs::remove_file(&staged);
+        return Err(err);
     }
+    let f = fs::File::open(&staged).map_err(|_| {
+        let _ = fs::remove_file(&staged);
+        DomainError::new(
+            ErrorCode::IoError,
+            "failed opening staged genesis DB for sync",
+        )
+    })?;
+    if f.sync_all().is_err() {
+        let _ = fs::remove_file(&staged);
+        return Err(DomainError::new(
+            ErrorCode::IoError,
+            "failed fsyncing staged genesis DB",
+        ));
+    }
+    drop(f);
     match publish_file_no_clobber(&staged, ledger_db) {
         Ok(()) => {
-            sync_dir(project_dir);
+            sync_dir(project_dir)?;
             Ok(true)
         }
         Err(e) if e.code == ErrorCode::Conflict => {
@@ -482,129 +552,6 @@ pub fn load_current_epoch_tx(conn: &Connection) -> Result<i64, DomainError> {
     .map_err(|_| DomainError::new(ErrorCode::Corrupt, "missing lease_state row"))
 }
 
-/// Checks `requests` table for an existing idempotency receipt.
-pub fn lookup_request_receipt(
-    conn: &Connection,
-    request_id: &str,
-    expected_digest: &[u8; 32],
-) -> Result<Option<String>, DomainError> {
-    let existing: Option<(Vec<u8>, String)> = conn
-        .query_row(
-            "SELECT request_digest, receipt_json FROM requests WHERE request_id = ?1",
-            params![request_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed reading requests receipt"))?;
-    let Some((stored_digest, receipt_json)) = existing else {
-        return Ok(None);
-    };
-    if stored_digest.as_slice() != expected_digest.as_slice() {
-        return Err(DomainError::new(
-            ErrorCode::IdempotencyMismatch,
-            "requestId was already used with a different mutation payload",
-        ));
-    }
-    Ok(Some(receipt_json))
-}
-
-/// Persists a durable mutation receipt inside the same transaction.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "durable receipt row binds all 7 columns of requests table atomically"
-)]
-pub fn save_request_receipt(
-    tx: &Transaction<'_>,
-    request_id: &str,
-    request_digest: &[u8; 32],
-    op: &str,
-    result_snapshot: Option<&[u8; 32]>,
-    released_event_id: Option<i64>,
-    receipt_json: &str,
-    created_at: i64,
-) -> Result<(), DomainError> {
-    tx.execute(
-        "INSERT INTO requests (
-            request_id, request_digest, op, result_snapshot, released_event_id, receipt_json, created_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![
-            request_id,
-            request_digest.as_slice(),
-            op,
-            result_snapshot.map(|h| h.as_slice()),
-            released_event_id,
-            receipt_json,
-            created_at,
-        ],
-    )
-    .map_err(|_| DomainError::new(ErrorCode::IoError, "failed persisting request receipt"))?;
-    Ok(())
-}
-
-/// Preflights a mutation receipt envelope against the caller's budget before commit.
-pub fn preflight_envelope<T: serde::Serialize>(
-    data: &T,
-    budget: EffectiveBudget,
-) -> Result<String, DomainError> {
-    let env = EnvelopeOk {
-        v: WIRE_VERSION,
-        ok: true,
-        data,
-        truncated: false,
-    };
-    let (encoded, meas) = encode_envelope_with_lf(&env)
-        .map_err(|_| DomainError::new(ErrorCode::InternalError, "receipt encoding failed"))?;
-    if !fits(meas, budget) {
-        return Err(
-            DomainError::new(ErrorCode::BudgetTooSmall, "mutation receipt exceeds budget")
-                .with_details(ErrorDetails {
-                    needed_tokens: Some(meas.tokens),
-                    needed_bytes: Some(meas.bytes),
-                    ..ErrorDetails::default()
-                }),
-        );
-    }
-    Ok(encoded)
-}
-
-/// Verifies a replayed receipt fits the caller's current budget without mutating state.
-pub fn verify_receipt_fits(receipt: &str, budget: EffectiveBudget) -> Result<String, DomainError> {
-    let tokens = crate::contract::count_tokens(receipt);
-    let bytes = receipt.len();
-    if tokens > budget.tokens || bytes > budget.bytes {
-        return Err(
-            DomainError::new(ErrorCode::BudgetTooSmall, "replayed receipt exceeds budget")
-                .with_details(ErrorDetails {
-                    needed_tokens: Some(tokens),
-                    needed_bytes: Some(bytes),
-                    ..ErrorDetails::default()
-                }),
-        );
-    }
-    Ok(receipt.to_owned())
-}
-
-/// Enforces the local ledger storage ceiling with WAL headroom (`ARCHITECTURE.md:174`).
-pub fn enforce_storage_cap(conn: &Connection, ledger_db: &Path) -> Result<(), DomainError> {
-    let cap: i64 = conn
-        .query_row(
-            "SELECT storage_cap_bytes FROM project WHERE singleton = 1",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "missing project storage cap"))?;
-    let cap_u64 = u64::try_from(cap).unwrap_or(DEFAULT_LEDGER_STORAGE_CAP_BYTES);
-    let wal_path = Path::new(&format!("{}-wal", ledger_db.to_string_lossy())).to_path_buf();
-    let used = file_size_or_zero(ledger_db).saturating_add(file_size_or_zero(&wal_path));
-    if used.saturating_add(STORAGE_CAP_WAL_RESERVE_BYTES) > cap_u64 {
-        return Err(DomainError::new(
-            ErrorCode::DiskFull,
-            "ledger reached configured storage ceiling; history is never pruned automatically",
-        ));
-    }
-    Ok(())
-}
-
 /// Decodes a validated 64-hex string into `[u8; 32]`.
 pub fn decode_hex_hash(hex_str: &str) -> Result<[u8; 32], DomainError> {
     let raw = hex::decode(hex_str)
@@ -622,13 +569,22 @@ fn map_sqlite_write_err(err: rusqlite::Error) -> DomainError {
     }
 }
 
-fn sleep_with_deadline(ms: u64, start: Instant) -> Result<(), DomainError> {
-    if start.elapsed() + Duration::from_millis(ms) > Duration::from_secs(1) {
+fn sleep_jittered_until(base_ms: u64, deadline: Instant) -> Result<(), DomainError> {
+    let now = Instant::now();
+    if now >= deadline {
         return Err(DomainError::new(
             ErrorCode::DeadlineExceeded,
             "ledger writer retry deadline (1s) exceeded",
         ));
     }
-    thread::sleep(Duration::from_millis(ms));
+    let jitter = u64::from(now.elapsed().subsec_nanos() % 23);
+    let wait = Duration::from_millis(base_ms + jitter);
+    if now + wait >= deadline {
+        return Err(DomainError::new(
+            ErrorCode::DeadlineExceeded,
+            "ledger writer retry deadline (1s) exceeded",
+        ));
+    }
+    thread::sleep(wait);
     Ok(())
 }

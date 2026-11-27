@@ -201,7 +201,7 @@ fn corrupt_cache_db_rebuilds_cleanly_without_touching_ledger() {
     assert_eq!(rc, 0);
 
     // Corrupt cache.db with random garbage.
-    let cache_path = app.ledger().paths().cache_db.clone();
+    let cache_path = app.ledger().unwrap().paths().cache_db.clone();
     fs::write(
         &cache_path,
         b"NOT A VALID SQLITE DATABASE AT ALL 1234567890",
@@ -209,13 +209,13 @@ fn corrupt_cache_db_rebuilds_cleanly_without_touching_ledger() {
     .unwrap();
 
     // Ledger HEAD and deep_check are 100% unaffected!
-    assert_eq!(app.ledger().deep_check().unwrap(), 1);
+    assert_eq!(app.ledger().unwrap().deep_check().unwrap(), 1);
     let (boot, rc) = run_json(&mut app, json!({ "v": 1, "op": "boot", "args": {} }));
     assert_eq!(rc, 0);
     assert_eq!(boot["data"]["snapshot"], head);
 
     // Read-only recall sees needsIndex without crashing; writable index rebuilds fresh cache!
-    let ro_paths = app.ledger().paths().clone();
+    let ro_paths = app.ledger().unwrap().paths().clone();
     let mut ro_app = AppDispatcher::open(
         ro_paths,
         Capabilities::read_only(),
@@ -410,5 +410,98 @@ fn gitignore_policy_enforced_uniformly_on_index_outline_recall_and_cached_revali
         rec_after["data"]["items"].as_array().unwrap().len(),
         0,
         "previously cached file becoming ignored must never emit hits: {rec_after}"
+    );
+
+    // Git excluded-parent semantics: a nested `.gitignore` cannot un-ignore an ignored parent dir!
+    fs::create_dir_all(root.join("secret_dir")).unwrap();
+    fs::write(root.join(".gitignore"), "secret_dir/\n").unwrap();
+    fs::write(root.join("secret_dir/.gitignore"), "!leak.rs\n").unwrap();
+    fs::write(
+        root.join("secret_dir/leak.rs"),
+        "pub fn must_stay_ignored() {}\n",
+    )
+    .unwrap();
+    let (nested_out, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "outline", "args": { "path": "secret_dir/leak.rs" } }),
+    );
+    assert_eq!(rc, 0, "{nested_out}");
+    assert_eq!(nested_out["data"]["items"].as_array().unwrap().len(), 0);
+    assert_eq!(nested_out["data"]["skipped"]["denied"], 1);
+}
+
+#[test]
+fn global_recall_paginates_past_16_files_long_paths_and_strips_numeric_defaults() {
+    let (_tmp, root, _data, mut app, _) = setup_l2(Capabilities::full());
+    // Create 18 matching files including one with a very long nested path (>450 bytes)!
+    for i in 0..17_u32 {
+        fs::write(
+            root.join(format!("src/m_{i:02}.rs")),
+            format!("pub fn shared_target_fn(a: i32) {{ let _ = {i}; }}\n"),
+        )
+        .unwrap();
+    }
+    let long_rel = format!(
+        "src/{}/deep_target.rs",
+        "segment_long_path_component_0123456789/"
+            .repeat(12)
+            .trim_end_matches('/')
+    );
+    assert!(long_rel.len() > 450);
+    fs::create_dir_all(root.join(&long_rel).parent().unwrap()).unwrap();
+    fs::write(root.join(&long_rel), "pub fn shared_target_fn() {}\n").unwrap();
+    // Also verify numeric literal defaults are stripped from Python/TS signatures!
+    fs::write(
+        root.join("src/defaults.py"),
+        "def connect_db(port: int = 5432, retries: int = 999999):\n    return port\n",
+    )
+    .unwrap();
+
+    let (idx, rc) = run_json(&mut app, json!({ "v": 1, "op": "index", "args": {} }));
+    assert_eq!(rc, 0, "{idx}");
+
+    // Page 1 stops at 16 distinct files AND MUST emit a bounded nextCursor (not lose files 17-18!).
+    let (p1, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "recall", "args": { "query": "shared_target_fn", "limit": 50 }, "budget": { "tokens": 4000, "bytes": 16384 } }),
+    );
+    assert_eq!(rc, 0, "{p1}");
+    let items1 = p1["data"]["items"].as_array().unwrap();
+    assert_eq!(items1.len(), 16, "page 1 caps at 16 files: {p1}");
+    let cur1 = p1["data"]["nextCursor"]
+        .as_str()
+        .expect("18 matching files MUST emit nextCursor after 16-file cap");
+    assert!(cur1.len() <= 512);
+
+    // Page 2 delivers the remaining 2 files (including the >450-byte long path!).
+    let (p2, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "recall", "args": { "query": "shared_target_fn", "limit": 50, "cursor": cur1 }, "budget": { "tokens": 4000, "bytes": 16384 } }),
+    );
+    assert_eq!(rc, 0, "{p2}");
+    let items2 = p2["data"]["items"].as_array().unwrap();
+    assert_eq!(
+        items2.len(),
+        2,
+        "page 2 must deliver remaining 2 files: {p2}"
+    );
+    assert!(
+        items1
+            .iter()
+            .chain(items2.iter())
+            .any(|it| it["path"] == long_rel),
+        "long path must appear across paginated global recall"
+    );
+
+    // Numeric defaults (5432, 999999) must NOT appear in sanitized outline signature!
+    let (py_out, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "outline", "args": { "path": "src/defaults.py" } }),
+    );
+    assert_eq!(rc, 0, "{py_out}");
+    let sig = py_out["data"]["items"][0]["signature"].as_str().unwrap();
+    assert!(
+        !sig.contains("5432") && !sig.contains("999999"),
+        "literal defaults leaked: {sig}"
     );
 }

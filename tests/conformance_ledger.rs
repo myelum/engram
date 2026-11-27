@@ -230,7 +230,7 @@ fn trace1_rollback_memory_search_50_touches_archive_and_restore() {
     );
 
     // Verify full deep_check (integrity_check + foreign_key_check + FTS + hash chain recomputation).
-    let verified = app.ledger().deep_check().unwrap();
+    let verified = app.ledger().unwrap().deep_check().unwrap();
     assert_eq!(verified, 56);
 
     // Replay original commit A requestId even AFTER rollback -> returns exact original receipt!
@@ -491,8 +491,8 @@ fn backup_restore_into_fresh_dir_and_linked_worktrees_share_ledger() {
         "linked worktrees must share the same ledger HEAD"
     );
     assert_ne!(
-        app1.ledger().paths().cache_db,
-        app2.ledger().paths().cache_db
+        app1.ledger().unwrap().paths().cache_db,
+        app2.ledger().unwrap().paths().cache_db
     );
 
     // Commit in worktree 1 -> immediately visible in worktree 2 boot!
@@ -521,7 +521,7 @@ fn backup_restore_into_fresh_dir_and_linked_worktrees_share_ledger() {
 
     // Backup ledger-only and restore into brand-new private directory with incremented epoch.
     let backup_file = tmp.path().join("backups/engram-bak.db");
-    app1.ledger().backup(&backup_file).unwrap();
+    app1.ledger().unwrap().backup(&backup_file).unwrap();
     let restore_dir = tmp.path().join("restored-proj");
     let new_epoch = run_operator_restore(&backup_file, &restore_dir, 1_795_700_100).unwrap();
     assert_eq!(new_epoch, 2);
@@ -715,5 +715,68 @@ fn review_regressions_memory_restore_preserves_last_touch() {
         engram::contract::format_utc_timestamp(t0),
         "memory.restore must preserve pre-archive lastTouch without reheating"
     );
-    app.ledger().deep_check().unwrap();
+    app.ledger().unwrap().deep_check().unwrap();
+}
+
+#[test]
+fn review_r2_ticket_kind_permanence_across_rollback_and_corrupt_priority() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("repo");
+    let data = tmp.path().join("data");
+    fs::create_dir_all(&root).unwrap();
+    let t0 = 1_795_700_000;
+    let (mut app, _, genesis) = setup_repo(&root, &data, t0);
+
+    // Create epic E1 + story S1, then roll back to genesis, then try creating an epic named "S1".
+    let (c1, rc) = run_json(
+        &mut app,
+        json!({
+            "v": 1, "op": "commit",
+            "args": {
+                "expectHead": genesis,
+                "requestId": "66666666-6666-4666-8666-666666666601",
+                "message": "create S1 story",
+                "changes": [
+                    { "type": "ticket.put", "id": "E1", "kind": "epic", "title": "E1" },
+                    { "type": "ticket.put", "id": "S1", "kind": "story", "epic": "E1", "title": "S1", "status": "todo", "priority": 2 }
+                ]
+            }
+        }),
+    );
+    assert_eq!(rc, 0, "{c1}");
+    let h1 = c1["data"]["snapshot"].as_str().unwrap().to_owned();
+
+    let (rb, rc) = run_json(
+        &mut app,
+        json!({
+            "v": 1, "op": "rollback",
+            "args": {
+                "expectHead": h1,
+                "requestId": "66666666-6666-4666-8666-666666666602",
+                "target": genesis
+            }
+        }),
+    );
+    assert_eq!(rc, 0, "{rb}");
+    let h_rb = rb["data"]["snapshot"].as_str().unwrap().to_owned();
+
+    let (reuse_kind, rc) = run_json(
+        &mut app,
+        json!({
+            "v": 1, "op": "commit",
+            "args": {
+                "expectHead": h_rb,
+                "requestId": "66666666-6666-4666-8666-666666666603",
+                "message": "reuse S1 as epic",
+                "changes": [
+                    { "type": "ticket.put", "id": "S1", "kind": "epic", "title": "Sneaky Epic" }
+                ]
+            }
+        }),
+    );
+    assert_eq!(
+        rc, 3,
+        "reusing S1 with different kind must fail: {reuse_kind}"
+    );
+    assert_eq!(reuse_kind["error"]["code"], "invalid_transition");
 }

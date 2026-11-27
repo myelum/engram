@@ -12,7 +12,7 @@ use crate::source::git::{GitWorktreeInfo, hash_working_blob};
 use crate::source::paths::{
     FileSkipReason, RootHandle, VerifiedFileRead, read_confined_file, resolve_confined_spelling,
 };
-use crate::store::cache_ops::RecallRankKey;
+use crate::store::cache_ops::CompactRecallCursorKey;
 
 /// Maximum raw path length stored verbatim in an `index` resume cursor; longer paths hash to 64 hex.
 const MAX_VERBATIM_INDEX_KEY: usize = 192;
@@ -24,19 +24,26 @@ pub(super) enum IndexResumeKey {
 }
 
 impl IndexResumeKey {
-    /// Returns true if `path` comes strictly AFTER this resume key in sorted order.
-    pub(super) fn slice_after<T>(&self, sorted: Vec<(String, T)>) -> Vec<(String, T)> {
+    /// Slices sorted items strictly AFTER this resume key; returns `StaleCursor` if a hashed
+    /// long-path anchor disappeared from the worktree between pages.
+    pub(super) fn slice_after<T>(
+        &self,
+        sorted: Vec<(String, T)>,
+    ) -> Result<Vec<(String, T)>, DomainError> {
         match self {
-            Self::Exact(last) => sorted
+            Self::Exact(last) => Ok(sorted
                 .into_iter()
                 .filter(|(p, _)| p.as_str() > last.as_str())
-                .collect(),
+                .collect()),
             Self::Hashed(target_hex) => slice_after_hashed(sorted, target_hex),
         }
     }
 }
 
-fn slice_after_hashed<T>(sorted: Vec<(String, T)>, target_hex: &str) -> Vec<(String, T)> {
+fn slice_after_hashed<T>(
+    sorted: Vec<(String, T)>,
+    target_hex: &str,
+) -> Result<Vec<(String, T)>, DomainError> {
     let mut found = false;
     let mut out = Vec::new();
     for (p, v) in sorted {
@@ -48,7 +55,13 @@ fn slice_after_hashed<T>(sorted: Vec<(String, T)>, target_hex: &str) -> Vec<(Str
             found = true;
         }
     }
-    out
+    if !found {
+        return Err(DomainError::new(
+            ErrorCode::StaleCursor,
+            "index resume anchor disappeared; restart index from page 1",
+        ));
+    }
+    Ok(out)
 }
 
 /// Validates an optional `index` discovery cursor against the current cache incarnation.
@@ -100,11 +113,11 @@ pub(super) fn build_index_cursor(
     .map_err(|_| DomainError::new(ErrorCode::InternalError, "cursor encode failed"))
 }
 
-/// Parsed global `recall` cursor `(incarnation, generation, rank_key)`.
+/// Parsed global `recall` cursor `(incarnation, generation, compact_rank_key)`.
 pub(super) struct ParsedRecallCursor {
     pub incarnation: String,
     pub generation: u64,
-    pub after_rank: RecallRankKey,
+    pub after_rank: CompactRecallCursorKey,
 }
 
 /// Decodes and validates shape/filter of a global `recall` cursor; incarnation/generation are then
@@ -130,7 +143,7 @@ pub(super) fn parse_recall_cursor(
             "recall cursor mismatched with operation or filters",
         ));
     }
-    let after_rank = RecallRankKey::parse(&parsed.key)?;
+    let after_rank = CompactRecallCursorKey::parse(&parsed.key)?;
     Ok(Some(ParsedRecallCursor {
         incarnation: inc,
         generation: gen_val,

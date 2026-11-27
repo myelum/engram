@@ -7,7 +7,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::contract::{
     BootHotItem, ChangeOp, DomainError, ErrorCode, ErrorDetails, MemoryKind, StoryStatus,
-    check_pin_admission,
+    TicketKind, check_pin_admission,
 };
 use crate::core::heat::PIN_HEAT;
 use crate::core::ledger::{
@@ -455,6 +455,24 @@ fn apply_ticket_put(
             return Err(DomainError::new(
                 ErrorCode::InvalidTransition,
                 "cannot reuse archived ticket ID",
+            ));
+        }
+        let prev_kind: Option<String> = tx
+            .query_row(
+                "SELECT kind FROM ticket_rev WHERE logical_id = ?1 LIMIT 1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| {
+                DomainError::new(ErrorCode::IoError, "ticket kind history lookup failed")
+            })?;
+        if let Some(pk) = prev_kind
+            && TicketKind::parse_str(&pk)? != *kind
+        {
+            return Err(DomainError::new(
+                ErrorCode::InvalidTransition,
+                "cannot reuse logical ticket ID with a different kind",
             ));
         }
     }

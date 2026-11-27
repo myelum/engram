@@ -139,6 +139,62 @@ pub fn publish_file_no_clobber(staged: &Path, dest: &Path) -> Result<(), DomainE
     }
 }
 
+/// Atomically publishes a staged directory to `dest` without replacing an existing directory.
+pub fn publish_dir_no_clobber(staged: &Path, dest: &Path) -> Result<(), DomainError> {
+    #[cfg(target_os = "linux")]
+    {
+        match rustix::fs::renameat_with(
+            rustix::fs::CWD,
+            staged,
+            rustix::fs::CWD,
+            dest,
+            rustix::fs::RenameFlags::NOREPLACE,
+        ) {
+            Ok(()) => Ok(()),
+            Err(e) if e == rustix::io::Errno::EXIST || e == rustix::io::Errno::NOTEMPTY => {
+                Err(DomainError::new(
+                    ErrorCode::Conflict,
+                    "destination directory already exists; refusing to overwrite",
+                ))
+            }
+            Err(_) => Err(DomainError::new(
+                ErrorCode::IoError,
+                "failed publishing restored directory",
+            )),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        match fs::symlink_metadata(dest) {
+            Ok(_) => Err(DomainError::new(
+                ErrorCode::Conflict,
+                "destination directory already exists; refusing to overwrite",
+            )),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fs::rename(staged, dest).map_err(|_| {
+                    DomainError::new(ErrorCode::IoError, "failed publishing restored directory")
+                })
+            }
+            Err(_) => Err(DomainError::new(
+                ErrorCode::IoError,
+                "failed checking destination directory",
+            )),
+        }
+    }
+}
+
+/// Maps a statement-level SQLite error while preserving `Busy` and `DiskFull` codes.
+#[must_use]
+pub fn map_sqlite_stmt_err(err: &rusqlite::Error, fallback_msg: &'static str) -> DomainError {
+    if crate::store::cache::is_sqlite_busy(err) {
+        DomainError::new(ErrorCode::Busy, "ledger writer busy")
+    } else if is_sqlite_disk_full(err) {
+        DomainError::new(ErrorCode::DiskFull, "storage exhausted during ledger write")
+    } else {
+        DomainError::new(ErrorCode::IoError, fallback_msg)
+    }
+}
+
 /// Sets owner-only `0600` permissions on a file (Unix).
 pub fn set_private_file_mode(path: &Path) -> Result<(), DomainError> {
     #[cfg(unix)]
@@ -228,13 +284,21 @@ pub fn verify_private_path(path: &Path, expect_dir: bool) -> Result<(), DomainEr
     Ok(())
 }
 
-/// Verifies a SQLite database file and any existing `-wal` / `-shm` sidecars are private regular files.
+/// Verifies a SQLite database file and any existing `-wal` / `-shm` sidecars (including dangling
+/// symlinks) are private regular files owned by the current user.
 pub fn verify_db_and_sidecars(db_path: &Path) -> Result<(), DomainError> {
     verify_private_path(db_path, false)?;
     for suffix in ["-wal", "-shm"] {
         let sidecar = PathBuf::from(format!("{}{}", db_path.to_string_lossy(), suffix));
-        if sidecar.exists() {
-            verify_private_path(&sidecar, false)?;
+        match fs::symlink_metadata(&sidecar) {
+            Ok(_) => verify_private_path(&sidecar, false)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                return Err(DomainError::new(
+                    ErrorCode::IoError,
+                    "failed inspecting SQLite sidecar metadata",
+                ));
+            }
         }
     }
     Ok(())
@@ -341,7 +405,7 @@ pub fn save_root_registry(data_dir: &Path, reg: &RootRegistryFile) -> Result<(),
         let _ = fs::remove_file(&tmp_path);
         DomainError::new(ErrorCode::IoError, "failed to replace root registry")
     })?;
-    sync_dir(data_dir);
+    sync_dir(data_dir)?;
     Ok(())
 }
 
@@ -454,11 +518,20 @@ fn open_lock_file(lock_path: &Path) -> Result<File, DomainError> {
     Ok(file)
 }
 
-/// Best-effort directory fsync for POSIX crash atomicity after renames.
-pub fn sync_dir(dir: &Path) {
-    if let Ok(f) = File::open(dir) {
-        let _ = f.sync_all();
+/// Fsyncs a directory for POSIX crash atomicity after renames, propagating errors on Unix.
+pub fn sync_dir(dir: &Path) -> Result<(), DomainError> {
+    #[cfg(unix)]
+    {
+        let f = File::open(dir)
+            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening dir for fsync"))?;
+        f.sync_all()
+            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed fsyncing directory"))?;
     }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+    }
+    Ok(())
 }
 
 /// Computes file size in bytes, returning 0 if the file does not exist.

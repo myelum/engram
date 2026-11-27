@@ -66,7 +66,7 @@ pub fn validate_ticket_graph(
         if blocked_stories.contains(story_id) {
             return Err(DomainError::new(
                 ErrorCode::InvalidTransition,
-                format!("story '{story_id}' has unsatisfied prerequisites"),
+                "story has unsatisfied prerequisites",
             ));
         }
     }
@@ -89,7 +89,7 @@ fn validate_ticket_records(tickets: &BTreeMap<String, TicketRecord>) -> Result<(
                 {
                     return Err(DomainError::new(
                         ErrorCode::InvalidInput,
-                        format!("epic '{}' cannot carry story fields", ticket.id),
+                        "epic cannot carry story fields",
                     ));
                 }
             }
@@ -106,7 +106,7 @@ fn validate_story_record(
     let Some(epic_id) = &ticket.epic else {
         return Err(DomainError::new(
             ErrorCode::InvalidInput,
-            format!("story '{}' missing epic", ticket.id),
+            "story missing required epic",
         ));
     };
     if !tickets
@@ -115,25 +115,22 @@ fn validate_story_record(
     {
         return Err(DomainError::new(
             ErrorCode::InvalidTransition,
-            format!(
-                "story '{}' references missing epic '{}'",
-                ticket.id, epic_id
-            ),
+            "story references missing or archived epic",
         ));
     }
     match ticket.status {
         Some(StoryStatus::Doing) if ticket.owner.is_none() => Err(DomainError::new(
             ErrorCode::InvalidTransition,
-            format!("doing story '{}' requires owner", ticket.id),
+            "doing story requires owner",
         )),
         Some(StoryStatus::Done) if ticket.acceptance.is_none() => Err(DomainError::new(
             ErrorCode::InvalidTransition,
-            format!("done story '{}' requires acceptance notes", ticket.id),
+            "done story requires acceptance notes",
         )),
         Some(_) => Ok(()),
         None => Err(DomainError::new(
             ErrorCode::InvalidInput,
-            format!("story '{}' missing status", ticket.id),
+            "story missing required status",
         )),
     }
 }
@@ -164,7 +161,7 @@ fn build_graph_adjacency<'a>(
         if story == req {
             return Err(DomainError::new(
                 ErrorCode::CycleDetected,
-                format!("self-edge on story '{story}'"),
+                "self-dependency edge is not permitted",
             ));
         }
         let story_ok = tickets
@@ -176,7 +173,7 @@ fn build_graph_adjacency<'a>(
         if !story_ok || !req_ok {
             return Err(DomainError::new(
                 ErrorCode::InvalidTransition,
-                format!("edge '{story}' -> '{req}' references missing or non-story ticket"),
+                "dependency edge references missing or non-story ticket",
             ));
         }
         if let Some(v) = requires_map.get_mut(story.as_str()) {
@@ -241,7 +238,7 @@ pub fn validate_ticket_archive(
     {
         return Err(DomainError::new(
             ErrorCode::InvalidTransition,
-            format!("cannot archive ticket '{archived_id}' while incident edges remain"),
+            "cannot archive ticket while incident edges remain",
         ));
     }
     if prospective_tickets
@@ -250,7 +247,7 @@ pub fn validate_ticket_archive(
     {
         return Err(DomainError::new(
             ErrorCode::InvalidTransition,
-            format!("cannot archive epic '{archived_id}' while active stories belong to it"),
+            "cannot archive epic while active stories belong to it",
         ));
     }
     Ok(())

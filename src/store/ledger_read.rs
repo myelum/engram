@@ -377,10 +377,31 @@ pub fn validate_cursor_if_present(
 }
 
 /// Packs a paginated list envelope strictly within `budget`, producing an opaque keyset cursor
-/// only when advancing; returns `BudgetTooSmall` if even 1 item cannot fit on an empty page.
+/// Packs a bounded keyset-paginated list envelope, honoring exact full-envelope token/byte ceilings
+/// and advancing cursor over delivered or trailing examined keys; returns `BudgetTooSmall` if even
+/// 1 item cannot fit on an empty page.
 pub fn pack_paged_list<T, D, FC, FD>(
+    candidates: Vec<(String, T)>,
+    limit: usize,
+    budget: EffectiveBudget,
+    make_cursor: FC,
+    make_data: FD,
+) -> Result<String, DomainError>
+where
+    T: Clone + serde::Serialize,
+    D: serde::Serialize,
+    FC: Fn(&str) -> CursorPayload,
+    FD: Fn(Vec<T>, Option<String>) -> D,
+{
+    pack_paged_list_with_tail(candidates, limit, None, budget, make_cursor, make_data)
+}
+
+/// Variant of `pack_paged_list` that accepts an optional `trailing_cursor_key` for windows where
+/// unexamined candidates remain beyond `candidates` (including when all examined items were skipped).
+pub fn pack_paged_list_with_tail<T, D, FC, FD>(
     mut candidates: Vec<(String, T)>,
     limit: usize,
+    trailing_cursor_key: Option<String>,
     budget: EffectiveBudget,
     make_cursor: FC,
     make_data: FD,
@@ -396,40 +417,33 @@ where
         candidates.truncate(limit);
     }
     if candidates.is_empty() {
-        let env = EnvelopeOk {
-            v: WIRE_VERSION,
-            ok: true,
-            data: make_data(Vec::new(), None),
-            truncated: false,
-        };
-        let (encoded, meas) = encode_envelope_with_lf(&env)
-            .map_err(|_| DomainError::new(ErrorCode::InternalError, "list encode failed"))?;
-        if !fits(meas, budget) {
-            return Err(DomainError::new(
-                ErrorCode::BudgetTooSmall,
-                "empty response exceeds budget",
-            )
-            .with_details(ErrorDetails {
-                needed_tokens: Some(meas.tokens),
-                needed_bytes: Some(meas.bytes),
-                ..ErrorDetails::default()
-            }));
-        }
-        return Ok(encoded);
+        return encode_empty_paged_envelope(
+            trailing_cursor_key.as_deref(),
+            budget,
+            make_cursor,
+            make_data,
+        );
     }
 
     let total = candidates.len();
     for take in (1..=total).rev() {
-        let has_more = more_beyond_limit || take < total;
-        let next_cursor = if has_more {
-            Some(
-                encode_cursor(&make_cursor(&candidates[take - 1].0)).map_err(|_| {
+        let clipped_by_budget = take < total;
+        let has_more = more_beyond_limit || clipped_by_budget || trailing_cursor_key.is_some();
+        let next_cursor =
+            if has_more {
+                let cursor_key = if clipped_by_budget || more_beyond_limit {
+                    candidates[take - 1].0.as_str()
+                } else {
+                    trailing_cursor_key
+                        .as_deref()
+                        .unwrap_or(candidates[take - 1].0.as_str())
+                };
+                Some(encode_cursor(&make_cursor(cursor_key)).map_err(|_| {
                     DomainError::new(ErrorCode::InternalError, "cursor encode failed")
-                })?,
-            )
-        } else {
-            None
-        };
+                })?)
+            } else {
+                None
+            };
         let items: Vec<T> = candidates[..take].iter().map(|(_, v)| v.clone()).collect();
         let env = EnvelopeOk {
             v: WIRE_VERSION,
@@ -444,7 +458,7 @@ where
         }
     }
 
-    let single_cursor = if more_beyond_limit || total > 1 {
+    let single_cursor = if more_beyond_limit || total > 1 || trailing_cursor_key.is_some() {
         encode_cursor(&make_cursor(&candidates[0].0)).ok()
     } else {
         None
@@ -453,7 +467,7 @@ where
         v: WIRE_VERSION,
         ok: true,
         data: make_data(vec![candidates[0].1.clone()], single_cursor),
-        truncated: more_beyond_limit || total > 1,
+        truncated: more_beyond_limit || total > 1 || trailing_cursor_key.is_some(),
     };
     let (_, meas) = encode_envelope_with_lf(&single_env)
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "list encode failed"))?;
@@ -466,4 +480,42 @@ where
         needed_bytes: Some(meas.bytes),
         ..ErrorDetails::default()
     }))
+}
+
+fn encode_empty_paged_envelope<T, D, FC, FD>(
+    trailing_key: Option<&str>,
+    budget: EffectiveBudget,
+    make_cursor: FC,
+    make_data: FD,
+) -> Result<String, DomainError>
+where
+    D: serde::Serialize,
+    FC: Fn(&str) -> CursorPayload,
+    FD: Fn(Vec<T>, Option<String>) -> D,
+{
+    let next_cursor = trailing_key
+        .map(|k| {
+            encode_cursor(&make_cursor(k))
+                .map_err(|_| DomainError::new(ErrorCode::InternalError, "cursor encode failed"))
+        })
+        .transpose()?;
+    let env = EnvelopeOk {
+        v: WIRE_VERSION,
+        ok: true,
+        data: make_data(Vec::new(), next_cursor.clone()),
+        truncated: next_cursor.is_some(),
+    };
+    let (encoded, meas) = encode_envelope_with_lf(&env)
+        .map_err(|_| DomainError::new(ErrorCode::InternalError, "list encode failed"))?;
+    if !fits(meas, budget) {
+        return Err(
+            DomainError::new(ErrorCode::BudgetTooSmall, "empty response exceeds budget")
+                .with_details(ErrorDetails {
+                    needed_tokens: Some(meas.tokens),
+                    needed_bytes: Some(meas.bytes),
+                    ..ErrorDetails::default()
+                }),
+        );
+    }
+    Ok(encoded)
 }
