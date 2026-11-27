@@ -1,96 +1,25 @@
-//! Snapshot-pure ledger read operations (`boot`, `memory_search`, `decay`, `ready`)
-//! and shared bounded keyset-paginated list packing.
+//! Snapshot-pure `memory_search` and `decay` reads, snapshot lookup, and shared bounded
+//! keyset-paginated list packing.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use rusqlite::{Connection, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
 use crate::contract::{
-    BootArgs, BootFocus, BootReadyItem, CursorPayload, DecayArgs, DecayData, DecayItem,
-    DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ErrorDetails, MemoryKind,
-    MemorySearchArgs, MemorySearchData, MemorySearchItem, MemorySetStatus, ReadyArgs, ReadyData,
-    ReadyItem, TicketKind, WIRE_VERSION, decode_cursor, encode_cursor, encode_envelope_with_lf,
-    fits, format_utc_timestamp, parse_utc_timestamp, validate_limit,
+    CursorPayload, DecayArgs, DecayData, DecayItem, DomainError, EffectiveBudget, EnvelopeOk,
+    ErrorCode, ErrorDetails, MemoryKind, MemorySearchArgs, MemorySearchData, MemorySearchItem,
+    MemorySetStatus, WIRE_VERSION, decode_cursor, encode_cursor, encode_envelope_with_lf, fits,
+    format_utc_timestamp, parse_utc_timestamp, validate_limit,
 };
-use crate::core::heat::{
-    BootCandidate, BootPackInput, BootScope, compute_heat, floor_to_minute_secs, pack_boot_envelope,
-};
-use crate::core::tickets::{
-    MAX_EXPLANATION_NODES_PER_PAGE, TicketRecord, expand_neighbors_bfs, select_ready_stories,
-};
+use crate::core::heat::{compute_heat, floor_to_minute_secs};
 use crate::store::ledger::{
     LedgerStore, SnapshotHeader, decode_hex_hash, load_head_snapshot_tx, load_snapshot_by_hash_tx,
 };
-use crate::store::ledger_sets::{
-    IdSetKind, StoredMemoryRev, load_edge_set, load_id_set_map, load_memory_rev, load_ticket_rev,
-};
+pub use crate::store::ledger_boot::load_blocked_stories;
+use crate::store::ledger_sets::{IdSetKind, StoredMemoryRev, load_id_set_map, load_memory_rev};
 
 impl LedgerStore {
-    /// Deterministic snapshot-pure `boot` read in one deferred transaction (`ARCHITECTURE.md:144-146`).
-    pub fn boot(
-        &mut self,
-        args: &BootArgs,
-        now_secs: i64,
-        budget: EffectiveBudget,
-    ) -> Result<String, DomainError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Deferred)
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed starting boot read tx"))?;
-        let snap = resolve_snapshot_tx(&tx, args.snapshot.as_deref())?;
-        let as_of_secs = match &args.as_of {
-            Some(s) => parse_utc_timestamp(s, "asOf")?,
-            None => floor_to_minute_secs(now_secs),
-        };
-        let (active_map, _) =
-            load_id_set_map(&tx, IdSetKind::ActiveMemory, &snap.active_memory_set)?;
-        let (ticket_map, _) = load_id_set_map(&tx, IdSetKind::Ticket, &snap.ticket_set)?;
-        let blocked = load_blocked_stories(&tx, &snap.ticket_set, &snap.edge_set)?;
-
-        let mut tickets = BTreeMap::new();
-        for (id, rev) in &ticket_map {
-            tickets.insert(id.clone(), load_ticket_rev(&tx, rev)?.record);
-        }
-
-        let (scope, focus, ready_epic_filter) = resolve_boot_scope(args, &tickets)?;
-        let ready_story = select_ready_stories(&tickets, &blocked, ready_epic_filter.as_deref())
-            .into_iter()
-            .next()
-            .and_then(|t| {
-                Some(BootReadyItem {
-                    id: t.id.clone(),
-                    title: t.title.clone(),
-                    epic: t.epic.clone()?,
-                    priority: t.priority.unwrap_or(0),
-                })
-            });
-
-        let mut active_memories = Vec::with_capacity(active_map.len());
-        for rev in active_map.values() {
-            let m = load_memory_rev(&tx, rev)?;
-            active_memories.push(BootCandidate {
-                id: m.id,
-                kind: m.kind,
-                text: m.text,
-                pinned: m.pinned,
-                last_touch: m.last_touch,
-                story: m.story,
-                evidence_path: m.evidence.map(|e| e.path),
-            });
-        }
-
-        pack_boot_envelope(BootPackInput {
-            snapshot: hex::encode(snap.hash),
-            as_of_secs,
-            scope,
-            focus,
-            ready_story,
-            active_memories,
-            budget,
-        })
-    }
-
     /// Snapshot-pure FTS5 `memory_search` (`ARCHITECTURE.md:88`).
     pub fn memory_search(
         &mut self,
@@ -195,88 +124,6 @@ impl LedgerStore {
             |items, next_cursor| DecayData {
                 snapshot: snap_hex.clone(),
                 as_of: as_of_str.clone(),
-                items,
-                next_cursor,
-            },
-        )
-    }
-
-    /// Snapshot-pure `ready` queue with optional BFS dependency explanation (`depth` 0..=2,
-    /// capped at 64 expanded nodes per page, `ARCHITECTURE.md:41, 105`).
-    pub fn ready(
-        &mut self,
-        args: &ReadyArgs,
-        budget: EffectiveBudget,
-    ) -> Result<String, DomainError> {
-        let limit = validate_limit(args.limit)?;
-        let depth = args.depth.unwrap_or(0);
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Deferred)
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed starting ready read tx"))?;
-        let snap = resolve_snapshot_tx(&tx, args.snapshot.as_deref())?;
-        let snap_hex = hex::encode(snap.hash);
-        let depth_s = depth.to_string();
-        let filter_hash = digest_filter(&[args.epic.as_deref().unwrap_or(""), &depth_s]);
-        let after_key = validate_cursor_if_present(
-            args.cursor.as_deref(),
-            "ready",
-            &filter_hash,
-            Some(&snap_hex),
-            None,
-        )?;
-
-        let (ticket_map, _) = load_id_set_map(&tx, IdSetKind::Ticket, &snap.ticket_set)?;
-        let (edges, _) = load_edge_set(&tx, &snap.edge_set)?;
-        let blocked = load_blocked_stories(&tx, &snap.ticket_set, &snap.edge_set)?;
-        let mut tickets = BTreeMap::new();
-        for (id, rev) in &ticket_map {
-            tickets.insert(id.clone(), load_ticket_rev(&tx, rev)?.record);
-        }
-
-        let ordered = select_ready_stories(&tickets, &blocked, args.epic.as_deref());
-        let mut node_budget = MAX_EXPLANATION_NODES_PER_PAGE;
-        let mut pairs = Vec::new();
-        for t in ordered {
-            let prio = t.priority.unwrap_or(0);
-            let sort_key = format!("{}:{}", 3u8.saturating_sub(prio), t.id);
-            if after_key
-                .as_deref()
-                .is_some_and(|ak| sort_key.as_str() <= ak)
-            {
-                continue;
-            }
-            let neighbors = expand_neighbors_bfs(&t.id, depth, &tickets, &edges, &mut node_budget);
-            pairs.push((
-                sort_key,
-                ReadyItem {
-                    id: t.id.clone(),
-                    epic: t.epic.clone().unwrap_or_default(),
-                    title: t.title.clone(),
-                    priority: prio,
-                    owner: t.owner.clone(),
-                    neighbors,
-                },
-            ));
-        }
-
-        pack_paged_list(
-            pairs,
-            limit,
-            budget,
-            |key| CursorPayload {
-                v: 1,
-                op: "ready".to_owned(),
-                filter_hash: filter_hash.clone(),
-                snapshot: Some(snap_hex.clone()),
-                as_of: None,
-                incarnation: None,
-                generation: None,
-                epoch: None,
-                key: key.to_owned(),
-            },
-            |items, next_cursor| ReadyData {
-                snapshot: snap_hex.clone(),
                 items,
                 next_cursor,
             },
@@ -406,92 +253,6 @@ pub fn resolve_snapshot_tx(
                 .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "snapshot not found"))
         }
     }
-}
-
-fn resolve_boot_scope(
-    args: &BootArgs,
-    tickets: &BTreeMap<String, TicketRecord>,
-) -> Result<(BootScope, Option<BootFocus>, Option<String>), DomainError> {
-    if let Some(story_id) = &args.story {
-        let t = tickets.get(story_id).ok_or_else(|| {
-            DomainError::new(
-                ErrorCode::NotFound,
-                format!("story '{story_id}' not found in snapshot"),
-            )
-        })?;
-        if t.kind != TicketKind::Story {
-            return Err(DomainError::new(
-                ErrorCode::InvalidInput,
-                format!("'{story_id}' is an epic, not a story"),
-            ));
-        }
-        return Ok((
-            BootScope::Story {
-                story_id: story_id.clone(),
-            },
-            Some(BootFocus {
-                kind: TicketKind::Story,
-                id: t.id.clone(),
-                title: t.title.clone(),
-            }),
-            t.epic.clone(),
-        ));
-    }
-    if let Some(epic_id) = &args.epic {
-        let t = tickets.get(epic_id).ok_or_else(|| {
-            DomainError::new(
-                ErrorCode::NotFound,
-                format!("epic '{epic_id}' not found in snapshot"),
-            )
-        })?;
-        if t.kind != TicketKind::Epic {
-            return Err(DomainError::new(
-                ErrorCode::InvalidInput,
-                format!("'{epic_id}' is a story, not an epic"),
-            ));
-        }
-        let story_ids: BTreeSet<String> = tickets
-            .values()
-            .filter(|s| s.epic.as_deref() == Some(epic_id.as_str()))
-            .map(|s| s.id.clone())
-            .collect();
-        return Ok((
-            BootScope::Epic {
-                epic_id: epic_id.clone(),
-                story_ids,
-            },
-            Some(BootFocus {
-                kind: TicketKind::Epic,
-                id: t.id.clone(),
-                title: t.title.clone(),
-            }),
-            Some(epic_id.clone()),
-        ));
-    }
-    Ok((BootScope::Global, None, None))
-}
-
-/// Loads the materialized blocked story IDs for `(ticket_set, edge_set)`.
-pub fn load_blocked_stories(
-    conn: &Connection,
-    ticket_set: &[u8; 32],
-    edge_set: &[u8; 32],
-) -> Result<BTreeSet<String>, DomainError> {
-    let mut stmt = conn
-        .prepare("SELECT story FROM blocked_stories WHERE ticket_set = ?1 AND edge_set = ?2")
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed preparing blocked query"))?;
-    let rows = stmt
-        .query_map(params![ticket_set.as_slice(), edge_set.as_slice()], |r| {
-            r.get(0)
-        })
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed reading blocked_stories"))?;
-    let mut out = BTreeSet::new();
-    for row in rows {
-        out.insert(
-            row.map_err(|_| DomainError::new(ErrorCode::Corrupt, "blocked story decode failed"))?,
-        );
-    }
-    Ok(out)
 }
 
 fn memory_matches_filters(m: &StoredMemoryRev, args: &MemorySearchArgs) -> bool {
