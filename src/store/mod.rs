@@ -1,14 +1,18 @@
 //! SQLite storage layer: private app-data layout, root registry, maintenance locks,
 //! authoritative project ledger (`engram.db`), and disposable worktree cache (`cache.db`).
 
+pub mod activity_read;
 pub mod activity_store;
 pub mod cache;
+pub mod cache_ops;
 pub mod ledger;
+pub mod ledger_boot;
 pub mod ledger_check;
 pub mod ledger_commit;
 pub mod ledger_inspect;
 pub mod ledger_read;
 pub mod ledger_sets;
+pub mod ledger_tx;
 pub mod migrations;
 
 use std::collections::BTreeMap;

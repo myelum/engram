@@ -91,19 +91,27 @@ const PLACEHOLDER_VALUES: &[&str] = &[
 /// is detected. Never echoes the matched text.
 #[must_use]
 pub fn detect_secret(input: &str) -> Option<SecretMatch> {
-    if input.is_empty() {
+    if input.len() < 12 {
         return None;
     }
-    if PEM_MARKERS.iter().any(|m| input.contains(m)) {
+    if input.contains("-----BEGIN") && PEM_MARKERS.iter().any(|m| input.contains(m)) {
         return Some(SecretMatch::PemPrivateKey);
     }
-    if has_known_prefix(input) || has_openai_legacy_key(input) || has_jwt(input) {
+    if has_known_prefix(input)
+        || (input.contains("sk-") && has_openai_legacy_key(input))
+        || (input.contains("eyJ") && has_jwt(input))
+    {
         return Some(SecretMatch::KnownPrefix);
     }
-    if has_credential_uri(input) {
+    if input.contains("://") && input.contains('@') && has_credential_uri(input) {
         return Some(SecretMatch::CredentialUri);
     }
-    if has_credential_assignment(input) {
+    if (input.contains('=')
+        || input.contains(':')
+        || input.contains("earer ")
+        || input.contains("EARER "))
+        && has_credential_assignment(input)
+    {
         return Some(SecretMatch::CredentialAssignment);
     }
     None
@@ -306,7 +314,9 @@ fn is_likely_secret_literal(val: &str) -> bool {
 
 fn is_placeholder(val: &str) -> bool {
     let lower = val.to_ascii_lowercase();
-    PLACEHOLDER_VALUES.iter().any(|p| lower == *p || lower.starts_with("your_"))
+    PLACEHOLDER_VALUES
+        .iter()
+        .any(|p| lower == *p || lower.starts_with("your_"))
 }
 
 #[cfg(test)]

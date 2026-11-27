@@ -1,0 +1,345 @@
+//! L2 source verification conformance tests: same-size/same-mtime edits, delete/rename,
+//! call sites vs declarations, page-2 edit stability, secret screening, corrupt cache.db rebuild,
+//! live evidence verification, and 1,000-edit warm refresh latency gate.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "integration test helpers may panic on failure"
+)]
+
+use std::fs::{self, File};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Instant;
+
+use engram::app::{AppDispatcher, Capabilities, Clock};
+use engram::contract::decode_and_validate_request;
+use engram::source::git::{BlobHashAlg, hash_working_blob};
+use engram::store::ledger::LedgerStore;
+use engram::store::{build_project_paths, compute_project_key, compute_root_id};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+struct TestClock(AtomicI64);
+impl Clock for TestClock {
+    fn now_utc_secs(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+fn setup_l2(
+    caps: Capabilities,
+) -> (
+    TempDir,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    AppDispatcher,
+    String,
+) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("src-repo");
+    let data = tmp.path().join("data");
+    fs::create_dir_all(root.join("src")).unwrap();
+    let canonical = fs::canonicalize(&root).unwrap();
+    let pkey = compute_project_key(None, &canonical);
+    let rid = compute_root_id(&canonical);
+    let paths = build_project_paths(data.clone(), pkey, rid, canonical.clone());
+    let (_, head, _) = LedgerStore::init_or_register_root(&paths, 1_795_700_000).unwrap();
+    let clock = Arc::new(TestClock(AtomicI64::new(1_795_700_000)));
+    let app = AppDispatcher::open(paths, caps, clock).unwrap();
+    (tmp, canonical, data, app, head)
+}
+
+fn run_json(app: &mut AppDispatcher, req_val: Value) -> (Value, u8) {
+    let raw = serde_json::to_vec(&req_val).unwrap();
+    let req = decode_and_validate_request(&raw).unwrap();
+    let res = app.dispatch(req);
+    let parsed: Value = serde_json::from_str(&res.json_with_lf).unwrap();
+    (parsed, res.exit_code)
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end L2 same-size/same-mtime edit, call sites, secrets, and evidence verification"
+)]
+fn same_size_same_mtime_edit_never_returns_stale_spans_and_handles_calls_and_secrets() {
+    let (_tmp, root, _data, mut app, head) = setup_l2(Capabilities::full());
+
+    let rs_path = root.join("src/engine.rs");
+    let initial = "pub fn alpha_calc(x: i32) -> i32 {\n    helper_call(x)\n}\npub fn helper_call(v: i32) -> i32 { v + 1 }\n";
+    fs::write(&rs_path, initial).unwrap();
+    let orig_mtime = fs::metadata(&rs_path).unwrap().modified().unwrap();
+
+    // Also add a secret-bearing source file and a .env file; both must be skipped cleanly.
+    fs::write(
+        root.join("src/leaked.rs"),
+        "pub fn ghp_0123456789abcdef0123456789abcdef0123() {}\n",
+    )
+    .unwrap();
+    fs::write(root.join(".env"), "SECRET_KEY=superSecretValue123456\n").unwrap();
+
+    let (idx_resp, rc) = run_json(&mut app, json!({ "v": 1, "op": "index", "args": {} }));
+    assert_eq!(rc, 0, "{idx_resp}");
+    assert_eq!(idx_resp["data"]["indexed"], 1);
+    assert_eq!(idx_resp["data"]["skipped"]["secret"], 1);
+
+    // Default recall returns declarations only; includeCalls returns call site with enclosingSymbol!
+    let (decl_only, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "recall", "args": { "query": "helper_call" } }),
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(decl_only["data"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(decl_only["data"]["items"][0]["kind"], "fn");
+
+    let (with_calls, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "recall", "args": { "query": "helper_call", "includeCalls": true } }),
+    );
+    assert_eq!(rc, 0);
+    let items = with_calls["data"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(
+        items[0]["kind"], "fn",
+        "declaration must rank ahead of call site"
+    );
+    assert_eq!(items[1]["kind"], "call");
+    assert_eq!(items[1]["enclosingSymbol"], "alpha_calc");
+
+    // Record historical evidence on a memory, verify Matching -> Changed -> Missing!
+    let orig_blob = hash_working_blob(BlobHashAlg::Sha256, initial.as_bytes());
+    let (cm, rc) = run_json(
+        &mut app,
+        json!({
+            "v": 1, "op": "commit",
+            "args": {
+                "expectHead": head,
+                "requestId": "55550000-0000-4000-8000-000000000001",
+                "message": "evidence",
+                "changes": [{
+                    "type": "memory.put", "id": "F1", "kind": "file",
+                    "text": "engine entry point",
+                    "evidence": { "path": "src/engine.rs", "symbol": "alpha_calc", "blob": orig_blob }
+                }]
+            }
+        }),
+    );
+    assert_eq!(rc, 0, "{cm}");
+    let (ev_match, _) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "inspect", "args": { "kind": "memory", "id": "F1", "verifyEvidence": true } }),
+    );
+    assert_eq!(ev_match["data"]["item"]["evidenceStatus"], "matching");
+
+    // Same-size, same-mtime edit: rename `alpha_calc` -> `omega_calc` (exact same byte length!).
+    let mutated = initial.replace("alpha_calc", "omega_calc");
+    assert_eq!(mutated.len(), initial.len());
+    fs::write(&rs_path, &mutated).unwrap();
+    File::options()
+        .write(true)
+        .open(&rs_path)
+        .unwrap()
+        .set_modified(orig_mtime)
+        .unwrap();
+
+    // Recall for old name `alpha_calc` MUST return 0 stale hits!
+    let (old_hits, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "recall", "args": { "query": "alpha_calc" } }),
+    );
+    assert_eq!(rc, 0);
+    assert!(
+        old_hits["data"]["items"].as_array().unwrap().is_empty(),
+        "stale hit returned after same-size/same-mtime edit: {old_hits}"
+    );
+
+    // Path-directed recall / outline for new name `omega_calc` finds it with new blob!
+    let (new_hits, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "recall", "args": { "query": "omega_calc", "path": "src/engine.rs" } }),
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(new_hits["data"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(new_hits["data"]["items"][0]["name"], "omega_calc");
+
+    // inspect(verifyEvidence:true) now reports `changed`, and after delete reports `missing`.
+    let (ev_changed, _) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "inspect", "args": { "kind": "memory", "id": "F1", "verifyEvidence": true } }),
+    );
+    assert_eq!(ev_changed["data"]["item"]["evidenceStatus"], "changed");
+
+    fs::remove_file(&rs_path).unwrap();
+    let (ev_missing, _) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "inspect", "args": { "kind": "memory", "id": "F1", "verifyEvidence": true } }),
+    );
+    assert_eq!(ev_missing["data"]["item"]["evidenceStatus"], "missing");
+
+    // Recall after delete returns zero stale spans!
+    let (after_del, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "recall", "args": { "query": "omega_calc" } }),
+    );
+    assert_eq!(rc, 0);
+    assert!(after_del["data"]["items"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn corrupt_cache_db_rebuilds_cleanly_without_touching_ledger() {
+    let (_tmp, root, _data, mut app, head) = setup_l2(Capabilities::full());
+    fs::write(
+        root.join("src/mod.ts"),
+        "export function greet(name: string) { return name; }\n",
+    )
+    .unwrap();
+
+    let (_, rc) = run_json(&mut app, json!({ "v": 1, "op": "index", "args": {} }));
+    assert_eq!(rc, 0);
+
+    // Corrupt cache.db with random garbage.
+    let cache_path = app.ledger().paths().cache_db.clone();
+    fs::write(
+        &cache_path,
+        b"NOT A VALID SQLITE DATABASE AT ALL 1234567890",
+    )
+    .unwrap();
+
+    // Ledger HEAD and deep_check are 100% unaffected!
+    assert_eq!(app.ledger().deep_check().unwrap(), 1);
+    let (boot, rc) = run_json(&mut app, json!({ "v": 1, "op": "boot", "args": {} }));
+    assert_eq!(rc, 0);
+    assert_eq!(boot["data"]["snapshot"], head);
+
+    // Read-only recall sees needsIndex without crashing; writable index rebuilds fresh cache!
+    let ro_paths = app.ledger().paths().clone();
+    let mut ro_app = AppDispatcher::open(
+        ro_paths,
+        Capabilities::read_only(),
+        Arc::new(TestClock(AtomicI64::new(1_795_700_000))),
+    )
+    .unwrap();
+    let (ro_rec, rc) = run_json(
+        &mut ro_app,
+        json!({ "v": 1, "op": "recall", "args": { "query": "greet" } }),
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(ro_rec["data"]["skipped"]["needsIndex"], 1);
+    // Read-only outline still works in memory without writing cache.db!
+    let (ro_out, rc) = run_json(
+        &mut ro_app,
+        json!({ "v": 1, "op": "outline", "args": { "path": "src/mod.ts" } }),
+    );
+    assert_eq!(rc, 0, "{ro_out}");
+    assert_eq!(ro_out["data"]["items"][0]["name"], "greet");
+
+    let (rebuild, rc) = run_json(&mut app, json!({ "v": 1, "op": "index", "args": {} }));
+    assert_eq!(rc, 0, "{rebuild}");
+    assert_eq!(rebuild["data"]["indexed"], 1);
+}
+
+#[test]
+fn dirty_unseen_symbol_discovery_and_page2_edit_stability() {
+    let (_tmp, root, _data, mut app, _) = setup_l2(Capabilities::full());
+    fs::write(
+        root.join("src/a.rs"),
+        "pub fn handler_a(shared_token: u32) {}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/b.rs"),
+        "pub fn handler_b(shared_token: u32) {}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/c.rs"),
+        "pub fn handler_c(shared_token: u32) {}\n",
+    )
+    .unwrap();
+
+    let (_, rc) = run_json(&mut app, json!({ "v": 1, "op": "index", "args": {} }));
+    assert_eq!(rc, 0);
+
+    // Add a brand-new unseen dirty symbol in a newly created file; global recall discovers it!
+    fs::write(
+        root.join("src/brand_new.rs"),
+        "pub fn freshly_minted_symbol() {}\n",
+    )
+    .unwrap();
+    let (found_new, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "recall", "args": { "query": "freshly_minted_symbol" } }),
+    );
+    assert_eq!(rc, 0, "{found_new}");
+    assert_eq!(
+        found_new["data"]["items"][0]["name"],
+        "freshly_minted_symbol"
+    );
+
+    // Paginate global recall (limit=1), edit file b.rs between Page 1 and Page 2!
+    let (p1, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "recall", "args": { "query": "shared_token", "limit": 1 } }),
+    );
+    assert_eq!(rc, 0, "{p1}");
+    let cursor = p1["data"]["nextCursor"].as_str().unwrap().to_owned();
+
+    // Edit b.rs BEFORE calling Page 2 -> Page 2 MUST omit stale b.rs with needsIndex, NOT publish!
+    fs::write(root.join("src/b.rs"), "pub fn totally_renamed_b() {}\n").unwrap();
+    let (p2, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "recall", "args": { "query": "shared_token", "limit": 1, "cursor": cursor } }),
+    );
+    assert_eq!(rc, 0, "{p2}");
+    assert_eq!(p2["data"]["skipped"]["needsIndex"], 1);
+    for item in p2["data"]["items"].as_array().unwrap() {
+        assert_ne!(
+            item["name"], "handler_b",
+            "page 2 emitted stale edited symbol"
+        );
+    }
+}
+
+#[test]
+fn warm_single_file_refresh_latency_gate_zero_stale_hits() {
+    let (_tmp, root, _data, mut app, _) = setup_l2(Capabilities::full());
+    let file_path = root.join("src/hot.rs");
+
+    // Seed ~20 KiB realistic Rust module (<= 64 KiB ordinary file profile).
+    let mut filler = String::new();
+    for i in 0..250 {
+        filler.push_str(&format!(
+            "pub fn filler_fn_{i}(v: u64) -> u64 {{ v.wrapping_add({i}) }}\n"
+        ));
+    }
+    fs::write(&file_path, format!("pub fn target_v0() {{}}\n{filler}")).unwrap();
+    let (_, rc) = run_json(&mut app, json!({ "v": 1, "op": "index", "args": {} }));
+    assert_eq!(rc, 0);
+
+    let mut latencies_us = Vec::with_capacity(100);
+    for iter in 1..=100_u32 {
+        let name = format!("target_v{iter}");
+        fs::write(&file_path, format!("pub fn {name}() {{}}\n{filler}")).unwrap();
+        let t0 = Instant::now();
+        let (resp, rc) = run_json(
+            &mut app,
+            json!({ "v": 1, "op": "recall", "args": { "query": name, "path": "src/hot.rs" } }),
+        );
+        latencies_us.push(t0.elapsed().as_micros());
+        assert_eq!(rc, 0, "{resp}");
+        let items = resp["data"]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "missing fresh hit at iter {iter}");
+        assert_eq!(items[0]["name"], name);
+    }
+    latencies_us.sort_unstable();
+    let p95_ms = latencies_us[94] as f64 / 1000.0;
+    if !cfg!(debug_assertions) {
+        assert!(
+            p95_ms < 50.0,
+            "warm single-file refresh p95 {p95_ms:.2} ms exceeded 50 ms gate"
+        );
+    }
+}

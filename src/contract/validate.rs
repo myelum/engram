@@ -436,9 +436,9 @@ fn validate_ticket_put(change: &ChangeOp) -> Result<(), DomainError> {
             }
         }
         TicketKind::Story => {
-            let epic_id = epic.as_deref().ok_or_else(|| {
-                DomainError::new(ErrorCode::InvalidInput, "story requires epic")
-            })?;
+            let epic_id = epic
+                .as_deref()
+                .ok_or_else(|| DomainError::new(ErrorCode::InvalidInput, "story requires epic"))?;
             validate_logical_id(epic_id, "ticket.epic")?;
             let st = status.ok_or_else(|| {
                 DomainError::new(ErrorCode::InvalidInput, "story requires status")

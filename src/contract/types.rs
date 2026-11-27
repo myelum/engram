@@ -492,11 +492,7 @@ pub fn validate_text(
 
 /// Validates a 64-character lowercase SHA-256 hex digest.
 pub fn validate_sha256_hex(val: &str, field: &str) -> Result<(), DomainError> {
-    if val.len() != 64
-        || !val
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
+    if val.len() != 64 || !val.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return Err(DomainError::new(
             ErrorCode::InvalidInput,
             format!("{field} must be 64 lowercase hex characters"),
@@ -529,7 +525,10 @@ pub fn validate_tagged_blob(val: &str, field: &str) -> Result<(), DomainError> {
 /// Validates a UUID string and returns its canonical lowercase hyphenated representation.
 pub fn validate_uuid(val: &str, field: &str) -> Result<String, DomainError> {
     let parsed = Uuid::parse_str(val).map_err(|_| {
-        DomainError::new(ErrorCode::InvalidInput, format!("{field} must be a valid UUID"))
+        DomainError::new(
+            ErrorCode::InvalidInput,
+            format!("{field} must be a valid UUID"),
+        )
     })?;
     Ok(parsed.hyphenated().to_string())
 }
@@ -585,7 +584,10 @@ pub fn parse_utc_timestamp(val: &str, field: &str) -> Result<i64, DomainError> {
         ));
     }
     let ts: Timestamp = val.parse().map_err(|_| {
-        DomainError::new(ErrorCode::InvalidInput, format!("{field} is not a valid UTC time"))
+        DomainError::new(
+            ErrorCode::InvalidInput,
+            format!("{field} is not a valid UTC time"),
+        )
     })?;
     Ok(ts.as_second())
 }

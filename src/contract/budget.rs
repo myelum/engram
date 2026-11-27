@@ -112,7 +112,9 @@ pub fn fits(measurement: EnvelopeMeasurement, budget: EffectiveBudget) -> bool {
 /// - Counts exact `cl100k_base` tokens on the fixed suffix for both `truncated:false` and
 ///   `truncated:true` (including escaped sorted pin rows and trailing LF) and takes the max.
 /// - Independently checks byte length against `PIN_ADMISSION_MAX_BYTES` (1,536).
-pub fn check_pin_admission(sorted_pins: &[BootHotItem]) -> Result<EnvelopeMeasurement, EnvelopeMeasurement> {
+pub fn check_pin_admission(
+    sorted_pins: &[BootHotItem],
+) -> Result<EnvelopeMeasurement, EnvelopeMeasurement> {
     let pins_json = serde_json::to_string(sorted_pins).unwrap_or_else(|_| "[]".to_owned());
     let suffix_false = format!("\":{pins_json},\"ready\":[]}},\"truncated\":false}}\n");
     let suffix_true = format!("\":{pins_json},\"ready\":[]}},\"truncated\":true}}\n");

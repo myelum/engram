@@ -314,6 +314,62 @@ pub fn refresh_single_file(
     }
 }
 
+/// Verified file payload ready for cache publication without a duplicate filesystem read.
+pub struct PublishFileInput<'a> {
+    pub read: &'a crate::source::paths::VerifiedFileRead,
+    pub blob_id: &'a str,
+    pub lang: crate::source::paths::SourceLanguage,
+    pub index_oid: Option<&'a str>,
+    pub now_secs: i64,
+}
+
+/// Parses and publishes an already-read, verified file into `cache.db` (zero double filesystem read).
+pub fn publish_verified_read(
+    input: PublishFileInput<'_>,
+    cache: &mut WorktreeCache,
+    skipped: &mut SkippedCounts,
+) -> Result<RefreshOutcome, DomainError> {
+    let existing = cache.get_file(&input.read.path_key)?;
+    let expected_gen = existing.as_ref().map(|r| r.file_gen);
+    if is_cached_row_unchanged(
+        existing.as_ref(),
+        input.read,
+        input.blob_id,
+        input.index_oid,
+    ) {
+        return Ok(RefreshOutcome::Unchanged);
+    }
+    let Ok(text) = std::str::from_utf8(&input.read.bytes) else {
+        skipped.non_utf8 += 1;
+        return Ok(RefreshOutcome::Skipped);
+    };
+    let extracted = match extract_symbols(input.lang, text) {
+        Ok(s) => s,
+        Err(reason) => {
+            reason.record(skipped);
+            if existing.is_some() {
+                let _ = cache.remove_file(&input.read.path_key)?;
+            }
+            return Ok(RefreshOutcome::Skipped);
+        }
+    };
+    let (file_row, symbols) = build_cached_rows(
+        input.read,
+        input.blob_id,
+        input.index_oid,
+        expected_gen,
+        input.now_secs,
+        extracted,
+    );
+    match cache.publish_file_symbols(expected_gen, &file_row, &symbols)? {
+        Some(_) => Ok(RefreshOutcome::Published(input.read.size)),
+        None => {
+            skipped.busy += 1;
+            Ok(RefreshOutcome::Skipped)
+        }
+    }
+}
+
 fn is_cached_row_unchanged(
     existing: Option<&CachedFileRow>,
     read: &crate::source::paths::VerifiedFileRead,

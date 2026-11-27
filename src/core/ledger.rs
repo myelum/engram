@@ -44,7 +44,10 @@ pub fn bucket_index(logical_id: &str) -> u8 {
 /// Content hash for interned `memory_text` payload.
 #[must_use]
 pub fn hash_memory_text(text: &str) -> [u8; 32] {
-    hash_domain("engram.v1.memory_text", &CanonicalValue::String(text.to_owned()))
+    hash_domain(
+        "engram.v1.memory_text",
+        &CanonicalValue::String(text.to_owned()),
+    )
 }
 
 /// Immutable memory revision inputs hashed into `memory_rev.rev`.
@@ -232,14 +235,20 @@ pub fn hash_changes(changes: &[ChangeOp]) -> [u8; 32] {
 /// Computes canonical semantic request digest for `commit` (includes `releaseClaim`, excludes budget/transport).
 #[must_use]
 pub fn hash_commit_request(args: &CommitArgs, actor: &str) -> [u8; 32] {
-    let rc = args.release_claim.as_ref().map_or(CanonicalValue::Null, release_claim_canonical);
+    let rc = args
+        .release_claim
+        .as_ref()
+        .map_or(CanonicalValue::Null, release_claim_canonical);
     let val = canonical_obj([
         ("actor", CanonicalValue::String(actor.to_owned())),
         (
             "changes",
             CanonicalValue::Array(args.changes.iter().map(change_to_canonical).collect()),
         ),
-        ("expectHead", CanonicalValue::String(args.expect_head.clone())),
+        (
+            "expectHead",
+            CanonicalValue::String(args.expect_head.clone()),
+        ),
         ("message", CanonicalValue::String(args.message.clone())),
         ("op", CanonicalValue::String("commit".to_owned())),
         ("releaseClaim", rc),
@@ -252,7 +261,10 @@ pub fn hash_commit_request(args: &CommitArgs, actor: &str) -> [u8; 32] {
 pub fn hash_rollback_request(args: &RollbackArgs, actor: &str) -> [u8; 32] {
     let val = canonical_obj([
         ("actor", CanonicalValue::String(actor.to_owned())),
-        ("expectHead", CanonicalValue::String(args.expect_head.clone())),
+        (
+            "expectHead",
+            CanonicalValue::String(args.expect_head.clone()),
+        ),
         ("op", CanonicalValue::String("rollback".to_owned())),
         ("target", CanonicalValue::String(args.target.clone())),
     ]);
@@ -295,21 +307,29 @@ pub fn hash_snapshot(s: &SnapshotPreimage) -> [u8; 32] {
             CanonicalValue::String(hex::encode(s.changes_digest)),
         ),
         ("edgeSet", CanonicalValue::String(hex::encode(s.edge_set))),
-        ("format", CanonicalValue::String(SNAPSHOT_FORMAT_TAG.to_owned())),
+        (
+            "format",
+            CanonicalValue::String(SNAPSHOT_FORMAT_TAG.to_owned()),
+        ),
         ("message", CanonicalValue::String(s.message.clone())),
         (
             "parent",
-            s.parent
-                .map_or(CanonicalValue::Null, |h| CanonicalValue::String(hex::encode(h))),
+            s.parent.map_or(CanonicalValue::Null, |h| {
+                CanonicalValue::String(hex::encode(h))
+            }),
         ),
         ("projectId", CanonicalValue::String(s.project_id.clone())),
         (
             "restoredFrom",
-            s.restored_from
-                .map_or(CanonicalValue::Null, |h| CanonicalValue::String(hex::encode(h))),
+            s.restored_from.map_or(CanonicalValue::Null, |h| {
+                CanonicalValue::String(hex::encode(h))
+            }),
         ),
         ("seq", CanonicalValue::Int(s.seq)),
-        ("ticketSet", CanonicalValue::String(hex::encode(s.ticket_set))),
+        (
+            "ticketSet",
+            CanonicalValue::String(hex::encode(s.ticket_set)),
+        ),
     ]);
     hash_domain("engram.v1.snapshot", &val)
 }

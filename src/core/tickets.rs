@@ -115,7 +115,10 @@ fn validate_story_record(
     {
         return Err(DomainError::new(
             ErrorCode::InvalidTransition,
-            format!("story '{}' references missing epic '{}'", ticket.id, epic_id),
+            format!(
+                "story '{}' references missing epic '{}'",
+                ticket.id, epic_id
+            ),
         ));
     }
     match ticket.status {
