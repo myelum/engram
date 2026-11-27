@@ -39,56 +39,13 @@ impl LedgerStore {
         let anchor = resolve_snapshot_tx(&tx, args.snapshot.as_deref())?;
         let anchor_hex = hex::encode(anchor.hash);
         let filter_hash = digest_filter(&[&anchor_hex]);
-        let after_seq: Option<i64> = match validate_cursor_if_present(
+        let after_seq = parse_history_cursor(
             args.cursor.as_deref(),
-            "history",
             &filter_hash,
-            Some(&anchor_hex),
-            None,
-        )? {
-            Some(k) => Some(k.parse().map_err(|_| {
-                DomainError::new(ErrorCode::StaleCursor, "invalid history cursor key")
-            })?),
-            None => None,
-        };
-
-        let upper_seq = after_seq.map_or(anchor.seq, |s| s - 1);
-        let mut stmt = tx
-            .prepare(
-                "SELECT hash, seq, parent, restored_from, at, actor, message
-                 FROM snapshots WHERE seq <= ?1 ORDER BY seq DESC LIMIT ?2",
-            )
-            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed preparing history query"))?;
-        let fetch_limit = i64::try_from(limit + 1).unwrap_or(101);
-        let rows = stmt
-            .query_map(params![upper_seq, fetch_limit], |r| {
-                Ok((
-                    r.get::<_, Vec<u8>>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, Option<Vec<u8>>>(2)?,
-                    r.get::<_, Option<Vec<u8>>>(3)?,
-                    r.get::<_, i64>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, String>(6)?,
-                ))
-            })
-            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed running history query"))?;
-        let mut pairs = Vec::new();
-        for row in rows {
-            let (hash, seq, parent, restored, at, actor, message) =
-                row.map_err(|_| DomainError::new(ErrorCode::Corrupt, "history decode failed"))?;
-            pairs.push((
-                seq.to_string(),
-                HistoryItem {
-                    snapshot: hex::encode(hash),
-                    parent: parent.map(hex::encode),
-                    restored_from: restored.map(hex::encode),
-                    at: format_utc_timestamp(at),
-                    actor,
-                    message,
-                },
-            ));
-        }
+            &anchor_hex,
+            anchor.seq,
+        )?;
+        let pairs = query_history_pairs(&tx, anchor.seq, after_seq, limit)?;
 
         pack_paged_list(
             pairs,
@@ -191,14 +148,17 @@ impl LedgerStore {
         let is_head = snap.hash == head.hash;
         let snap_hex = hex::encode(snap.hash);
 
-        let item = match args.kind {
-            InspectKind::Memory => inspect_memory_item(
-                &tx,
-                &snap,
-                &args.id,
-                args.verify_evidence,
-                &mut verify_evidence_fn,
-            )?,
+        let (item, truncated) = match args.kind {
+            InspectKind::Memory => (
+                inspect_memory_item(
+                    &tx,
+                    &snap,
+                    &args.id,
+                    args.verify_evidence,
+                    &mut verify_evidence_fn,
+                )?,
+                false,
+            ),
             InspectKind::Ticket => {
                 inspect_ticket_item(&tx, &snap, &args.id, args.view, is_head, now_secs)?
             }
@@ -212,7 +172,7 @@ impl LedgerStore {
             v: WIRE_VERSION,
             ok: true,
             data,
-            truncated: false,
+            truncated,
         };
         let (encoded, meas) = encode_envelope_with_lf(&env)
             .map_err(|_| DomainError::new(ErrorCode::InternalError, "inspect encode failed"))?;
@@ -229,6 +189,75 @@ impl LedgerStore {
         }
         Ok(encoded)
     }
+}
+
+fn parse_history_cursor(
+    cursor: Option<&str>,
+    filter_hash: &str,
+    anchor_hex: &str,
+    anchor_seq: i64,
+) -> Result<Option<i64>, DomainError> {
+    let Some(k) =
+        validate_cursor_if_present(cursor, "history", filter_hash, Some(anchor_hex), None)?
+    else {
+        return Ok(None);
+    };
+    let parsed: i64 = k
+        .parse()
+        .map_err(|_| DomainError::new(ErrorCode::StaleCursor, "invalid history cursor key"))?;
+    if parsed < 0 || parsed > anchor_seq {
+        return Err(DomainError::new(
+            ErrorCode::StaleCursor,
+            "history cursor out of snapshot bounds",
+        ));
+    }
+    Ok(Some(parsed))
+}
+
+fn query_history_pairs(
+    conn: &Connection,
+    anchor_seq: i64,
+    after_seq: Option<i64>,
+    limit: usize,
+) -> Result<Vec<(String, HistoryItem)>, DomainError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT hash, seq, parent, restored_from, at, actor, message
+             FROM snapshots WHERE seq <= ?1 AND (?2 IS NULL OR seq < ?2)
+             ORDER BY seq DESC LIMIT ?3",
+        )
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed preparing history query"))?;
+    let fetch_limit = i64::try_from(limit + 1).unwrap_or(101);
+    let rows = stmt
+        .query_map(params![anchor_seq, after_seq, fetch_limit], |r| {
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Option<Vec<u8>>>(2)?,
+                r.get::<_, Option<Vec<u8>>>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+            ))
+        })
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed running history query"))?;
+    let mut pairs = Vec::new();
+    for row in rows {
+        let (hash, seq, parent, restored, at, actor, message) =
+            row.map_err(|_| DomainError::new(ErrorCode::Corrupt, "history decode failed"))?;
+        pairs.push((
+            seq.to_string(),
+            HistoryItem {
+                snapshot: hex::encode(hash),
+                parent: parent.map(hex::encode),
+                restored_from: restored.map(hex::encode),
+                at: format_utc_timestamp(at),
+                actor,
+                message,
+            },
+        ));
+    }
+    Ok(pairs)
 }
 
 fn inspect_memory_item<F>(
@@ -248,7 +277,7 @@ where
         .get(id)
         .or_else(|| archived_map.get(id))
         .copied()
-        .ok_or_else(|| DomainError::new(ErrorCode::NotFound, format!("memory '{id}' not found")))?;
+        .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "memory not found in snapshot"))?;
     let m = load_memory_rev(conn, &rev)?;
     let evidence_status = if verify_evidence {
         m.evidence
@@ -282,12 +311,12 @@ fn inspect_ticket_item(
     view: InspectView,
     is_head: bool,
     now_secs: i64,
-) -> Result<InspectedItem, DomainError> {
+) -> Result<(InspectedItem, bool), DomainError> {
     let (ticket_map, _) = load_id_set_map(conn, IdSetKind::Ticket, &snap.ticket_set)?;
     let rev = ticket_map
         .get(id)
         .copied()
-        .ok_or_else(|| DomainError::new(ErrorCode::NotFound, format!("ticket '{id}' not found")))?;
+        .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "ticket not found in snapshot"))?;
     let stored = load_ticket_rev(conn, &rev)?;
     let t = stored.record;
 
@@ -299,7 +328,31 @@ fn inspect_ticket_item(
     }
 
     if view != InspectView::Story {
-        return Ok(InspectedItem::Ticket(InspectTicketItem {
+        return Ok((
+            InspectedItem::Ticket(InspectTicketItem {
+                id: t.id,
+                rev: hex::encode(stored.rev),
+                kind: t.kind,
+                title: t.title,
+                epic: t.epic,
+                status: t.status,
+                priority: t.priority,
+                owner: t.owner,
+                acceptance: t.acceptance,
+                blocked: None,
+                requires: None,
+                dependents: None,
+                linked_memories: None,
+                live_claim: None,
+            }),
+            false,
+        ));
+    }
+
+    let (blocked, reqs, deps, linked, live, truncated) =
+        load_story_view_extras(conn, snap, &ticket_map, id, is_head, now_secs)?;
+    Ok((
+        InspectedItem::Ticket(InspectTicketItem {
             id: t.id,
             rev: hex::encode(stored.rev),
             kind: t.kind,
@@ -309,32 +362,14 @@ fn inspect_ticket_item(
             priority: t.priority,
             owner: t.owner,
             acceptance: t.acceptance,
-            blocked: None,
-            requires: None,
-            dependents: None,
-            linked_memories: None,
-            live_claim: None,
-        }));
-    }
-
-    let (blocked, reqs, deps, linked, live) =
-        load_story_view_extras(conn, snap, &ticket_map, id, is_head, now_secs)?;
-    Ok(InspectedItem::Ticket(InspectTicketItem {
-        id: t.id,
-        rev: hex::encode(stored.rev),
-        kind: t.kind,
-        title: t.title,
-        epic: t.epic,
-        status: t.status,
-        priority: t.priority,
-        owner: t.owner,
-        acceptance: t.acceptance,
-        blocked: Some(blocked),
-        requires: Some(reqs),
-        dependents: Some(deps),
-        linked_memories: Some(linked),
-        live_claim: live,
-    }))
+            blocked: Some(blocked),
+            requires: Some(reqs),
+            dependents: Some(deps),
+            linked_memories: Some(linked),
+            live_claim: live,
+        }),
+        truncated,
+    ))
 }
 
 type StoryExtras = (
@@ -343,6 +378,7 @@ type StoryExtras = (
     Vec<TicketNeighbor>,
     Vec<String>,
     Option<StoryLiveClaim>,
+    bool,
 );
 
 fn load_story_view_extras(
@@ -359,7 +395,7 @@ fn load_story_view_extras(
     for (tid, trev) in ticket_map {
         all_tickets.insert(tid.clone(), load_ticket_rev(conn, trev)?.record);
     }
-    let reqs = edges
+    let all_reqs: Vec<TicketNeighbor> = edges
         .iter()
         .filter(|(s, _)| s == id)
         .filter_map(|(_, r)| all_tickets.get(r))
@@ -370,9 +406,8 @@ fn load_story_view_extras(
                 title: tr.title.clone(),
             })
         })
-        .take(16)
         .collect();
-    let deps = edges
+    let all_deps: Vec<TicketNeighbor> = edges
         .iter()
         .filter(|(_, r)| r == id)
         .filter_map(|(s, _)| all_tickets.get(s))
@@ -383,7 +418,6 @@ fn load_story_view_extras(
                 title: tr.title.clone(),
             })
         })
-        .take(16)
         .collect();
     let (active_map, _) = load_id_set_map(conn, IdSetKind::ActiveMemory, &snap.active_memory_set)?;
     let mut linked = Vec::new();
@@ -394,6 +428,9 @@ fn load_story_view_extras(
         }
     }
     linked.sort();
+    let truncated = all_reqs.len() > 16 || all_deps.len() > 16 || linked.len() > 32;
+    let reqs = all_reqs.into_iter().take(16).collect();
+    let deps = all_deps.into_iter().take(16).collect();
     linked.truncate(32);
 
     let live = if is_head {
@@ -415,7 +452,14 @@ fn load_story_view_extras(
     } else {
         None
     };
-    Ok((blocked_set.contains(id), reqs, deps, linked, live))
+    Ok((
+        blocked_set.contains(id),
+        reqs,
+        deps,
+        linked,
+        live,
+        truncated,
+    ))
 }
 
 fn collect_all_diffs(

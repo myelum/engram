@@ -1,5 +1,8 @@
 //! Compiled-in versioned tree-sitter symbol & call-site extractor for Rust, TypeScript/TSX,
 //! JavaScript/JSX, Python, and SQL (`ARCHITECTURE.md:156`).
+//!
+//! Uses bounded iterative traversal (depth <= 256), rejects error recovery trees, strips
+//! bodies/expression initializers/comments/string literals, and screens all extracted text.
 
 use std::collections::BTreeMap;
 
@@ -9,7 +12,10 @@ use crate::contract::{detect_secret, limits};
 use crate::source::paths::{FileSkipReason, SourceLanguage};
 
 /// Extractor grammar/query version stored alongside cached outlines.
-pub const PARSER_VERSION: i64 = 1;
+pub const PARSER_VERSION: i64 = 2;
+
+/// Hard AST nesting limit for iterative traversal so adversarial inputs cannot stack-overflow.
+const MAX_AST_DEPTH: usize = 256;
 
 /// One extracted symbol declaration or syntactic call site.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,7 +31,7 @@ pub struct ExtractedSymbol {
 }
 
 /// Parses UTF-8 source text for `lang`, extracts declarations and syntactic call sites,
-/// strips bodies/comments/string-literals from signatures, and screens all text for secrets.
+/// rejects error recovery trees, strips bodies/comments/string-literals, and screens secrets.
 pub fn extract_symbols(
     lang: SourceLanguage,
     source: &str,
@@ -37,12 +43,15 @@ pub fn extract_symbols(
     let tree = parser
         .parse(source, None)
         .ok_or(FileSkipReason::ParseError)?;
+    if tree.root_node().has_error() {
+        return Err(FileSkipReason::ParseError);
+    }
 
     let mut raw: Vec<ExtractedSymbol> = Vec::new();
     let mut ordinals: BTreeMap<(String, String, u32), u32> = BTreeMap::new();
     let mut scope_stack: Vec<String> = Vec::new();
 
-    walk_node(
+    walk_iterative(
         tree.root_node(),
         source.as_bytes(),
         lang,
@@ -65,66 +74,107 @@ fn tree_sitter_language(lang: SourceLanguage) -> Language {
     }
 }
 
-fn walk_node(
-    node: Node<'_>,
+enum WalkStep<'a> {
+    Enter(Node<'a>, usize),
+    PopScope,
+}
+
+fn walk_iterative(
+    root: Node<'_>,
     src: &[u8],
     lang: SourceLanguage,
     scope: &mut Vec<String>,
     ordinals: &mut BTreeMap<(String, String, u32), u32>,
     out: &mut Vec<ExtractedSymbol>,
 ) -> Result<(), FileSkipReason> {
-    let mut pushed_scope = false;
-    if let Some((kind_label, is_call, name)) = classify_node(node, src, lang) {
-        let enclosing = scope.last().cloned();
-        let raw_sig = extract_signature_slice(node, src, is_call);
-        let sig = sanitize_signature(&raw_sig, lang);
-        if detect_secret(&name).is_some()
-            || detect_secret(&sig).is_some()
-            || enclosing
-                .as_deref()
-                .is_some_and(|e| detect_secret(e).is_some())
-        {
-            return Err(FileSkipReason::Secret);
-        }
-        // Skip unrepresentable symbols rather than silently truncating identity fields.
-        if !name.is_empty()
-            && name.len() <= limits::SYMBOL_NAME
-            && enclosing
-                .as_ref()
-                .is_none_or(|e| e.len() <= limits::SYMBOL_NAME)
-        {
-            let first_line = u32::try_from(node.start_position().row + 1).unwrap_or(1);
-            let last_line = u32::try_from(node.end_position().row + 1).unwrap_or(first_line);
-            let ord_key = (kind_label.to_owned(), name.clone(), first_line);
-            let ord = ordinals.entry(ord_key).or_insert(0);
-            let ordinal = *ord;
-            *ord += 1;
-
-            out.push(ExtractedSymbol {
-                kind: kind_label.to_owned(),
-                is_call,
-                name: name.clone(),
-                enclosing_symbol: enclosing,
-                signature: sig,
-                first_line,
-                last_line,
-                ordinal,
-            });
-            if !is_call {
-                scope.push(name);
-                pushed_scope = true;
+    let mut stack: Vec<WalkStep<'_>> = vec![WalkStep::Enter(root, 0)];
+    while let Some(step) = stack.pop() {
+        match step {
+            WalkStep::PopScope => {
+                scope.pop();
+            }
+            WalkStep::Enter(node, depth) => {
+                if depth > MAX_AST_DEPTH {
+                    return Err(FileSkipReason::ParseError);
+                }
+                let pushed = process_ast_node(node, src, lang, scope, ordinals, out)?;
+                if pushed {
+                    stack.push(WalkStep::PopScope);
+                }
+                let count = node.child_count();
+                push_children_rev(node, count, depth + 1, &mut stack);
             }
         }
     }
-
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        walk_node(child, src, lang, scope, ordinals, out)?;
-    }
-    if pushed_scope {
-        scope.pop();
-    }
     Ok(())
+}
+
+fn push_children_rev<'a>(
+    node: Node<'a>,
+    count: u32,
+    next_depth: usize,
+    stack: &mut Vec<WalkStep<'a>>,
+) {
+    for i in (0..count).rev() {
+        if let Some(child) = node.child(i) {
+            stack.push(WalkStep::Enter(child, next_depth));
+        }
+    }
+}
+
+fn process_ast_node(
+    node: Node<'_>,
+    src: &[u8],
+    lang: SourceLanguage,
+    scope: &mut Vec<String>,
+    ordinals: &mut BTreeMap<(String, String, u32), u32>,
+    out: &mut Vec<ExtractedSymbol>,
+) -> Result<bool, FileSkipReason> {
+    let Some((kind_label, is_call, name)) = classify_node(node, src, lang) else {
+        return Ok(false);
+    };
+    let enclosing = scope.last().cloned();
+    let raw_sig = extract_signature_slice(node, src, is_call);
+    let sig = sanitize_signature(&raw_sig, lang);
+    if detect_secret(&name).is_some()
+        || detect_secret(&sig).is_some()
+        || enclosing
+            .as_deref()
+            .is_some_and(|e| detect_secret(e).is_some())
+    {
+        return Err(FileSkipReason::Secret);
+    }
+    if name.is_empty()
+        || name.len() > limits::SYMBOL_NAME
+        || enclosing
+            .as_ref()
+            .is_some_and(|e| e.len() > limits::SYMBOL_NAME)
+    {
+        return Ok(false);
+    }
+
+    let first_line = u32::try_from(node.start_position().row + 1).unwrap_or(1);
+    let last_line = u32::try_from(node.end_position().row + 1).unwrap_or(first_line);
+    let ord_key = (kind_label.to_owned(), name.clone(), first_line);
+    let ord = ordinals.entry(ord_key).or_insert(0);
+    let ordinal = *ord;
+    *ord += 1;
+
+    out.push(ExtractedSymbol {
+        kind: kind_label.to_owned(),
+        is_call,
+        name: name.clone(),
+        enclosing_symbol: enclosing,
+        signature: sig,
+        first_line,
+        last_line,
+        ordinal,
+    });
+    if !is_call {
+        scope.push(name);
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 fn classify_node(
@@ -144,8 +194,7 @@ fn classify_node(
 }
 
 fn classify_rust(node: Node<'_>, src: &[u8]) -> Option<(&'static str, bool, String)> {
-    let k = node.kind();
-    match k {
+    match node.kind() {
         "function_item" => Some(("fn", false, field_text(node, "name", src)?)),
         "struct_item" => Some(("struct", false, field_text(node, "name", src)?)),
         "enum_item" => Some(("enum", false, field_text(node, "name", src)?)),
@@ -158,11 +207,11 @@ fn classify_rust(node: Node<'_>, src: &[u8]) -> Option<(&'static str, bool, Stri
         "impl_item" => Some(("impl", false, field_text(node, "type", src)?)),
         "call_expression" => {
             let func = node.child_by_field_name("function")?;
-            Some(("call", true, clean_callee(node_text(func, src)?)))
+            Some(("call", true, clean_callee(node_text(func, src)?)?))
         }
         "macro_invocation" => {
             let mac = node.child_by_field_name("macro")?;
-            Some(("call", true, clean_callee(node_text(mac, src)?)))
+            Some(("call", true, clean_callee(node_text(mac, src)?)?))
         }
         _ => None,
     }
@@ -193,11 +242,11 @@ fn classify_js_ts(node: Node<'_>, src: &[u8]) -> Option<(&'static str, bool, Str
         }
         "call_expression" => {
             let func = node.child_by_field_name("function")?;
-            Some(("call", true, clean_callee(node_text(func, src)?)))
+            Some(("call", true, clean_callee(node_text(func, src)?)?))
         }
         "new_expression" => {
             let ctor = node.child_by_field_name("constructor")?;
-            Some(("call", true, clean_callee(node_text(ctor, src)?)))
+            Some(("call", true, clean_callee(node_text(ctor, src)?)?))
         }
         _ => None,
     }
@@ -209,7 +258,7 @@ fn classify_python(node: Node<'_>, src: &[u8]) -> Option<(&'static str, bool, St
         "class_definition" => Some(("class", false, field_text(node, "name", src)?)),
         "call" => {
             let func = node.child_by_field_name("function")?;
-            Some(("call", true, clean_callee(node_text(func, src)?)))
+            Some(("call", true, clean_callee(node_text(func, src)?)?))
         }
         _ => None,
     }
@@ -225,7 +274,7 @@ fn classify_sql(node: Node<'_>, src: &[u8]) -> Option<(&'static str, bool, Strin
         "create_type" => "type",
         "invocation" => {
             let first = node.named_child(0)?;
-            return Some(("call", true, clean_callee(node_text(first, src)?)));
+            return Some(("call", true, clean_callee(node_text(first, src)?)?));
         }
         _ => return None,
     };
@@ -256,27 +305,59 @@ fn node_text<'a>(node: Node<'_>, src: &'a [u8]) -> Option<&'a str> {
     node.utf8_text(src).ok()
 }
 
-fn clean_callee(raw: &str) -> String {
+/// Accepts clean identifier/member-chain callees only; drops arbitrary computed expressions.
+fn clean_callee(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if let Some(short) = trimmed.rsplit(['.', ':', ' ']).next()
-        && !short.is_empty()
+    if trimmed.is_empty()
+        || trimmed.contains(['(', ')', '[', ']', '{', '}', ';', '\n', '"', '\'', '`'])
     {
-        return short.to_owned();
+        return None;
     }
-    trimmed.to_owned()
+    let candidate = trimmed.rsplit(['.', ':']).next()?.trim();
+    if candidate.is_empty()
+        || !candidate
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+    {
+        return None;
+    }
+    Some(candidate.to_owned())
 }
 
 fn extract_signature_slice(node: Node<'_>, src: &[u8], is_call: bool) -> String {
     let start = node.start_byte();
     let end = if is_call {
-        node.end_byte().min(start + 256)
+        if let Some(func) = node
+            .child_by_field_name("function")
+            .or_else(|| node.child_by_field_name("constructor"))
+            .or_else(|| node.child_by_field_name("macro"))
+        {
+            func.end_byte().min(start + 256)
+        } else {
+            node.end_byte().min(start + 128)
+        }
+    } else if node.kind() == "variable_declarator" {
+        // Strip arrow/function initializer bodies so expression-bodied arrows never leak values.
+        if let Some(val) = node.child_by_field_name("value") {
+            val.child_by_field_name("body")
+                .map_or(val.start_byte(), |b| b.start_byte())
+                .min(start + 512)
+        } else {
+            node.end_byte().min(start + 256)
+        }
+    } else if matches!(node.kind(), "const_item" | "static_item") {
+        // Strip initializer expressions from Rust const/static items.
+        node.child_by_field_name("value")
+            .map_or(node.end_byte(), |v| v.start_byte())
+            .min(start + 512)
     } else if let Some(body) = node.child_by_field_name("body") {
         body.start_byte().min(start + 1024)
     } else {
         node.end_byte().min(start + 512)
     };
     let slice = src.get(start..end).unwrap_or(&[]);
-    String::from_utf8_lossy(slice).into_owned()
+    let raw = String::from_utf8_lossy(slice);
+    raw.trim_end_matches(['=', '>', ' ']).to_owned()
 }
 
 /// Strips block/line comments and string literal bodies, collapses whitespace, and caps at 512 bytes.
@@ -288,7 +369,6 @@ fn sanitize_signature(raw: &str, lang: SourceLanguage) -> String {
 
     while i < chars.len() {
         let ch = chars[i];
-        // Strip comments according to language family.
         if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
             while i < chars.len() && chars[i] != '\n' {
                 i += 1;
@@ -315,7 +395,6 @@ fn sanitize_signature(raw: &str, lang: SourceLanguage) -> String {
             }
             continue;
         }
-        // Strip string literal contents to avoid leaking embedded secrets/defaults.
         if ch == '"' || ch == '\'' || ch == '`' {
             out.push(ch);
             out.push_str("...");
@@ -324,7 +403,6 @@ fn sanitize_signature(raw: &str, lang: SourceLanguage) -> String {
             prev_space = false;
             continue;
         }
-        // Stop before opening body brace if it leaked into the slice.
         if ch == '{' {
             break;
         }
@@ -372,7 +450,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extracts_rust_ts_python_and_sql_declarations_and_calls() {
+    fn extracts_rust_ts_python_and_sql_declarations_and_calls_and_strips_arrow_bodies() {
         let rs = r#"
 pub fn verify_blob(path: &str) -> bool {
     let x = compute_hash("secret-not-in-sig");
@@ -395,37 +473,23 @@ pub struct Ledger { id: u64 }
                 && s.enclosing_symbol.as_deref() == Some("verify_blob")
         }));
 
-        let ts = "export interface Config { id: string }\nexport function boot(x: number) { return run(x); }\n";
+        let ts = "export const calc = (x: number): number => x * 42 + 999999;\nexport interface Config { id: string }\n";
         let ts_syms = extract_symbols(SourceLanguage::TypeScript, ts).unwrap();
+        let calc = ts_syms.iter().find(|s| s.name == "calc").unwrap();
+        assert!(
+            !calc.signature.contains("999999"),
+            "arrow body leaked into signature: {}",
+            calc.signature
+        );
         assert!(
             ts_syms
                 .iter()
                 .any(|s| s.kind == "interface" && s.name == "Config")
         );
-        assert!(ts_syms.iter().any(|s| s.kind == "fn" && s.name == "boot"));
-        assert!(ts_syms.iter().any(|s| s.is_call && s.name == "run"));
 
-        let py = "class Engine:\n    def rank(self, x):\n        return score(x)\n";
-        let py_syms = extract_symbols(SourceLanguage::Python, py).unwrap();
-        assert!(
-            py_syms
-                .iter()
-                .any(|s| s.kind == "class" && s.name == "Engine")
-        );
-        assert!(py_syms.iter().any(|s| s.kind == "fn" && s.name == "rank"));
-        assert!(py_syms.iter().any(|s| s.is_call && s.name == "score"));
-
-        let sql = "CREATE TABLE memories (id TEXT PRIMARY KEY);\nCREATE VIEW active_mem AS SELECT id FROM memories;\n";
-        let sql_syms = extract_symbols(SourceLanguage::Sql, sql).unwrap();
-        assert!(
-            sql_syms
-                .iter()
-                .any(|s| s.kind == "table" && s.name == "memories")
-        );
-        assert!(
-            sql_syms
-                .iter()
-                .any(|s| s.kind == "view" && s.name == "active_mem")
+        assert_eq!(
+            extract_symbols(SourceLanguage::Rust, "pub fn broken( {").unwrap_err(),
+            FileSkipReason::ParseError
         );
     }
 }

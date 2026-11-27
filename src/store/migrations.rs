@@ -1,16 +1,13 @@
-//! Embedded versioned SQL migrations, checksums, online backup, safe restore, and `migrate`.
+//! Embedded versioned SQL migrations, checksums, and open-time ledger verification.
 
-use std::fs;
-use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::backup::Backup;
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 
 use crate::contract::{DomainError, ErrorCode};
-use crate::store::{
-    MaintenanceLockGuard, ensure_private_dir, set_private_file_mode, sync_dir, verify_private_path,
+pub use crate::store::backup_restore::{
+    online_backup_ledger, run_operator_migrate, run_operator_restore,
 };
 
 /// SQLite `PRAGMA application_id` identifying an authoritative `engram.db` ledger (`"ENGR"`).
@@ -281,6 +278,15 @@ pub fn configure_ledger_connection(conn: &Connection) -> Result<(), DomainError>
 /// Verifies `application_id`, `user_version`, FTS5 availability, `PRAGMA quick_check`,
 /// and recorded migration checksums on every ledger open (`ARCHITECTURE.md:171`).
 pub fn verify_ledger_on_open(conn: &Connection) -> Result<(), DomainError> {
+    verify_ledger_at_version(conn, None)
+}
+
+/// Verifies ledger header, FTS5 support, `quick_check`, and migration checksums up to
+/// `expected_user_version` (when `None`, requires exact current `LEDGER_USER_VERSION`).
+pub fn verify_ledger_at_version(
+    conn: &Connection,
+    expected_user_version: Option<i32>,
+) -> Result<(), DomainError> {
     let app_id: i32 = conn
         .pragma_query_value(None, "application_id", |r| r.get(0))
         .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed reading application_id"))?;
@@ -294,19 +300,29 @@ pub fn verify_ledger_on_open(conn: &Connection) -> Result<(), DomainError> {
     let user_ver: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed reading user_version"))?;
-    if user_ver > LEDGER_USER_VERSION {
-        return Err(DomainError::new(
-            ErrorCode::UnsupportedVersion,
-            format!(
-                "ledger schema version {user_ver} is newer than supported {LEDGER_USER_VERSION}"
-            ),
-        ));
-    }
-    if user_ver < LEDGER_USER_VERSION {
-        return Err(DomainError::new(
-            ErrorCode::MigrationRequired,
-            format!("ledger schema version {user_ver} requires `engram migrate`"),
-        ));
+    match expected_user_version {
+        Some(expected) => {
+            if user_ver != expected {
+                return Err(DomainError::new(
+                    ErrorCode::Corrupt,
+                    "backup schema version does not match source ledger version",
+                ));
+            }
+        }
+        None => {
+            if user_ver > LEDGER_USER_VERSION {
+                return Err(DomainError::new(
+                    ErrorCode::UnsupportedVersion,
+                    "ledger schema version is newer than this engram binary",
+                ));
+            }
+            if user_ver < LEDGER_USER_VERSION {
+                return Err(DomainError::new(
+                    ErrorCode::MigrationRequired,
+                    "ledger schema version requires `engram migrate`",
+                ));
+            }
+        }
     }
 
     let fts5_ok: i32 = conn
@@ -322,7 +338,7 @@ pub fn verify_ledger_on_open(conn: &Connection) -> Result<(), DomainError> {
     }
 
     run_quick_check(conn)?;
-    verify_migration_checksums(conn)?;
+    verify_migration_checksums_up_to(conn, user_ver)?;
     Ok(())
 }
 
@@ -345,9 +361,15 @@ pub fn run_quick_check(conn: &Connection) -> Result<(), DomainError> {
     Ok(())
 }
 
-/// Verifies every applied migration checksum in `schema_migrations` against embedded SQL.
-pub fn verify_migration_checksums(conn: &Connection) -> Result<(), DomainError> {
+/// Verifies applied migration checksums in `schema_migrations` up to `max_version`.
+pub fn verify_migration_checksums_up_to(
+    conn: &Connection,
+    max_version: i32,
+) -> Result<(), DomainError> {
     for mig in LEDGER_MIGRATIONS {
+        if mig.version > max_version {
+            continue;
+        }
         let expected = migration_checksum(mig.sql);
         let stored: Vec<u8> = conn
             .query_row(
@@ -356,18 +378,12 @@ pub fn verify_migration_checksums(conn: &Connection) -> Result<(), DomainError> 
                 |r| r.get(0),
             )
             .map_err(|_| {
-                DomainError::new(
-                    ErrorCode::Corrupt,
-                    format!("missing schema_migrations row for version {}", mig.version),
-                )
+                DomainError::new(ErrorCode::Corrupt, "missing schema_migrations checksum row")
             })?;
         if stored.as_slice() != expected.as_slice() {
             return Err(DomainError::new(
                 ErrorCode::Corrupt,
-                format!(
-                    "schema_migrations checksum mismatch at version {}",
-                    mig.version
-                ),
+                "schema_migrations checksum mismatch",
             ));
         }
     }
@@ -404,6 +420,18 @@ pub fn apply_pending_migrations(
             params![mig.version, checksum.as_slice(), now_secs],
         )
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed recording migration row"))?;
+        let fk_issues: i64 = tx
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "migration FK check failed"))?;
+        if fk_issues != 0 {
+            return Err(DomainError::new(
+                ErrorCode::Corrupt,
+                "migration left foreign-key violations",
+            ));
+        }
+        run_quick_check(&tx)?;
         tx.pragma_update(None, "application_id", LEDGER_APPLICATION_ID)
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting application_id"))?;
         tx.pragma_update(None, "user_version", mig.version)
@@ -413,178 +441,4 @@ pub fn apply_pending_migrations(
         applied += 1;
     }
     Ok(applied)
-}
-
-/// Takes a consistent SQLite online backup of `engram.db` into a new private destination file.
-/// Never copies a hot `.db` file directly; excludes all worktree `cache.db` files.
-pub fn online_backup_ledger(src_conn: &Connection, dest_file: &Path) -> Result<(), DomainError> {
-    if dest_file.exists() {
-        return Err(DomainError::new(
-            ErrorCode::Conflict,
-            "backup destination already exists; refusing to overwrite",
-        ));
-    }
-    let Some(parent) = dest_file.parent() else {
-        return Err(DomainError::new(
-            ErrorCode::InvalidInput,
-            "backup destination must have a parent directory",
-        ));
-    };
-    ensure_private_dir(parent)?;
-
-    let tmp_file = parent.join(format!(".engram-backup.tmp.{}", std::process::id()));
-    if tmp_file.exists() {
-        let _ = fs::remove_file(&tmp_file);
-    }
-    let mut dst_conn = Connection::open_with_flags(
-        &tmp_file,
-        OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_CREATE
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening temp backup file"))?;
-    set_private_file_mode(&tmp_file)?;
-
-    {
-        let backup = Backup::new(src_conn, &mut dst_conn).map_err(|_| {
-            DomainError::new(ErrorCode::IoError, "failed initializing SQLite backup")
-        })?;
-        backup
-            .run_to_completion(128, Duration::from_millis(10), None)
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "SQLite online backup failed"))?;
-    }
-    drop(dst_conn);
-
-    // Reopen and verify the backup before atomically renaming into place.
-    let verify_conn = Connection::open_with_flags(
-        &tmp_file,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|_| {
-        DomainError::new(
-            ErrorCode::Corrupt,
-            "failed reopening backup for verification",
-        )
-    })?;
-    verify_ledger_on_open(&verify_conn)?;
-    drop(verify_conn);
-
-    let f = fs::File::open(&tmp_file)
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening backup for fsync"))?;
-    f.sync_all()
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed fsyncing backup"))?;
-    drop(f);
-
-    fs::rename(&tmp_file, dest_file).map_err(|_| {
-        DomainError::new(
-            ErrorCode::IoError,
-            "failed moving verified backup into place",
-        )
-    })?;
-    sync_dir(parent);
-    Ok(())
-}
-
-/// Operator `migrate`: acquires exclusive maintenance lock, backs up the ledger, applies pending
-/// migrations transactionally, and verifies invariants.
-pub fn run_operator_migrate(
-    ledger_db: &Path,
-    lock_path: &Path,
-    backup_dir: &Path,
-    now_secs: i64,
-) -> Result<(usize, String), DomainError> {
-    let _guard = MaintenanceLockGuard::acquire_exclusive(lock_path)?;
-    verify_private_path(ledger_db, false)?;
-    ensure_private_dir(backup_dir)?;
-    let backup_path = backup_dir.join(format!("pre-migrate-{now_secs}.db"));
-
-    let mut conn = Connection::open_with_flags(
-        ledger_db,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening ledger for migrate"))?;
-    configure_ledger_connection(&conn)?;
-    run_quick_check(&conn)?;
-
-    online_backup_ledger(&conn, &backup_path)?;
-    let applied = apply_pending_migrations(&mut conn, now_secs)?;
-    verify_ledger_on_open(&conn)?;
-    Ok((applied, backup_path.to_string_lossy().into_owned()))
-}
-
-/// Operator `restore`: validates a backup into a brand-new private project directory,
-/// clears stale roots/claims, bumps the lease epoch so old claims never resurrect, and verifies.
-pub fn run_operator_restore(
-    backup_file: &Path,
-    dest_project_dir: &Path,
-    now_secs: i64,
-) -> Result<i64, DomainError> {
-    if !backup_file.exists() {
-        return Err(DomainError::new(
-            ErrorCode::NotFound,
-            "backup file does not exist",
-        ));
-    }
-    if dest_project_dir.exists() {
-        return Err(DomainError::new(
-            ErrorCode::Conflict,
-            "restore destination already exists; restore only into a brand-new private directory",
-        ));
-    }
-    // Validate backup first before creating destination.
-    let src_conn = Connection::open_with_flags(
-        backup_file,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed opening backup file"))?;
-    verify_ledger_on_open(&src_conn)?;
-
-    ensure_private_dir(dest_project_dir)?;
-    let dest_db = dest_project_dir.join("engram.db");
-    online_backup_ledger(&src_conn, &dest_db)?;
-    drop(src_conn);
-
-    // Open restored ledger, clear old worktree bindings/live claims, and start a fresh lease epoch.
-    let mut conn = Connection::open_with_flags(
-        &dest_db,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening restored ledger"))?;
-    configure_ledger_connection(&conn)?;
-    let tx = conn
-        .transaction()
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed starting restore tx"))?;
-    let old_epoch: i64 = tx
-        .query_row(
-            "SELECT current_epoch FROM lease_state WHERE singleton = 1",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "missing lease_state row"))?;
-    let new_epoch = old_epoch.saturating_add(1);
-    tx.execute(
-        "UPDATE lease_state SET current_epoch = ?1 WHERE singleton = 1",
-        params![new_epoch],
-    )
-    .map_err(|_| DomainError::new(ErrorCode::IoError, "failed advancing lease epoch"))?;
-    tx.execute("DELETE FROM claim_heads", [])
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed clearing stale claim_heads"))?;
-    tx.execute("DELETE FROM roots", [])
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed clearing old root bindings"))?;
-    let head_hash: Vec<u8> = tx
-        .query_row(
-            "SELECT hash FROM snapshots ORDER BY seq DESC LIMIT 1",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "restored ledger has no snapshots"))?;
-    tx.execute(
-        "INSERT INTO activity_events (kind, at, snapshot, epoch) VALUES ('rollback', ?1, ?2, ?3)",
-        params![now_secs, head_hash, new_epoch],
-    )
-    .map_err(|_| DomainError::new(ErrorCode::IoError, "failed recording restore epoch event"))?;
-    tx.commit()
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed committing restore state"))?;
-    verify_ledger_on_open(&conn)?;
-    Ok(new_epoch)
 }

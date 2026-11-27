@@ -319,8 +319,13 @@ fn warm_single_file_refresh_latency_gate_zero_stale_hits() {
     let (_, rc) = run_json(&mut app, json!({ "v": 1, "op": "index", "args": {} }));
     assert_eq!(rc, 0);
 
-    let mut latencies_us = Vec::with_capacity(100);
-    for iter in 1..=100_u32 {
+    let iterations = if cfg!(debug_assertions) {
+        100_u32
+    } else {
+        1_000_u32
+    };
+    let mut latencies_us = Vec::with_capacity(iterations as usize);
+    for iter in 1..=iterations {
         let name = format!("target_v{iter}");
         fs::write(&file_path, format!("pub fn {name}() {{}}\n{filler}")).unwrap();
         let t0 = Instant::now();
@@ -335,11 +340,75 @@ fn warm_single_file_refresh_latency_gate_zero_stale_hits() {
         assert_eq!(items[0]["name"], name);
     }
     latencies_us.sort_unstable();
-    let p95_ms = latencies_us[94] as f64 / 1000.0;
+    let p95_idx = ((iterations as usize) * 95 / 100).saturating_sub(1);
+    let p95_ms = latencies_us[p95_idx] as f64 / 1000.0;
     if !cfg!(debug_assertions) {
         assert!(
             p95_ms < 50.0,
-            "warm single-file refresh p95 {p95_ms:.2} ms exceeded 50 ms gate"
+            "warm single-file refresh p95 {p95_ms:.2} ms exceeded 50 ms gate over {iterations} edits"
         );
     }
+}
+
+#[test]
+fn gitignore_policy_enforced_uniformly_on_index_outline_recall_and_cached_revalidation() {
+    let (_tmp, root, _data, mut app, _) = setup_l2(Capabilities::full());
+    fs::write(root.join(".gitignore"), "src/ignored_mod.rs\n").unwrap();
+    fs::write(
+        root.join("src/ignored_mod.rs"),
+        "pub fn hidden_ignored_fn() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/was_tracked.rs"),
+        "pub fn later_ignored_fn() {}\n",
+    )
+    .unwrap();
+
+    // Direct outline, path-recall, and path-index must all refuse the ignored file!
+    let (out_ign, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "outline", "args": { "path": "src/ignored_mod.rs" } }),
+    );
+    assert_eq!(rc, 0, "{out_ign}");
+    assert_eq!(out_ign["data"]["items"].as_array().unwrap().len(), 0);
+    assert_eq!(out_ign["data"]["skipped"]["denied"], 1);
+
+    let (rec_ign, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "recall", "args": { "query": "hidden_ignored_fn", "path": "src/ignored_mod.rs" } }),
+    );
+    assert_eq!(rc, 0, "{rec_ign}");
+    assert_eq!(rec_ign["data"]["items"].as_array().unwrap().len(), 0);
+    assert_eq!(rec_ign["data"]["skipped"]["denied"], 1);
+
+    let (idx_ign, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "index", "args": { "path": "src/ignored_mod.rs" } }),
+    );
+    assert_eq!(rc, 0, "{idx_ign}");
+    assert_eq!(idx_ign["data"]["indexed"], 0);
+    assert_eq!(idx_ign["data"]["skipped"]["denied"], 1);
+
+    // Index `src/was_tracked.rs`, then add it to `.gitignore` -> cached global recall MUST reject it!
+    let (_, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "index", "args": { "path": "src/was_tracked.rs" } }),
+    );
+    assert_eq!(rc, 0);
+    fs::write(
+        root.join(".gitignore"),
+        "src/ignored_mod.rs\nsrc/was_tracked.rs\n",
+    )
+    .unwrap();
+    let (rec_after, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "recall", "args": { "query": "later_ignored_fn" } }),
+    );
+    assert_eq!(rc, 0, "{rec_after}");
+    assert_eq!(
+        rec_after["data"]["items"].as_array().unwrap().len(),
+        0,
+        "previously cached file becoming ignored must never emit hits: {rec_after}"
+    );
 }

@@ -10,13 +10,15 @@ use crate::contract::{
 };
 use crate::core::activity::validate_fenced_release;
 use crate::core::ledger::{SnapshotPreimage, hash_changes, hash_snapshot};
-use crate::store::activity_store::{delete_claim_head_tx, load_claim_head_tx};
+use crate::store::activity_store::{
+    delete_claim_head_tx, load_claim_head_tx, revoke_ineligible_claims_tx,
+};
 use crate::store::ledger::{
     SnapshotHeader, enforce_storage_cap, load_current_epoch_tx, load_head_snapshot_tx,
     load_snapshot_by_hash_tx, lookup_request_receipt, preflight_envelope, save_request_receipt,
     verify_receipt_fits,
 };
-use crate::store::ledger_commit::{apply_commit_changes, revoke_ineligible_claims_tx};
+use crate::store::ledger_commit::apply_commit_changes;
 
 fn check_expected_head_tx(
     tx: &Transaction<'_>,

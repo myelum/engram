@@ -5,9 +5,10 @@ use std::sync::Arc;
 use jiff::Timestamp;
 
 use crate::contract::{
-    DomainError, ErrorCode, OperationV1, RequestV1, fixed_budget_floor_error,
-    format_error_envelope, resolve_budget,
+    CanonicalValue, DomainError, EffectiveBudget, ErrorCode, OperationV1, RequestV1, canonical_obj,
+    fixed_budget_floor_error, format_error_envelope, resolve_budget,
 };
+use crate::core::ledger::{hash_commit_request, hash_domain, hash_rollback_request};
 use crate::source::SourceEngine;
 use crate::store::ProjectPaths;
 use crate::store::ledger::LedgerStore;
@@ -67,6 +68,7 @@ pub struct DispatchResult {
 pub struct AppDispatcher {
     ledger: LedgerStore,
     source: SourceEngine,
+    paths: ProjectPaths,
     caps: Capabilities,
     clock: Arc<dyn Clock>,
 }
@@ -80,14 +82,15 @@ impl AppDispatcher {
     ) -> Result<Self, DomainError> {
         let ledger = LedgerStore::open(paths.clone())?;
         let source = SourceEngine::new(
-            paths.root_path,
-            paths.cache_db,
+            paths.root_path.clone(),
+            paths.cache_db.clone(),
             ledger.project_id().to_owned(),
-            paths.root_id,
-        );
+            paths.root_id.clone(),
+        )?;
         Ok(Self {
             ledger,
             source,
+            paths,
             caps,
             clock,
         })
@@ -139,35 +142,13 @@ impl AppDispatcher {
             };
         };
 
-        let now = self.clock.now_utc_secs();
-        let outcome = match req.op {
-            OperationV1::Boot(a) => self.ledger.boot(&a, now, budget),
-            OperationV1::MemorySearch(a) => self.ledger.memory_search(&a, budget),
-            OperationV1::Decay(a) => self.ledger.decay(&a, now, budget),
-            OperationV1::Ready(a) => self.ledger.ready(&a, budget),
-            OperationV1::Recall(a) => {
-                self.source
-                    .recall(&a, self.caps.allow_cache_refresh, now, budget)
+        let receipt_probe = durable_mutation_probe(&req.op, &self.paths.root_id);
+        let outcome = self.execute_op(req.op, budget);
+        let outcome = match outcome {
+            Err(err) if err.code == ErrorCode::IoError => {
+                self.recover_after_ambiguous_io(err, receipt_probe, budget)
             }
-            OperationV1::Outline(a) => {
-                self.source
-                    .outline(&a, self.caps.allow_cache_refresh, now, budget)
-            }
-            OperationV1::Index(a) => self.source.index(&a, now, budget),
-            OperationV1::Commit(a) => self.ledger.commit(&a, now, budget),
-            OperationV1::Rollback(a) => self.ledger.rollback(&a, now, budget),
-            OperationV1::History(a) => self.ledger.history(&a, budget),
-            OperationV1::Diff(a) => self.ledger.diff(&a, budget),
-            OperationV1::Claim(a) => self.ledger.claim(&a, now, budget),
-            OperationV1::Heartbeat(a) => self.ledger.heartbeat(&a, now, budget),
-            OperationV1::Release(a) => self.ledger.release(&a, now, budget),
-            OperationV1::Claims(a) => self.ledger.claims(&a, now, budget),
-            OperationV1::Activity(a) => self.ledger.activity(&a, budget),
-            OperationV1::Inspect(a) => {
-                let source = &self.source;
-                self.ledger
-                    .inspect(&a, now, budget, |p, b| source.verify_evidence(p, b))
-            }
+            other => other,
         };
 
         match outcome {
@@ -178,6 +159,108 @@ impl AppDispatcher {
             },
             Err(err) => err_result(&err, Some(budget)),
         }
+    }
+
+    fn execute_op(
+        &mut self,
+        op: OperationV1,
+        budget: EffectiveBudget,
+    ) -> Result<String, DomainError> {
+        let clock = self.clock.clone();
+        let now_fn = || clock.now_utc_secs();
+        match op {
+            OperationV1::Boot(a) => self.ledger.boot(&a, now_fn(), budget),
+            OperationV1::MemorySearch(a) => self.ledger.memory_search(&a, budget),
+            OperationV1::Decay(a) => self.ledger.decay(&a, now_fn(), budget),
+            OperationV1::Ready(a) => self.ledger.ready(&a, budget),
+            OperationV1::Recall(a) => {
+                self.source
+                    .recall(&a, self.caps.allow_cache_refresh, now_fn(), budget)
+            }
+            OperationV1::Outline(a) => {
+                self.source
+                    .outline(&a, self.caps.allow_cache_refresh, now_fn(), budget)
+            }
+            OperationV1::Index(a) => self.source.index(&a, now_fn(), budget),
+            OperationV1::Commit(a) => self.ledger.commit(&a, &now_fn, budget),
+            OperationV1::Rollback(a) => self.ledger.rollback(&a, &now_fn, budget),
+            OperationV1::History(a) => self.ledger.history(&a, budget),
+            OperationV1::Diff(a) => self.ledger.diff(&a, budget),
+            OperationV1::Claim(a) => self.ledger.claim(&a, &now_fn, budget),
+            OperationV1::Heartbeat(a) => self.ledger.heartbeat(&a, &now_fn, budget),
+            OperationV1::Release(a) => self.ledger.release(&a, &now_fn, budget),
+            OperationV1::Claims(a) => self.ledger.claims(&a, now_fn(), budget),
+            OperationV1::Activity(a) => self.ledger.activity(&a, budget),
+            OperationV1::Inspect(a) => {
+                let source = &self.source;
+                self.ledger
+                    .inspect(&a, now_fn(), budget, |p, b| source.verify_evidence(p, b))
+            }
+        }
+    }
+
+    /// On ambiguous `IoError`, reopens and verifies `engram.db` and resolves any committed receipt
+    /// (`ARCHITECTURE.md:172`).
+    fn recover_after_ambiguous_io(
+        &mut self,
+        orig: DomainError,
+        probe: Option<(String, [u8; 32])>,
+        budget: EffectiveBudget,
+    ) -> Result<String, DomainError> {
+        let reopened = LedgerStore::open(self.paths.clone())?;
+        self.ledger = reopened;
+        if let Some((req_id, digest)) = probe
+            && let Some(receipt) = self
+                .ledger
+                .probe_committed_receipt(&req_id, &digest, budget)?
+        {
+            return Ok(receipt);
+        }
+        Err(orig)
+    }
+}
+
+fn durable_mutation_probe(op: &OperationV1, worktree_id: &str) -> Option<(String, [u8; 32])> {
+    match op {
+        OperationV1::Commit(a) => {
+            let actor = a.actor.as_deref().unwrap_or("agent");
+            Some((a.request_id.clone(), hash_commit_request(a, actor)))
+        }
+        OperationV1::Rollback(a) => {
+            let actor = a.actor.as_deref().unwrap_or("agent");
+            Some((a.request_id.clone(), hash_rollback_request(a, actor)))
+        }
+        OperationV1::Claim(a) => Some((
+            a.request_id.clone(),
+            hash_domain(
+                "engram.v1.request.claim",
+                &canonical_obj([
+                    ("harness", CanonicalValue::String(a.harness.clone())),
+                    (
+                        "leaseMode",
+                        CanonicalValue::String(a.lease_mode.as_str().to_owned()),
+                    ),
+                    ("model", CanonicalValue::String(a.model.clone())),
+                    ("run", CanonicalValue::String(a.run.clone())),
+                    ("session", CanonicalValue::String(a.session.clone())),
+                    ("story", CanonicalValue::String(a.story.clone())),
+                    ("turn", CanonicalValue::String(a.turn.clone())),
+                    ("worktree", CanonicalValue::String(worktree_id.to_owned())),
+                ]),
+            ),
+        )),
+        OperationV1::Release(a) => Some((
+            a.request_id.clone(),
+            hash_domain(
+                "engram.v1.request.release",
+                &canonical_obj([
+                    ("claimId", CanonicalValue::String(a.claim_id.clone())),
+                    ("run", CanonicalValue::String(a.run.clone())),
+                    ("story", CanonicalValue::String(a.story.clone())),
+                ]),
+            ),
+        )),
+        _ => None,
     }
 }
 

@@ -1,9 +1,9 @@
-//! Bounded dirty/untracked file discovery with persisted wrap-around watermark
-//! and exhaustive paged `index` enumeration (`ARCHITECTURE.md:150`).
+//! Bounded dirty/untracked file discovery with persisted wrap-around watermark,
+//! pre-descent directory pruning, pre-read byte reservation, and exhaustive paged `index`
+//! enumeration (`ARCHITECTURE.md:150`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use ignore::WalkBuilder;
@@ -12,8 +12,8 @@ use crate::contract::{DomainError, SkippedCounts};
 use crate::source::git::{GitWorktreeInfo, compute_worktree_baseline, read_git_index_hints};
 use crate::source::parser::{PARSER_VERSION, extract_symbols};
 use crate::source::paths::{
-    FileSkipReason, is_excluded_relative_path, language_for_path, metadata_mtime_ns,
-    read_confined_file,
+    EXCLUDED_DIRS, FileSkipReason, RootHandle, SourceLanguage, VerifiedFileRead,
+    is_excluded_relative_path, language_for_path, metadata_mtime_ns, read_confined_file,
 };
 use crate::store::cache::{CachedFileRow, CachedSymbolRow, WorktreeCache};
 
@@ -23,7 +23,7 @@ pub const DISCOVERY_TIME_RESERVE: Duration = Duration::from_millis(10);
 pub const MAX_DISCOVERY_PROBES: usize = 64;
 /// Maximum changed files hashed/parsed/published per bounded discovery pass.
 pub const MAX_DISCOVERY_CHANGED_FILES: usize = 4;
-/// Maximum raw input bytes parsed per bounded discovery pass (256 KiB).
+/// Maximum raw input bytes reserved/parsed per bounded discovery pass (256 KiB).
 pub const MAX_DISCOVERY_INPUT_BYTES: u64 = 256 * 1024;
 
 /// Summary of one bounded pre-FTS discovery pass.
@@ -36,7 +36,7 @@ pub struct DiscoveryReport {
 /// Runs one bounded pre-FTS discovery pass within `DISCOVERY_TIME_RESERVE`, persisting a
 /// wrap-around watermark across tracked and untracked passes (`ARCHITECTURE.md:150`).
 pub fn run_bounded_discovery(
-    root: &Path,
+    root: &RootHandle,
     git: &GitWorktreeInfo,
     cache: &mut WorktreeCache,
     now_secs: i64,
@@ -44,7 +44,7 @@ pub fn run_bounded_discovery(
 ) -> Result<DiscoveryReport, DomainError> {
     let start = Instant::now();
     let meta = cache.read_meta()?;
-    let baseline = compute_worktree_baseline(root, git);
+    let baseline = compute_worktree_baseline(root.path(), git);
     let (mut phase, mut cursor) = if meta.baseline_id != baseline {
         ("tracked".to_owned(), String::new())
     } else {
@@ -52,62 +52,51 @@ pub fn run_bounded_discovery(
     };
 
     let mut report = DiscoveryReport::default();
-    let candidates = collect_discovery_candidates(root, git, &phase);
+    let mut state = DiscoveryState {
+        start,
+        probes: 0,
+        changed_files: 0,
+        reserved_bytes: 0,
+        last_examined: cursor.clone(),
+        wrapped: true,
+    };
 
-    let mut probes = 0usize;
-    let mut changed_files = 0usize;
-    let mut parsed_bytes = 0u64;
-    let mut last_examined = cursor.clone();
-    let mut wrapped = true;
-
-    for (rel_path, index_oid) in candidates {
-        if !cursor.is_empty() && rel_path.as_str() <= cursor.as_str() {
-            continue;
-        }
-        if start.elapsed() >= DISCOVERY_TIME_RESERVE
-            || probes >= MAX_DISCOVERY_PROBES
-            || changed_files >= MAX_DISCOVERY_CHANGED_FILES
-            || parsed_bytes >= MAX_DISCOVERY_INPUT_BYTES
-        {
-            report.exhausted = true;
-            wrapped = false;
-            skipped.discovery_limit += 1;
-            break;
-        }
-
-        probes += 1;
-        last_examined = rel_path.clone();
-
-        let needs_refresh = probe_needs_refresh(root, cache, &rel_path, index_oid.as_deref())?;
-        if !needs_refresh {
-            continue;
-        }
-
-        match refresh_single_file(
+    if phase == "tracked"
+        && let Some(hints) = read_git_index_hints(root.path())
+    {
+        scan_tracked_hints(
             root,
             git,
             cache,
-            RefreshTarget {
-                rel_path: &rel_path,
-                index_oid: index_oid.as_deref(),
-                now_secs,
-            },
+            hints,
+            &cursor,
+            now_secs,
+            &mut state,
+            &mut report,
             skipped,
-        )? {
-            RefreshOutcome::Published(bytes) => {
-                changed_files += 1;
-                parsed_bytes += bytes;
-                report.published_any = true;
-            }
-            RefreshOutcome::Removed => {
-                changed_files += 1;
-                report.published_any = true;
-            }
-            RefreshOutcome::Skipped | RefreshOutcome::Unchanged => {}
-        }
+        )?;
+    } else {
+        let tracked: BTreeSet<String> = if phase == "untracked" {
+            read_git_index_hints(root.path())
+                .map(|m| m.into_keys().collect())
+                .unwrap_or_default()
+        } else {
+            BTreeSet::new()
+        };
+        scan_walked_files(
+            root,
+            git,
+            cache,
+            &tracked,
+            &cursor,
+            now_secs,
+            &mut state,
+            &mut report,
+            skipped,
+        )?;
     }
 
-    if wrapped {
+    if state.wrapped {
         phase = if phase == "tracked" {
             "untracked".to_owned()
         } else {
@@ -115,61 +104,213 @@ pub fn run_bounded_discovery(
         };
         cursor.clear();
     } else {
-        cursor = last_examined;
+        cursor = state.last_examined;
     }
     let _ = cache.update_discovery_watermark(&phase, &cursor, &baseline)?;
     Ok(report)
+}
+
+struct DiscoveryState {
+    start: Instant,
+    probes: usize,
+    changed_files: usize,
+    reserved_bytes: u64,
+    last_examined: String,
+    wrapped: bool,
+}
+
+impl DiscoveryState {
+    fn at_limit(&self) -> bool {
+        self.start.elapsed() >= DISCOVERY_TIME_RESERVE
+            || self.probes >= MAX_DISCOVERY_PROBES
+            || self.changed_files >= MAX_DISCOVERY_CHANGED_FILES
+            || self.reserved_bytes >= MAX_DISCOVERY_INPUT_BYTES
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "bounded discovery loop over git index entries shares budget and watermark state"
+)]
+fn scan_tracked_hints(
+    root: &RootHandle,
+    git: &GitWorktreeInfo,
+    cache: &mut WorktreeCache,
+    hints: BTreeMap<String, crate::source::git::TrackedIndexHint>,
+    cursor: &str,
+    now_secs: i64,
+    st: &mut DiscoveryState,
+    report: &mut DiscoveryReport,
+    skipped: &mut SkippedCounts,
+) -> Result<(), DomainError> {
+    for (rel_path, hint) in hints {
+        if !cursor.is_empty() && rel_path.as_str() <= cursor {
+            continue;
+        }
+        if !visit_discovery_candidate(
+            root,
+            git,
+            cache,
+            &rel_path,
+            Some(hint.index_oid.as_str()),
+            now_secs,
+            st,
+            report,
+            skipped,
+        )? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "streamed directory walk shares discovery budget and watermark state"
+)]
+fn scan_walked_files(
+    root: &RootHandle,
+    git: &GitWorktreeInfo,
+    cache: &mut WorktreeCache,
+    skip_tracked: &BTreeSet<String>,
+    cursor: &str,
+    now_secs: i64,
+    st: &mut DiscoveryState,
+    report: &mut DiscoveryReport,
+    skipped: &mut SkippedCounts,
+) -> Result<(), DomainError> {
+    let walker = build_pruned_walker(root.path());
+    for entry in walker.build().flatten() {
+        if st.start.elapsed() >= DISCOVERY_TIME_RESERVE {
+            report.exhausted = true;
+            st.wrapped = false;
+            skipped.discovery_limit += 1;
+            break;
+        }
+        let Some(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_file() {
+            continue;
+        }
+        let Ok(rel) = entry.path().strip_prefix(root.path()) else {
+            continue;
+        };
+        let Some(rel_str) = rel.to_str() else {
+            skipped.non_utf8 += 1;
+            continue;
+        };
+        let normalized = rel_str.replace('\\', "/");
+        if language_for_path(&normalized).is_none()
+            || is_excluded_relative_path(&normalized)
+            || skip_tracked.contains(&normalized)
+        {
+            continue;
+        }
+        if !cursor.is_empty() && normalized.as_str() <= cursor {
+            continue;
+        }
+        if !visit_discovery_candidate(
+            root,
+            git,
+            cache,
+            &normalized,
+            None,
+            now_secs,
+            st,
+            report,
+            skipped,
+        )? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "single candidate probe and byte-reserved refresh inside bounded discovery"
+)]
+fn visit_discovery_candidate(
+    root: &RootHandle,
+    git: &GitWorktreeInfo,
+    cache: &mut WorktreeCache,
+    rel_path: &str,
+    index_oid: Option<&str>,
+    now_secs: i64,
+    st: &mut DiscoveryState,
+    report: &mut DiscoveryReport,
+    skipped: &mut SkippedCounts,
+) -> Result<bool, DomainError> {
+    if st.at_limit() {
+        report.exhausted = true;
+        st.wrapped = false;
+        skipped.discovery_limit += 1;
+        return Ok(false);
+    }
+    st.probes += 1;
+
+    let Some(size_if_dirty) = probe_dirty_size(root, cache, rel_path, index_oid)? else {
+        st.last_examined = rel_path.to_owned();
+        return Ok(true);
+    };
+
+    // Reserve input bytes BEFORE reading/parsing so discovery never exceeds 256 KiB.
+    if st.reserved_bytes.saturating_add(size_if_dirty) > MAX_DISCOVERY_INPUT_BYTES {
+        report.exhausted = true;
+        st.wrapped = false;
+        skipped.discovery_limit += 1;
+        return Ok(false);
+    }
+    st.reserved_bytes = st.reserved_bytes.saturating_add(size_if_dirty);
+    st.last_examined = rel_path.to_owned();
+
+    match refresh_single_file(
+        root,
+        git,
+        cache,
+        RefreshTarget {
+            rel_path,
+            index_oid,
+            now_secs,
+        },
+        skipped,
+    )? {
+        RefreshOutcome::Published(_) | RefreshOutcome::Removed => {
+            st.changed_files += 1;
+            report.published_any = true;
+        }
+        RefreshOutcome::Skipped | RefreshOutcome::Unchanged => {}
+    }
+    Ok(true)
 }
 
 /// Enumerates all eligible source files in a worktree in deterministic binary UTF-8 path order,
 /// respecting `.gitignore` and non-overridable exclusions (`ARCHITECTURE.md:150, 176`).
 #[must_use]
 pub fn enumerate_eligible_files(
-    root: &Path,
+    root: &RootHandle,
     git: &GitWorktreeInfo,
 ) -> Vec<(String, Option<String>)> {
-    let mut merged: std::collections::BTreeMap<String, Option<String>> =
-        std::collections::BTreeMap::new();
-    if let Some(hints) = read_git_index_hints(root) {
+    let mut merged: BTreeMap<String, Option<String>> = BTreeMap::new();
+    if let Some(hints) = read_git_index_hints(root.path()) {
         for (path, hint) in hints {
-            merged.insert(path, Some(hint.index_oid));
+            if !crate::source::paths::is_ignored_by_repo_policy(
+                root.path(),
+                git.common_dir.as_deref(),
+                &path,
+            ) {
+                merged.insert(path, Some(hint.index_oid));
+            }
         }
     }
-    for rel in walk_worktree_files(root) {
+    for rel in walk_worktree_files(root.path()) {
         merged.entry(rel).or_insert(None);
     }
-    let _ = git;
     merged.into_iter().collect()
 }
 
-fn collect_discovery_candidates(
-    root: &Path,
-    git: &GitWorktreeInfo,
-    phase: &str,
-) -> Vec<(String, Option<String>)> {
-    if phase == "tracked"
-        && let Some(hints) = read_git_index_hints(root)
-    {
-        return hints
-            .into_iter()
-            .map(|(p, h)| (p, Some(h.index_oid)))
-            .collect();
-    }
-    let tracked: BTreeSet<String> = read_git_index_hints(root)
-        .map(|m| m.into_keys().collect())
-        .unwrap_or_default();
-    let mut out = Vec::new();
-    for rel in walk_worktree_files(root) {
-        if phase == "untracked" && tracked.contains(&rel) {
-            continue;
-        }
-        out.push((rel, None));
-    }
-    let _ = git;
-    out
-}
-
-fn walk_worktree_files(root: &Path) -> Vec<String> {
+fn build_pruned_walker(root: &std::path::Path) -> WalkBuilder {
     let mut walker = WalkBuilder::new(root);
     walker
         .hidden(false)
@@ -177,7 +318,24 @@ fn walk_worktree_files(root: &Path) -> Vec<String> {
         .git_ignore(true)
         .git_global(true)
         .git_exclude(true)
-        .sort_by_file_name(|a, b| a.as_encoded_bytes().cmp(b.as_encoded_bytes()));
+        .sort_by_file_name(|a, b| a.as_encoded_bytes().cmp(b.as_encoded_bytes()))
+        .filter_entry(|entry| {
+            if entry.depth() == 0 {
+                return true;
+            }
+            if entry.file_type().is_some_and(|ft| ft.is_dir())
+                && let Some(name) = entry.file_name().to_str()
+                && EXCLUDED_DIRS.contains(&name)
+            {
+                return false;
+            }
+            true
+        });
+    walker
+}
+
+fn walk_worktree_files(root: &std::path::Path) -> Vec<String> {
+    let walker = build_pruned_walker(root);
     let mut paths = Vec::new();
     for entry in walker.build().flatten() {
         let Some(ft) = entry.file_type() else {
@@ -202,32 +360,34 @@ fn walk_worktree_files(root: &Path) -> Vec<String> {
     paths
 }
 
-fn probe_needs_refresh(
-    root: &Path,
+/// Probes whether `rel_path` needs refresh; returns `Some(estimated_bytes)` if dirty/deleted, else `None`.
+fn probe_dirty_size(
+    root: &RootHandle,
     cache: &WorktreeCache,
     rel_path: &str,
     index_oid: Option<&str>,
-) -> Result<bool, DomainError> {
+) -> Result<Option<u64>, DomainError> {
     let cached = cache.get_file(rel_path)?;
-    let full = root.join(rel_path);
+    let full = root.path().join(rel_path);
     let Ok(meta) = fs::symlink_metadata(&full) else {
-        return Ok(cached.is_some());
+        return Ok(cached.is_some().then_some(0));
     };
     if meta.file_type().is_symlink() || !meta.is_file() {
-        return Ok(cached.is_some());
+        return Ok(cached.is_some().then_some(0));
     }
     let Some(row) = cached else {
-        return Ok(true);
+        return Ok(Some(meta.len()));
     };
-    if row.parser_version != PARSER_VERSION {
-        return Ok(true);
-    }
-    if row.index_oid.as_deref() != index_oid {
-        return Ok(true);
+    if row.parser_version != PARSER_VERSION || row.index_oid.as_deref() != index_oid {
+        return Ok(Some(meta.len()));
     }
     let mtime = metadata_mtime_ns(&meta);
     let size = i64::try_from(meta.len()).unwrap_or(i64::MAX);
-    Ok(row.size != size || row.mtime_ns != mtime)
+    if row.size != size || row.mtime_ns != mtime {
+        Ok(Some(meta.len()))
+    } else {
+        Ok(None)
+    }
 }
 
 /// Outcome of refreshing one source file into `cache.db`.
@@ -246,9 +406,10 @@ pub struct RefreshTarget<'a> {
     pub now_secs: i64,
 }
 
-/// Reads, hashes, parses (outside lock), and publishes one source file atomically into `cache.db`.
+/// Captures `expected_file_gen` BEFORE reading live bytes, enforces uniform ignore + confinement,
+/// hashes, parses outside lock, and publishes fenced against `expected_file_gen`.
 pub fn refresh_single_file(
-    root: &Path,
+    root: &RootHandle,
     git: &GitWorktreeInfo,
     cache: &mut WorktreeCache,
     target: RefreshTarget<'_>,
@@ -260,85 +421,69 @@ pub fn refresh_single_file(
     let existing = cache.get_file(target.rel_path)?;
     let expected_gen = existing.as_ref().map(|r| r.file_gen);
 
-    let read = match read_confined_file(root, target.rel_path, true) {
-        Ok(r) => r,
-        Err(FileSkipReason::Missing) => {
-            if existing.is_some() {
-                let _ = cache.remove_file(target.rel_path)?;
-                return Ok(RefreshOutcome::Removed);
+    let read =
+        match read_confined_file(root, target.rel_path, true, Some(git.common_dir.as_deref())) {
+            Ok(r) => r,
+            Err(FileSkipReason::Missing) => {
+                if existing.is_some() {
+                    let _ = cache.remove_file_fenced(target.rel_path, expected_gen)?;
+                    return Ok(RefreshOutcome::Removed);
+                }
+                return Ok(RefreshOutcome::Skipped);
             }
-            return Ok(RefreshOutcome::Skipped);
-        }
-        Err(reason) => {
-            reason.record(skipped);
-            if existing.is_some() {
-                let _ = cache.remove_file(target.rel_path)?;
+            Err(reason) => {
+                reason.record(skipped);
+                if existing.is_some() {
+                    let _ = cache.remove_file_fenced(target.rel_path, expected_gen)?;
+                }
+                return Ok(RefreshOutcome::Skipped);
             }
-            return Ok(RefreshOutcome::Skipped);
-        }
+        };
+
+    // If case/spelling recovered a distinct path_key, re-check fence for that exact key before publish.
+    let (existing_for_key, fence_gen) = if read.path_key == target.rel_path {
+        (existing, expected_gen)
+    } else {
+        let ex = cache.get_file(&read.path_key)?;
+        let fg = ex.as_ref().map(|r| r.file_gen);
+        (ex, fg)
     };
 
     let blob_id = crate::source::git::hash_working_blob(git.blob_alg, &read.bytes);
-    if is_cached_row_unchanged(existing.as_ref(), &read, &blob_id, target.index_oid) {
+    if is_cached_row_unchanged(existing_for_key.as_ref(), &read, &blob_id, target.index_oid) {
         return Ok(RefreshOutcome::Unchanged);
     }
-    let Ok(text) = std::str::from_utf8(&read.bytes) else {
-        skipped.non_utf8 += 1;
-        return Ok(RefreshOutcome::Skipped);
-    };
-    let extracted = match extract_symbols(lang, text) {
-        Ok(s) => s,
-        Err(reason) => {
-            reason.record(skipped);
-            if existing.is_some() {
-                let _ = cache.remove_file(&read.path_key)?;
-            }
-            return Ok(RefreshOutcome::Skipped);
-        }
-    };
-
-    let (file_row, symbols) = build_cached_rows(
-        &read,
-        &blob_id,
-        target.index_oid,
-        expected_gen,
-        target.now_secs,
-        extracted,
-    );
-    match cache.publish_file_symbols(expected_gen, &file_row, &symbols)? {
-        Some(_) => Ok(RefreshOutcome::Published(read.size)),
-        None => {
-            skipped.busy += 1;
-            Ok(RefreshOutcome::Skipped)
-        }
-    }
+    publish_verified_read(
+        PublishFileInput {
+            read: &read,
+            blob_id: &blob_id,
+            lang,
+            index_oid: target.index_oid,
+            expected_file_gen: fence_gen,
+            now_secs: target.now_secs,
+        },
+        cache,
+        skipped,
+    )
 }
 
-/// Verified file payload ready for cache publication without a duplicate filesystem read.
+/// Verified file payload ready for fenced cache publication using pre-IO `expected_file_gen`.
 pub struct PublishFileInput<'a> {
-    pub read: &'a crate::source::paths::VerifiedFileRead,
+    pub read: &'a VerifiedFileRead,
     pub blob_id: &'a str,
-    pub lang: crate::source::paths::SourceLanguage,
+    pub lang: SourceLanguage,
     pub index_oid: Option<&'a str>,
+    pub expected_file_gen: Option<u64>,
     pub now_secs: i64,
 }
 
-/// Parses and publishes an already-read, verified file into `cache.db` (zero double filesystem read).
+/// Parses and publishes an already-read, verified file into `cache.db`, fenced against the
+/// `expected_file_gen` observed BEFORE reading live source bytes (`ARCHITECTURE.md:159`).
 pub fn publish_verified_read(
     input: PublishFileInput<'_>,
     cache: &mut WorktreeCache,
     skipped: &mut SkippedCounts,
 ) -> Result<RefreshOutcome, DomainError> {
-    let existing = cache.get_file(&input.read.path_key)?;
-    let expected_gen = existing.as_ref().map(|r| r.file_gen);
-    if is_cached_row_unchanged(
-        existing.as_ref(),
-        input.read,
-        input.blob_id,
-        input.index_oid,
-    ) {
-        return Ok(RefreshOutcome::Unchanged);
-    }
     let Ok(text) = std::str::from_utf8(&input.read.bytes) else {
         skipped.non_utf8 += 1;
         return Ok(RefreshOutcome::Skipped);
@@ -347,8 +492,8 @@ pub fn publish_verified_read(
         Ok(s) => s,
         Err(reason) => {
             reason.record(skipped);
-            if existing.is_some() {
-                let _ = cache.remove_file(&input.read.path_key)?;
+            if input.expected_file_gen.is_some() {
+                let _ = cache.remove_file_fenced(&input.read.path_key, input.expected_file_gen)?;
             }
             return Ok(RefreshOutcome::Skipped);
         }
@@ -357,11 +502,11 @@ pub fn publish_verified_read(
         input.read,
         input.blob_id,
         input.index_oid,
-        expected_gen,
+        input.expected_file_gen,
         input.now_secs,
         extracted,
     );
-    match cache.publish_file_symbols(expected_gen, &file_row, &symbols)? {
+    match cache.publish_file_symbols(input.expected_file_gen, &file_row, &symbols)? {
         Some(_) => Ok(RefreshOutcome::Published(input.read.size)),
         None => {
             skipped.busy += 1;
@@ -372,7 +517,7 @@ pub fn publish_verified_read(
 
 fn is_cached_row_unchanged(
     existing: Option<&CachedFileRow>,
-    read: &crate::source::paths::VerifiedFileRead,
+    read: &VerifiedFileRead,
     blob_id: &str,
     index_oid: Option<&str>,
 ) -> bool {
@@ -388,7 +533,7 @@ fn is_cached_row_unchanged(
 }
 
 fn build_cached_rows(
-    read: &crate::source::paths::VerifiedFileRead,
+    read: &VerifiedFileRead,
     blob_id: &str,
     index_oid: Option<&str>,
     expected_gen: Option<u64>,

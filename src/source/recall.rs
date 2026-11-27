@@ -1,16 +1,16 @@
-//! Verified `recall` execution: global indexed search with bounded discovery and live
-//! verification, plus path-scoped verified symbol filtering and blob-bound paging.
+//! Verified `recall` execution: global indexed search with single-transaction generation/ranking
+//! snapshot, keyset pagination over examined candidates, and path-scoped verified symbol filtering.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use crate::contract::{
-    Coverage, CursorPayload, DomainError, EffectiveBudget, RecallArgs, RecallData, SkippedCounts,
-    SymbolHit, validate_limit,
+    Coverage, CursorPayload, DomainError, EffectiveBudget, ErrorCode, RecallArgs, RecallData,
+    SkippedCounts, SymbolHit, validate_limit,
 };
 use crate::source::cursors::{
-    empty_partial_recall, empty_verified_recall, live_blob_for_path, read_live_with_retry,
-    validate_blob_cursor, validate_recall_cursor, verify_live_blob,
+    ParsedRecallCursor, empty_partial_recall, empty_verified_recall, live_blob_for_path,
+    parse_recall_cursor, read_live_with_retry, validate_blob_cursor, verify_live_blob,
 };
 use crate::source::discovery::{
     RefreshOutcome, RefreshTarget, refresh_single_file, run_bounded_discovery,
@@ -22,10 +22,16 @@ use crate::source::{
     L2_SERVICE_DEADLINE, MAX_FILE_VALIDATIONS_PER_PAGE, MAX_RECALL_CANDIDATES, SourceEngine,
 };
 use crate::store::cache::{CacheOpenResult, CachedSymbolRow, SearchCandidate, WorktreeCache};
+use crate::store::cache_ops::RecallRankKey;
 use crate::store::ledger_read::{digest_filter, pack_paged_list};
 
-/// Verified recall page items paired with the cache `(incarnation, generation)` tag.
-type VerifiedRecallPage = (Vec<(String, SymbolHit)>, (String, u64));
+/// Verified global recall outcome pairing emitted items, whether more remain, and snapshot tag.
+struct VerifiedRecallOutcome {
+    pairs: Vec<(String, SymbolHit)>,
+    has_unexamined: bool,
+    incarnation: String,
+    generation: u64,
+}
 
 impl SourceEngine {
     /// Executes `recall`: verified symbol search across the indexed corpus or one path.
@@ -47,74 +53,69 @@ impl SourceEngine {
                 allow_cache_refresh,
                 now_secs,
                 limit,
+                start,
                 budget,
             );
         }
 
-        let Some(mut cache) = self.open_cache_for_recall(allow_cache_refresh)? else {
-            skipped.needs_index += 1;
-            return empty_partial_recall(skipped, budget);
+        let mut cache = match self.open_cache_for_recall(allow_cache_refresh)? {
+            CacheOpenResult::Ready(c) => c,
+            CacheOpenResult::Busy => {
+                skipped.busy += 1;
+                return empty_partial_recall(skipped, budget);
+            }
+            CacheOpenResult::NeedsRebuild => {
+                skipped.needs_index += 1;
+                return empty_partial_recall(skipped, budget);
+            }
         };
 
         let filter_hash = digest_filter(&[&args.query, if args.include_calls { "1" } else { "0" }]);
-        let is_continuation = args.cursor.is_some();
-        let after_idx = validate_recall_cursor(args.cursor.as_deref(), &cache, &filter_hash)?;
+        let parsed_cursor = parse_recall_cursor(args.cursor.as_deref(), &filter_hash)?;
+        let is_continuation = parsed_cursor.is_some();
 
         let mut discovery_exhausted = false;
         if !is_continuation && allow_cache_refresh {
-            let disc = run_bounded_discovery(
-                &self.root_path,
-                &self.git,
-                &mut cache,
-                now_secs,
-                &mut skipped,
-            )?;
-            discovery_exhausted = disc.exhausted;
+            match run_bounded_discovery(&self.root, &self.git, &mut cache, now_secs, &mut skipped) {
+                Ok(disc) => discovery_exhausted = disc.exhausted,
+                Err(e) if e.code == ErrorCode::Corrupt => {
+                    skipped.needs_index += 1;
+                    return empty_partial_recall(skipped, budget);
+                }
+                Err(e) => return Err(e),
+            }
         }
 
-        let (verified_pairs, gen_meta) = self.verify_recall_candidates(
+        let outcome = match self.verify_recall_candidates(
             &mut cache,
             args,
-            after_idx,
-            is_continuation,
+            parsed_cursor.as_ref(),
             allow_cache_refresh,
             now_secs,
             start,
             &mut skipped,
-        )?;
-
-        let coverage = if discovery_exhausted || skipped.any() {
-            Coverage::Partial
-        } else {
-            Coverage::Indexed
+        ) {
+            Ok(v) => v,
+            Err(e) if e.code == ErrorCode::Corrupt => {
+                skipped.needs_index += 1;
+                return empty_partial_recall(skipped, budget);
+            }
+            Err(e) => return Err(e),
         };
-        pack_paged_list(
-            verified_pairs,
+
+        pack_global_recall_page(
+            outcome,
+            filter_hash,
+            discovery_exhausted,
+            skipped,
             limit,
             budget,
-            |key| CursorPayload {
-                v: 1,
-                op: "recall".to_owned(),
-                filter_hash: filter_hash.clone(),
-                snapshot: None,
-                as_of: None,
-                incarnation: Some(gen_meta.0.clone()),
-                generation: Some(gen_meta.1),
-                epoch: None,
-                key: key.to_owned(),
-            },
-            |items, next_cursor| RecallData {
-                items,
-                coverage,
-                skipped: skipped.clone(),
-                next_cursor,
-            },
         )
     }
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "path-directed recall shares validated context from recall dispatcher"
+        reason = "path-directed recall shares validated context and service deadline"
     )]
     fn recall_single_path(
         &self,
@@ -123,16 +124,21 @@ impl SourceEngine {
         allow_cache_refresh: bool,
         now_secs: i64,
         limit: usize,
+        start: Instant,
         budget: EffectiveBudget,
     ) -> Result<String, DomainError> {
         let mut skipped = SkippedCounts::default();
         let Some(lang) = language_for_path(rel_path) else {
             return empty_verified_recall(skipped, budget);
         };
-        let read = match read_live_with_retry(&self.root_path, rel_path) {
+        let is_continuation = args.cursor.is_some();
+        let can_publish = allow_cache_refresh && !is_continuation;
+        let pre_io_gen = self.peek_file_gen(rel_path, can_publish);
+
+        let read = match read_live_with_retry(&self.root, &self.git, rel_path) {
             Ok(r) => r,
             Err(FileSkipReason::Missing) => {
-                self.remove_missing_path_if_writable(rel_path, allow_cache_refresh);
+                self.remove_missing_path_if_writable(rel_path, can_publish, pre_io_gen);
                 return empty_verified_recall(skipped, budget);
             }
             Err(reason) => {
@@ -142,22 +148,37 @@ impl SourceEngine {
         };
 
         let live_blob = hash_working_blob(self.git.blob_alg, &read.bytes);
-        let syms = self.resolve_verified_file_symbols(
-            &read,
-            &live_blob,
-            lang,
-            args.include_calls,
-            allow_cache_refresh,
-            now_secs,
-            &mut skipped,
-        )?;
         let filter_hash = digest_filter(&[
             &args.query,
             &read.path_key,
             if args.include_calls { "1" } else { "0" },
         ]);
-        let after_idx = validate_blob_cursor(args.cursor.as_deref(), &filter_hash, &live_blob)?;
-        let pairs = filter_path_symbols(&read.path_key, &live_blob, &args.query, syms, after_idx);
+        // Validate continuation cursor BEFORE touching or refreshing cache (`ARCHITECTURE.md:161`).
+        let after_idx =
+            validate_blob_cursor(args.cursor.as_deref(), "recall", &filter_hash, &live_blob)?;
+
+        if start.elapsed() >= L2_SERVICE_DEADLINE {
+            skipped.discovery_limit += 1;
+            return empty_partial_recall(skipped, budget);
+        }
+
+        let syms = self.resolve_verified_file_symbols(
+            &read,
+            &live_blob,
+            lang,
+            args.include_calls,
+            can_publish,
+            pre_io_gen,
+            now_secs,
+            &mut skipped,
+        )?;
+        // Revalidate live path binding/blob before emitting spans (`ARCHITECTURE.md:159`).
+        if !self.revalidate_live_blob(&read.path_key, &live_blob) {
+            skipped.busy += 1;
+            return empty_partial_recall(skipped, budget);
+        }
+
+        let pairs = filter_path_symbols(&args.query, syms, after_idx);
         let coverage = if skipped.any() {
             Coverage::Partial
         } else {
@@ -175,7 +196,12 @@ impl SourceEngine {
         )
     }
 
-    fn remove_missing_path_if_writable(&self, rel_path: &str, allow_cache_refresh: bool) {
+    fn remove_missing_path_if_writable(
+        &self,
+        rel_path: &str,
+        allow_cache_refresh: bool,
+        expected_gen: Option<u64>,
+    ) {
         if !allow_cache_refresh {
             return;
         }
@@ -185,48 +211,55 @@ impl SourceEngine {
             &self.root_id,
             false,
         ) {
-            let _ = c.remove_file(rel_path);
+            let _ = c.remove_file_fenced(rel_path, expected_gen);
         }
     }
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "candidate verification coordinates cache, live reads, deadline, and skip counters"
+        reason = "candidate verification coordinates single-tx search, refresh, deadline, and skips"
     )]
     fn verify_recall_candidates(
         &self,
         cache: &mut WorktreeCache,
         args: &RecallArgs,
-        after_idx: Option<usize>,
-        is_continuation: bool,
+        parsed_cursor: Option<&ParsedRecallCursor>,
         allow_cache_refresh: bool,
         now_secs: i64,
         start: Instant,
         skipped: &mut SkippedCounts,
-    ) -> Result<VerifiedRecallPage, DomainError> {
-        let mut candidates = cache.search_candidates(
+    ) -> Result<VerifiedRecallOutcome, DomainError> {
+        let expected_gen = parsed_cursor.map(|c| (c.incarnation.as_str(), c.generation));
+        let after_rank = parsed_cursor.map(|c| &c.after_rank);
+        let mut snap = cache.search_candidates_snapshot(
             &args.query,
-            None,
             args.include_calls,
             MAX_RECALL_CANDIDATES,
+            expected_gen,
+            after_rank,
         )?;
 
-        if !is_continuation && allow_cache_refresh {
+        if parsed_cursor.is_none() && allow_cache_refresh {
             let refreshed =
-                self.refresh_stale_candidates(cache, &candidates, now_secs, start, skipped)?;
+                self.refresh_stale_candidates(cache, &snap.candidates, now_secs, start, skipped)?;
             if refreshed {
-                candidates = cache.search_candidates(
+                snap = cache.search_candidates_snapshot(
                     &args.query,
-                    None,
                     args.include_calls,
                     MAX_RECALL_CANDIDATES,
+                    None,
+                    None,
                 )?;
             }
         }
 
-        let meta = cache.read_meta()?;
-        let pairs = self.emit_verified_candidates(candidates, after_idx, start, skipped);
-        Ok((pairs, (meta.incarnation, meta.generation)))
+        let (pairs, stopped_early) = self.emit_verified_candidates(snap.candidates, start, skipped);
+        Ok(VerifiedRecallOutcome {
+            pairs,
+            has_unexamined: snap.more_candidates_exist || stopped_early,
+            incarnation: snap.meta.incarnation,
+            generation: snap.meta.generation,
+        })
     }
 
     fn refresh_stale_candidates(
@@ -248,7 +281,7 @@ impl SourceEngine {
             if !checked_paths.insert(cand.symbol.path_key.clone()) {
                 continue;
             }
-            let live_blob = live_blob_for_path(&self.root_path, &self.git, &cand.symbol.path_key);
+            let live_blob = live_blob_for_path(&self.root, &self.git, &cand.symbol.path_key);
             let is_fresh = live_blob.as_deref() == Some(cand.symbol.blob_id.as_str())
                 && cand.symbol.parser_version == PARSER_VERSION;
             if !is_fresh {
@@ -263,7 +296,7 @@ impl SourceEngine {
                 break;
             }
             let outcome = refresh_single_file(
-                &self.root_path,
+                &self.root,
                 &self.git,
                 cache,
                 RefreshTarget {
@@ -286,35 +319,34 @@ impl SourceEngine {
     fn emit_verified_candidates(
         &self,
         candidates: Vec<SearchCandidate>,
-        after_idx: Option<usize>,
         start: Instant,
         skipped: &mut SkippedCounts,
-    ) -> Vec<(String, SymbolHit)> {
+    ) -> (Vec<(String, SymbolHit)>, bool) {
         let mut verified_blobs: BTreeMap<String, Result<String, FileSkipReason>> = BTreeMap::new();
         let mut pairs = Vec::new();
-        for (idx, cand) in candidates.into_iter().enumerate() {
-            if after_idx.is_some_and(|a| idx <= a) {
-                continue;
-            }
+        let mut stopped_early = false;
+        for cand in candidates {
             let path = &cand.symbol.path_key;
             let unverified = !verified_blobs.contains_key(path);
             let over_cap = verified_blobs.len() >= MAX_FILE_VALIDATIONS_PER_PAGE
                 || start.elapsed() >= L2_SERVICE_DEADLINE;
             if unverified && over_cap {
                 skipped.discovery_limit += 1;
+                stopped_early = true;
                 break;
             }
             if unverified {
-                let check = verify_live_blob(&self.root_path, &self.git, path);
+                let check = verify_live_blob(&self.root, &self.git, path);
                 verified_blobs.insert(path.clone(), check);
             }
+            let rank_key = RecallRankKey::from_candidate(&cand).encode();
             match verified_blobs.get(path) {
                 Some(Ok(live_blob))
                     if *live_blob == cand.symbol.blob_id
                         && cand.symbol.parser_version == PARSER_VERSION =>
                 {
                     pairs.push((
-                        idx.to_string(),
+                        rank_key,
                         SymbolHit {
                             path: cand.symbol.path_key,
                             blob: cand.symbol.blob_id,
@@ -332,13 +364,50 @@ impl SourceEngine {
                 None => {}
             }
         }
-        pairs
+        (pairs, stopped_early)
     }
 }
 
+fn pack_global_recall_page(
+    outcome: VerifiedRecallOutcome,
+    filter_hash: String,
+    discovery_exhausted: bool,
+    skipped: SkippedCounts,
+    limit: usize,
+    budget: EffectiveBudget,
+) -> Result<String, DomainError> {
+    let coverage = if discovery_exhausted || outcome.has_unexamined || skipped.any() {
+        Coverage::Partial
+    } else {
+        Coverage::Indexed
+    };
+    let inc = outcome.incarnation;
+    let gen_val = outcome.generation;
+    pack_paged_list(
+        outcome.pairs,
+        limit,
+        budget,
+        |key| CursorPayload {
+            v: 1,
+            op: "recall".to_owned(),
+            filter_hash: filter_hash.clone(),
+            snapshot: None,
+            as_of: None,
+            incarnation: Some(inc.clone()),
+            generation: Some(gen_val),
+            epoch: None,
+            key: key.to_owned(),
+        },
+        |items, next_cursor| RecallData {
+            items,
+            coverage,
+            skipped: skipped.clone(),
+            next_cursor,
+        },
+    )
+}
+
 fn filter_path_symbols(
-    path_key: &str,
-    live_blob: &str,
     query: &str,
     syms: Vec<CachedSymbolRow>,
     after_idx: Option<usize>,
@@ -365,8 +434,8 @@ fn filter_path_symbols(
                 s.is_call,
                 !exact,
                 SymbolHit {
-                    path: path_key.to_owned(),
-                    blob: live_blob.to_owned(),
+                    path: s.path_key,
+                    blob: s.blob_id,
                     kind: s.kind,
                     name: s.name,
                     signature: s.signature,
@@ -390,10 +459,9 @@ fn filter_path_symbols(
         .collect()
 }
 
-/// Converts source-ordered symbol rows into keyset-paginated `(ordinal, SymbolHit)` pairs.
+/// Converts source-ordered symbol rows into keyset-paginated `(ordinal, SymbolHit)` pairs,
+/// preserving each row's verified `blob_id` directly.
 pub(super) fn symbols_to_pairs(
-    path_key: &str,
-    live_blob: &str,
     syms: Vec<CachedSymbolRow>,
     after_idx: Option<usize>,
 ) -> Vec<(String, SymbolHit)> {
@@ -404,8 +472,8 @@ pub(super) fn symbols_to_pairs(
             (
                 idx.to_string(),
                 SymbolHit {
-                    path: path_key.to_owned(),
-                    blob: live_blob.to_owned(),
+                    path: s.path_key,
+                    blob: s.blob_id,
                     kind: s.kind,
                     name: s.name,
                     signature: s.signature,

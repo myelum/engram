@@ -5,19 +5,20 @@ pub mod discovery;
 pub mod git;
 pub mod parser;
 pub mod paths;
+pub mod policy;
 mod recall;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::contract::{
-    Coverage, DomainError, EffectiveBudget, ErrorCode, IndexArgs, IndexData, OutlineArgs,
-    SkippedCounts, validate_limit,
+    Coverage, DomainError, EffectiveBudget, ErrorCode, EvidenceFreshness, IndexArgs, IndexData,
+    OutlineArgs, SkippedCounts, validate_limit,
 };
 use crate::source::cursors::{
     build_index_cursor, empty_partial_recall, encode_fixed_envelope, read_live_with_retry,
-    validate_blob_cursor, validate_index_cursor,
+    validate_blob_cursor, validate_index_cursor, verify_live_blob,
 };
 use crate::source::discovery::{
     PublishFileInput, RefreshOutcome, RefreshTarget, enumerate_eligible_files,
@@ -26,7 +27,8 @@ use crate::source::discovery::{
 use crate::source::git::{GitWorktreeInfo, hash_working_blob, inspect_git_worktree};
 use crate::source::parser::{PARSER_VERSION, extract_symbols};
 use crate::source::paths::{
-    FileSkipReason, VerifiedFileRead, language_for_path, read_confined_file,
+    FileSkipReason, RootHandle, SourceLanguage, VerifiedFileRead, language_for_path,
+    read_confined_file,
 };
 use crate::source::recall::{pack_blob_paged_recall, symbols_to_pairs};
 use crate::store::cache::{CacheOpenResult, CachedSymbolRow, WorktreeCache};
@@ -41,9 +43,9 @@ pub const MAX_FILE_VALIDATIONS_PER_PAGE: usize = 16;
 /// Number of files processed per `index` discovery page.
 pub const INDEX_PAGE_SIZE: usize = 64;
 
-/// L2 worktree source engine bound to one registered root and its isolated `cache.db`.
+/// L2 worktree source engine bound to one verified root directory handle and its isolated `cache.db`.
 pub struct SourceEngine {
-    pub(super) root_path: PathBuf,
+    pub(super) root: RootHandle,
     pub(super) cache_db_path: PathBuf,
     pub(super) project_id: String,
     pub(super) root_id: String,
@@ -52,34 +54,30 @@ pub struct SourceEngine {
 }
 
 impl SourceEngine {
-    /// Creates an L2 engine bound to one registered worktree root.
-    #[must_use]
+    /// Opens and verifies the bound root handle and initializes an L2 engine.
     pub fn new(
         root_path: PathBuf,
         cache_db_path: PathBuf,
         project_id: String,
         root_id: String,
-    ) -> Self {
-        let git = inspect_git_worktree(&root_path);
-        Self {
-            root_path,
+    ) -> Result<Self, DomainError> {
+        let root = RootHandle::open(root_path)?;
+        let git = inspect_git_worktree(root.path());
+        Ok(Self {
+            root,
             cache_db_path,
             project_id,
             root_id,
             git,
             warm_cache: std::cell::RefCell::new(None),
-        }
+        })
     }
 
-    /// Verifies historical memory evidence against the registered worktree's live working bytes
+    /// Verifies historical memory evidence against the bound root handle's live working bytes
     /// under root confinement, size, and symlink guards (`ARCHITECTURE.md:159`).
     #[must_use]
-    pub fn verify_evidence(
-        &self,
-        rel_path: &str,
-        expected_blob: &str,
-    ) -> crate::contract::EvidenceFreshness {
-        match read_confined_file(&self.root_path, rel_path, false) {
+    pub fn verify_evidence(&self, rel_path: &str, expected_blob: &str) -> EvidenceFreshness {
+        match read_confined_file(&self.root, rel_path, false, None) {
             Ok(read) => {
                 let alg = if expected_blob.starts_with("sha1:") {
                     git::BlobHashAlg::Sha1
@@ -89,13 +87,13 @@ impl SourceEngine {
                     self.git.blob_alg
                 };
                 if hash_working_blob(alg, &read.bytes) == expected_blob {
-                    crate::contract::EvidenceFreshness::Matching
+                    EvidenceFreshness::Matching
                 } else {
-                    crate::contract::EvidenceFreshness::Changed
+                    EvidenceFreshness::Changed
                 }
             }
-            Err(FileSkipReason::Missing) => crate::contract::EvidenceFreshness::Missing,
-            Err(_) => crate::contract::EvidenceFreshness::Unknown,
+            Err(FileSkipReason::Missing) => EvidenceFreshness::Missing,
+            Err(_) => EvidenceFreshness::Unknown,
         }
     }
 
@@ -106,12 +104,25 @@ impl SourceEngine {
         now_secs: i64,
         budget: EffectiveBudget,
     ) -> Result<String, DomainError> {
+        // Drop any warm handle we hold so exclusive rebuild can quiesce cleanly within this process.
+        self.drop_warm_cache();
         let mut cache = self.open_writable_cache()?;
         let mut skipped = SkippedCounts::default();
 
         if let Some(rel_path) = &args.path {
+            // Preflight maximum response envelope before mutating cache.
+            let _ = encode_fixed_envelope(
+                &IndexData {
+                    checked: 1,
+                    indexed: 1,
+                    skipped: SkippedCounts::default(),
+                    next_cursor: None,
+                },
+                false,
+                budget,
+            )?;
             let outcome = refresh_single_file(
-                &self.root_path,
+                &self.root,
                 &self.git,
                 &mut cache,
                 RefreshTarget {
@@ -129,21 +140,38 @@ impl SourceEngine {
                     skipped,
                     next_cursor: None,
                 },
+                false,
                 budget,
             );
         }
 
         let meta = cache.read_meta()?;
-        let after_path = validate_index_cursor(args.cursor.as_deref(), &meta.incarnation)?;
-        let remaining: Vec<(String, Option<String>)> =
-            enumerate_eligible_files(&self.root_path, &self.git)
-                .into_iter()
-                .filter(|(p, _)| after_path.as_deref().is_none_or(|ak| p.as_str() > ak))
-                .collect();
+        let resume = validate_index_cursor(args.cursor.as_deref(), &meta.incarnation)?;
+        let all = enumerate_eligible_files(&self.root, &self.git);
+        let remaining = match resume {
+            Some(rk) => rk.slice_after(all),
+            None => all,
+        };
 
         let has_more = remaining.len() > INDEX_PAGE_SIZE;
         let page: Vec<(String, Option<String>)> =
             remaining.into_iter().take(INDEX_PAGE_SIZE).collect();
+        let expected_last = page.last().map(|(p, _)| p.clone()).unwrap_or_default();
+        let preflight_cursor = has_more
+            .then(|| build_index_cursor(meta.incarnation.clone(), &expected_last))
+            .transpose()?;
+        // Reserve cursor/receipt space before mutating cache (`ARCHITECTURE.md:65`).
+        let _ = encode_fixed_envelope(
+            &IndexData {
+                checked: page.len() as u32,
+                indexed: page.len() as u32,
+                skipped: SkippedCounts::default(),
+                next_cursor: preflight_cursor.clone(),
+            },
+            has_more,
+            budget,
+        )?;
+
         let (checked, indexed, last_path) =
             self.index_page(&mut cache, page, now_secs, &mut skipped)?;
         if !has_more {
@@ -151,7 +179,7 @@ impl SourceEngine {
         }
 
         let next_cursor = has_more
-            .then(|| build_index_cursor(meta.incarnation, last_path))
+            .then(|| build_index_cursor(meta.incarnation, &last_path))
             .transpose()?;
         encode_fixed_envelope(
             &IndexData {
@@ -160,6 +188,7 @@ impl SourceEngine {
                 skipped,
                 next_cursor,
             },
+            has_more,
             budget,
         )
     }
@@ -172,6 +201,7 @@ impl SourceEngine {
         now_secs: i64,
         budget: EffectiveBudget,
     ) -> Result<String, DomainError> {
+        let start = Instant::now();
         let limit = validate_limit(args.limit)?;
         let mut skipped = SkippedCounts::default();
         let Some(lang) = language_for_path(&args.path) else {
@@ -181,7 +211,11 @@ impl SourceEngine {
             ));
         };
 
-        let read = match read_live_with_retry(&self.root_path, &args.path) {
+        let is_continuation = args.cursor.is_some();
+        let can_publish = allow_cache_refresh && !is_continuation;
+        let pre_io_gen = self.peek_file_gen(&args.path, can_publish);
+
+        let read = match read_live_with_retry(&self.root, &self.git, &args.path) {
             Ok(r) => r,
             Err(FileSkipReason::Missing) => {
                 return Err(DomainError::new(
@@ -198,18 +232,31 @@ impl SourceEngine {
         let live_blob = hash_working_blob(self.git.blob_alg, &read.bytes);
         let filter_hash =
             digest_filter(&[&read.path_key, if args.include_calls { "1" } else { "0" }]);
-        let after_idx = validate_blob_cursor(args.cursor.as_deref(), &filter_hash, &live_blob)?;
+        let after_idx =
+            validate_blob_cursor(args.cursor.as_deref(), "outline", &filter_hash, &live_blob)?;
+
+        if start.elapsed() >= L2_SERVICE_DEADLINE {
+            skipped.discovery_limit += 1;
+            return empty_partial_recall(skipped, budget);
+        }
 
         let symbols = self.resolve_verified_file_symbols(
             &read,
             &live_blob,
             lang,
             args.include_calls,
-            allow_cache_refresh,
+            can_publish,
+            pre_io_gen,
             now_secs,
             &mut skipped,
         )?;
-        let pairs = symbols_to_pairs(&read.path_key, &live_blob, symbols, after_idx);
+        // Revalidate live path binding/blob before emitting spans (`ARCHITECTURE.md:159`).
+        if !self.revalidate_live_blob(&read.path_key, &live_blob) {
+            skipped.busy += 1;
+            return empty_partial_recall(skipped, budget);
+        }
+
+        let pairs = symbols_to_pairs(symbols, after_idx);
         let coverage = if skipped.any() {
             Coverage::Partial
         } else {
@@ -241,7 +288,7 @@ impl SourceEngine {
             checked += 1;
             last_path = rel_path.clone();
             let outcome = refresh_single_file(
-                &self.root_path,
+                &self.root,
                 &self.git,
                 cache,
                 RefreshTarget {
@@ -259,29 +306,50 @@ impl SourceEngine {
     }
 
     fn prune_deleted_cached_paths(&self, cache: &mut WorktreeCache) -> Result<(), DomainError> {
-        let live_set: BTreeSet<String> = enumerate_eligible_files(&self.root_path, &self.git)
+        let live_set: BTreeSet<String> = enumerate_eligible_files(&self.root, &self.git)
             .into_iter()
             .map(|(p, _)| p)
             .collect();
         for cached_path in cache.list_cached_paths()? {
             if !live_set.contains(&cached_path) {
-                let _ = cache.remove_file(&cached_path)?;
+                let _ = cache.remove_file_fenced(&cached_path, None)?;
             }
         }
         Ok(())
     }
 
+    pub(super) fn peek_file_gen(&self, rel_path: &str, writable: bool) -> Option<u64> {
+        if !writable {
+            return None;
+        }
+        let cache = match self.checkout_cache(true) {
+            Ok(CacheOpenResult::Ready(c)) => c,
+            _ => return None,
+        };
+        let fg = cache.get_file(rel_path).ok().flatten().map(|r| r.file_gen);
+        self.return_cache(true, cache);
+        fg
+    }
+
+    pub(super) fn revalidate_live_blob(&self, path_key: &str, expected_blob: &str) -> bool {
+        verify_live_blob(&self.root, &self.git, path_key)
+            .ok()
+            .as_deref()
+            == Some(expected_blob)
+    }
+
     #[expect(
         clippy::too_many_arguments,
-        reason = "resolves cached vs in-memory verified symbols for one live file"
+        reason = "resolves verified cached vs in-memory symbols using pre-IO file_gen fence"
     )]
     pub(super) fn resolve_verified_file_symbols(
         &self,
         read: &VerifiedFileRead,
         live_blob: &str,
-        lang: paths::SourceLanguage,
+        lang: SourceLanguage,
         include_calls: bool,
-        allow_cache_refresh: bool,
+        can_publish: bool,
+        pre_io_gen: Option<u64>,
         now_secs: i64,
         skipped: &mut SkippedCounts,
     ) -> Result<Vec<CachedSymbolRow>, DomainError> {
@@ -290,7 +358,8 @@ impl SourceEngine {
             live_blob,
             lang,
             include_calls,
-            allow_cache_refresh,
+            can_publish,
+            pre_io_gen,
             now_secs,
             skipped,
         )? {
@@ -328,32 +397,37 @@ impl SourceEngine {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "checks or refreshes warm cache connection for one already-verified file read"
+        reason = "checks or publishes warm cache connection with pre-IO file_gen and single-tx read"
     )]
     fn try_cache_file_symbols(
         &self,
         read: &VerifiedFileRead,
         live_blob: &str,
-        lang: paths::SourceLanguage,
+        lang: SourceLanguage,
         include_calls: bool,
-        allow_cache_refresh: bool,
+        can_publish: bool,
+        pre_io_gen: Option<u64>,
         now_secs: i64,
         skipped: &mut SkippedCounts,
     ) -> Result<Option<Vec<CachedSymbolRow>>, DomainError> {
-        let Some(mut cache) = self.checkout_cache(allow_cache_refresh)? else {
-            return Ok(None);
+        let mut cache = match self.checkout_cache(can_publish)? {
+            CacheOpenResult::Ready(c) => c,
+            CacheOpenResult::Busy => {
+                skipped.busy += 1;
+                return Ok(None);
+            }
+            CacheOpenResult::NeedsRebuild => return Ok(None),
         };
-        let fresh = cache
-            .get_file(&read.path_key)
-            .ok()
-            .flatten()
-            .is_some_and(|r| r.blob_id == live_blob && r.parser_version == PARSER_VERSION);
-        if fresh {
-            let res = cache.list_file_symbols(&read.path_key, include_calls).ok();
-            self.return_cache(allow_cache_refresh, cache);
-            return Ok(res);
+        if let Ok(Some(rows)) = cache.list_verified_file_symbols(
+            &read.path_key,
+            live_blob,
+            PARSER_VERSION,
+            include_calls,
+        ) {
+            self.return_cache(can_publish, cache);
+            return Ok(Some(rows));
         }
-        if !allow_cache_refresh {
+        if !can_publish {
             self.return_cache(false, cache);
             return Ok(None);
         }
@@ -364,6 +438,7 @@ impl SourceEngine {
                     blob_id: live_blob,
                     lang,
                     index_oid: None,
+                    expected_file_gen: pre_io_gen,
                     now_secs,
                 },
                 &mut cache,
@@ -372,7 +447,15 @@ impl SourceEngine {
             Ok(RefreshOutcome::Published(_) | RefreshOutcome::Unchanged)
         );
         let res = if published {
-            cache.list_file_symbols(&read.path_key, include_calls).ok()
+            cache
+                .list_verified_file_symbols(
+                    &read.path_key,
+                    live_blob,
+                    PARSER_VERSION,
+                    include_calls,
+                )
+                .ok()
+                .flatten()
         } else {
             None
         };
@@ -380,13 +463,17 @@ impl SourceEngine {
         Ok(res)
     }
 
-    fn checkout_cache(&self, writable: bool) -> Result<Option<WorktreeCache>, DomainError> {
+    pub(super) fn drop_warm_cache(&self) {
+        let _ = self.warm_cache.borrow_mut().take();
+    }
+
+    fn checkout_cache(&self, writable: bool) -> Result<CacheOpenResult, DomainError> {
         if let Some((was_writable, cache)) = self.warm_cache.borrow_mut().take()
             && (!writable || was_writable)
             && self.cache_db_path.exists()
             && cache.read_meta().is_ok()
         {
-            return Ok(Some(cache));
+            return Ok(CacheOpenResult::Ready(cache));
         }
         self.open_cache_for_recall(writable)
     }
@@ -403,33 +490,45 @@ impl SourceEngine {
             false,
         )? {
             CacheOpenResult::Ready(c) => Ok(c),
-            CacheOpenResult::NeedsRebuild => WorktreeCache::create_or_rebuild(
+            CacheOpenResult::Busy => Err(DomainError::new(
+                ErrorCode::Busy,
+                "worktree cache is busy with another operation",
+            )),
+            CacheOpenResult::NeedsRebuild => match WorktreeCache::open_or_rebuild_quiesced(
                 &self.cache_db_path,
                 &self.project_id,
                 &self.root_id,
-            ),
+            )? {
+                CacheOpenResult::Ready(c) => Ok(c),
+                CacheOpenResult::Busy | CacheOpenResult::NeedsRebuild => Err(DomainError::new(
+                    ErrorCode::Busy,
+                    "worktree cache is busy; retry index shortly",
+                )),
+            },
         }
     }
 
     pub(super) fn open_cache_for_recall(
         &self,
         allow_cache_refresh: bool,
-    ) -> Result<Option<WorktreeCache>, DomainError> {
+    ) -> Result<CacheOpenResult, DomainError> {
+        self.drop_warm_cache();
         match WorktreeCache::open_existing(
             &self.cache_db_path,
             &self.project_id,
             &self.root_id,
             !allow_cache_refresh,
         )? {
-            CacheOpenResult::Ready(c) => Ok(Some(c)),
+            CacheOpenResult::Ready(c) => Ok(CacheOpenResult::Ready(c)),
+            CacheOpenResult::Busy => Ok(CacheOpenResult::Busy),
             CacheOpenResult::NeedsRebuild if allow_cache_refresh => {
-                Ok(Some(WorktreeCache::create_or_rebuild(
+                WorktreeCache::open_or_rebuild_quiesced(
                     &self.cache_db_path,
                     &self.project_id,
                     &self.root_id,
-                )?))
+                )
             }
-            CacheOpenResult::NeedsRebuild => Ok(None),
+            CacheOpenResult::NeedsRebuild => Ok(CacheOpenResult::NeedsRebuild),
         }
     }
 }

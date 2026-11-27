@@ -1,21 +1,23 @@
-//! Per-worktree disposable code cache (`cache.db`): schema, open/rebuild lifecycle,
-//! metadata watermarks, file lookups, and removal.
+//! Per-worktree disposable code cache (`cache.db`): schema, lifecycle-locked open/rebuild,
+//! metadata watermarks, verified blob-scoped symbol reads, and generation-fenced removal.
 
-use std::fs;
-use std::path::Path;
+use std::fs::{self, File, OpenOptions};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use uuid::Uuid;
 
 use crate::contract::{DomainError, ErrorCode};
-use crate::store::{ensure_private_dir, set_private_file_mode, verify_private_path};
+use crate::store::{
+    ensure_private_dir, open_private_file_create, verify_db_and_sidecars, verify_private_path,
+};
 
 /// SQLite `PRAGMA application_id` identifying a disposable worktree `cache.db` (`"ECAC"`).
 pub const CACHE_APPLICATION_ID: i32 = 0x4543_4143;
 
 /// Current cache schema format version; mismatch triggers a clean rebuild.
-pub const CACHE_FORMAT_VERSION: i32 = 1;
+pub const CACHE_FORMAT_VERSION: i32 = 2;
 
 /// Maximum outline payload budget per worktree cache (256 MiB, `ARCHITECTURE.md:163`).
 pub const MAX_CACHE_PAYLOAD_BYTES: i64 = 256 * 1024 * 1024;
@@ -31,6 +33,7 @@ CREATE TABLE cache_meta (
     format_version INTEGER NOT NULL,
     incarnation TEXT NOT NULL,
     generation INTEGER NOT NULL,
+    next_file_gen INTEGER NOT NULL,
     discovery_phase TEXT NOT NULL,
     discovery_cursor TEXT NOT NULL,
     baseline_id TEXT NOT NULL
@@ -69,7 +72,7 @@ CREATE TABLE symbols (
     UNIQUE (path_key, blob_id, kind, name, first_line, ordinal)
 ) STRICT;
 
-CREATE INDEX idx_symbols_path ON symbols(path_key, first_line, ordinal);
+CREATE INDEX idx_symbols_path ON symbols(path_key, blob_id, parser_version, first_line, ordinal);
 CREATE INDEX idx_symbols_name ON symbols(name, is_call, path_key, first_line);
 
 CREATE VIRTUAL TABLE symbol_fts USING fts5(
@@ -150,74 +153,54 @@ pub struct SearchCandidate {
     pub symbol: CachedSymbolRow,
 }
 
-/// Outcome of opening a worktree cache.
+/// Outcome of opening or rebuilding a worktree cache without disturbing live readers/writers.
 pub enum CacheOpenResult {
     Ready(WorktreeCache),
     NeedsRebuild,
+    Busy,
 }
 
-/// Isolated connection owning only one worktree's disposable `cache.db`.
+/// Isolated connection owning only one worktree's disposable `cache.db` and its shared lifecycle lock.
 pub struct WorktreeCache {
     pub(super) conn: Connection,
-    pub(super) db_path: std::path::PathBuf,
+    pub(super) db_path: PathBuf,
+    _lifecycle_lock: File,
 }
 
 impl WorktreeCache {
-    /// Opens an existing `cache.db` without writing; returns `NeedsRebuild` if missing, corrupt,
-    /// or mismatched with `(project_id, root_id, CACHE_FORMAT_VERSION)`.
+    /// Opens an existing `cache.db` under a shared lifecycle lock (`cache.lock`), never unlinking
+    /// files in use and distinguishing transient `Busy` from `NeedsRebuild` (`ARCHITECTURE.md:77, 172`).
     pub fn open_existing(
         db_path: &Path,
         project_id: &str,
         root_id: &str,
         read_only: bool,
     ) -> Result<CacheOpenResult, DomainError> {
+        let Some(parent) = db_path.parent() else {
+            return Ok(CacheOpenResult::NeedsRebuild);
+        };
+        if !parent.exists() || !db_path.exists() {
+            return Ok(CacheOpenResult::NeedsRebuild);
+        }
+        let lock_file = match acquire_cache_lock_shared(parent, read_only)? {
+            Some(f) => f,
+            None => return Ok(CacheOpenResult::Busy),
+        };
         if !db_path.exists() {
             return Ok(CacheOpenResult::NeedsRebuild);
         }
-        verify_private_path(db_path, false)?;
-        let flags = if read_only {
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
-        } else {
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
-        };
-        let Ok(conn) = Connection::open_with_flags(db_path, flags) else {
-            return Ok(CacheOpenResult::NeedsRebuild);
-        };
-        if conn.busy_timeout(Duration::from_millis(0)).is_err() {
-            return Ok(CacheOpenResult::NeedsRebuild);
-        }
-        if conn.execute_batch("PRAGMA foreign_keys = ON;").is_err() {
-            return Ok(CacheOpenResult::NeedsRebuild);
-        }
-        let app_id: Result<i32, _> = conn.pragma_query_value(None, "application_id", |r| r.get(0));
-        if app_id.ok() != Some(CACHE_APPLICATION_ID) {
-            return Ok(CacheOpenResult::NeedsRebuild);
-        }
-        let meta_ok: Result<(String, String, i32), _> = conn.query_row(
-            "SELECT project_id, root_id, format_version FROM cache_meta WHERE singleton = 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        );
-        match meta_ok {
-            Ok((pid, rid, fmt))
-                if pid == project_id && rid == root_id && fmt == CACHE_FORMAT_VERSION =>
-            {
-                Ok(CacheOpenResult::Ready(Self {
-                    conn,
-                    db_path: db_path.to_path_buf(),
-                }))
-            }
-            _ => Ok(CacheOpenResult::NeedsRebuild),
-        }
+        verify_db_and_sidecars(db_path)?;
+        open_and_check_handle(db_path, project_id, root_id, read_only, lock_file)
     }
 
-    /// Rebuilds a fresh `cache.db` with a brand-new random `incarnation` UUID.
-    /// Removes corrupt/stale cache files and sidecars safely inside the worktree cache dir only.
-    pub fn create_or_rebuild(
+    /// Acquires an exclusive lifecycle lock (`cache.lock`), double-checks whether a concurrent
+    /// initializer already produced a valid cache, and otherwise rebuilds cleanly with a fresh
+    /// incarnation UUID. Returns `CacheOpenResult::Busy` if other cache handles are open.
+    pub fn open_or_rebuild_quiesced(
         db_path: &Path,
         project_id: &str,
         root_id: &str,
-    ) -> Result<Self, DomainError> {
+    ) -> Result<CacheOpenResult, DomainError> {
         let Some(parent) = db_path.parent() else {
             return Err(DomainError::new(
                 ErrorCode::IoError,
@@ -225,26 +208,48 @@ impl WorktreeCache {
             ));
         };
         ensure_private_dir(parent)?;
+        let lock_path = parent.join("cache.lock");
+        let lock_file = open_cache_lock_file(&lock_path, false)?;
+        if lock_file.try_lock().is_err() {
+            return Ok(CacheOpenResult::Busy);
+        }
+
+        // Double-check under exclusive lock: another process may have finished initializing.
+        if db_path.exists() && verify_db_and_sidecars(db_path).is_ok() {
+            let check = open_and_check_handle(
+                db_path,
+                project_id,
+                root_id,
+                false,
+                open_cache_lock_file(&lock_path, false)?,
+            )?;
+            if matches!(check, CacheOpenResult::Ready(_)) {
+                drop(lock_file);
+                return Self::open_existing(db_path, project_id, root_id, false);
+            }
+        }
+
+        // Safe to replace because exclusive `cache.lock` proves no live handles exist.
         for suffix in ["", "-wal", "-shm"] {
-            let p = Path::new(&format!("{}{}", db_path.to_string_lossy(), suffix)).to_path_buf();
+            let p = PathBuf::from(format!("{}{}", db_path.to_string_lossy(), suffix));
             if p.exists() {
                 let _ = fs::remove_file(&p);
             }
         }
+        let _pre = open_private_file_create(db_path, true)?;
+        drop(_pre);
+
         let conn = Connection::open_with_flags(
             db_path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE
-                | OpenFlags::SQLITE_OPEN_CREATE
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed creating worktree cache.db"))?;
-        set_private_file_mode(db_path)?;
         conn.busy_timeout(Duration::from_millis(0))
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting cache timeout"))?;
         conn.execute_batch(
             "PRAGMA foreign_keys = ON;\
              PRAGMA journal_mode = WAL;\
-             PRAGMA synchronous = NORMAL;\
+             PRAGMA synchronous = FULL;\
              PRAGMA wal_autocheckpoint = 1000;",
         )
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting cache PRAGMAs"))?;
@@ -260,39 +265,20 @@ impl WorktreeCache {
 
         let incarnation = Uuid::new_v4().hyphenated().to_string();
         conn.execute(
-            "INSERT INTO cache_meta (singleton, project_id, root_id, format_version, incarnation, generation, discovery_phase, discovery_cursor, baseline_id)
-             VALUES (1, ?1, ?2, ?3, ?4, 1, 'tracked', '', '')",
+            "INSERT INTO cache_meta (singleton, project_id, root_id, format_version, incarnation, generation, next_file_gen, discovery_phase, discovery_cursor, baseline_id)
+             VALUES (1, ?1, ?2, ?3, ?4, 1, 1, 'tracked', '', '')",
             params![project_id, root_id, CACHE_FORMAT_VERSION, incarnation],
         )
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed inserting cache_meta"))?;
+        drop(conn);
+        drop(lock_file);
 
-        Ok(Self {
-            conn,
-            db_path: db_path.to_path_buf(),
-        })
+        Self::open_existing(db_path, project_id, root_id, false)
     }
 
     /// Reads the current `cache_meta` row.
     pub fn read_meta(&self) -> Result<CacheMeta, DomainError> {
-        self.conn
-            .query_row(
-                "SELECT project_id, root_id, incarnation, generation, discovery_phase, discovery_cursor, baseline_id
-                 FROM cache_meta WHERE singleton = 1",
-                [],
-                |r| {
-                    let gen_i64: i64 = r.get(3)?;
-                    Ok(CacheMeta {
-                        project_id: r.get(0)?,
-                        root_id: r.get(1)?,
-                        incarnation: r.get(2)?,
-                        generation: u64::try_from(gen_i64).unwrap_or(1),
-                        discovery_phase: r.get(4)?,
-                        discovery_cursor: r.get(5)?,
-                        baseline_id: r.get(6)?,
-                    })
-                },
-            )
-            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed reading cache_meta"))
+        read_meta_conn(&self.conn)
     }
 
     /// Updates the persisted discovery watermark; skips cleanly if DB is busy.
@@ -354,33 +340,60 @@ impl WorktreeCache {
             .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed reading cached file row"))
     }
 
-    /// Lists symbols for one `path_key` in source order (`first_line, ordinal, rowid`).
-    pub fn list_file_symbols(
-        &self,
+    /// Lists symbols for `(path_key, blob_id, parser_version)` atomically inside one deferred
+    /// snapshot transaction, returning `Ok(None)` if the file row does not match `(blob_id, parser_version)`.
+    pub fn list_verified_file_symbols(
+        &mut self,
         path_key: &str,
+        blob_id: &str,
+        parser_version: i64,
         include_calls: bool,
-    ) -> Result<Vec<CachedSymbolRow>, DomainError> {
+    ) -> Result<Option<Vec<CachedSymbolRow>>, DomainError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed starting cache read tx"))?;
+        let matched: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM files WHERE path_key = ?1 AND blob_id = ?2 AND parser_version = ?3",
+                params![path_key, blob_id, parser_version],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed verifying cached file"))?;
+        if matched.is_none() {
+            return Ok(None);
+        }
         let sql = if include_calls {
             "SELECT rowid, path_key, blob_id, parser_version, kind, is_call, name, enclosing_symbol, signature, first_line, last_line, ordinal
-             FROM symbols WHERE path_key = ?1 ORDER BY first_line ASC, ordinal ASC, rowid ASC"
+             FROM symbols WHERE path_key = ?1 AND blob_id = ?2 AND parser_version = ?3
+             ORDER BY first_line ASC, ordinal ASC, rowid ASC"
         } else {
             "SELECT rowid, path_key, blob_id, parser_version, kind, is_call, name, enclosing_symbol, signature, first_line, last_line, ordinal
-             FROM symbols WHERE path_key = ?1 AND is_call = 0 ORDER BY first_line ASC, ordinal ASC, rowid ASC"
+             FROM symbols WHERE path_key = ?1 AND blob_id = ?2 AND parser_version = ?3 AND is_call = 0
+             ORDER BY first_line ASC, ordinal ASC, rowid ASC"
         };
-        let mut stmt = self
-            .conn
+        let mut stmt = tx
             .prepare(sql)
             .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed preparing symbol list"))?;
         let rows = stmt
-            .query_map(params![path_key], decode_symbol_row)
+            .query_map(
+                params![path_key, blob_id, parser_version],
+                decode_symbol_row,
+            )
             .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed querying symbols"))?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed decoding symbols"))?;
-        Ok(rows)
+        Ok(Some(rows))
     }
 
-    /// Removes a deleted/unreadable/invalidated file from cache and advances `generation`.
-    pub fn remove_file(&mut self, path_key: &str) -> Result<bool, DomainError> {
+    /// Removes a file from cache ONLY if its current `file_gen` matches `expected_file_gen`
+    /// (when `Some`), preventing a stale worker from deleting a newer writer's publish.
+    pub fn remove_file_fenced(
+        &mut self,
+        path_key: &str,
+        expected_file_gen: Option<u64>,
+    ) -> Result<bool, DomainError> {
         let tx = match self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -394,12 +407,20 @@ impl WorktreeCache {
                 ));
             }
         };
-        let deleted = tx
-            .execute("DELETE FROM files WHERE path_key = ?1", params![path_key])
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed deleting cached file"))?;
+        let deleted = match expected_file_gen {
+            Some(fg) => tx
+                .execute(
+                    "DELETE FROM files WHERE path_key = ?1 AND file_gen = ?2",
+                    params![path_key, i64::try_from(fg).unwrap_or(i64::MAX)],
+                )
+                .map_err(|_| DomainError::new(ErrorCode::IoError, "failed fenced file delete"))?,
+            None => tx
+                .execute("DELETE FROM files WHERE path_key = ?1", params![path_key])
+                .map_err(|_| DomainError::new(ErrorCode::IoError, "failed deleting cached file"))?,
+        };
         if deleted > 0 {
             tx.execute(
-                "UPDATE cache_meta SET generation = generation + 1 WHERE singleton = 1",
+                "UPDATE cache_meta SET generation = generation + 1, next_file_gen = next_file_gen + 1 WHERE singleton = 1",
                 [],
             )
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed bumping cache generation"))?;
@@ -422,6 +443,113 @@ impl WorktreeCache {
             .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed decoding cached paths"))?;
         Ok(rows)
     }
+}
+
+fn open_and_check_handle(
+    db_path: &Path,
+    project_id: &str,
+    root_id: &str,
+    read_only: bool,
+    lock_file: File,
+) -> Result<CacheOpenResult, DomainError> {
+    let flags = if read_only {
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
+    };
+    let conn = match Connection::open_with_flags(db_path, flags) {
+        Ok(c) => c,
+        Err(e) if is_sqlite_busy(&e) => return Ok(CacheOpenResult::Busy),
+        Err(_) => return Ok(CacheOpenResult::NeedsRebuild),
+    };
+    if conn.busy_timeout(Duration::from_millis(0)).is_err() {
+        return Ok(CacheOpenResult::NeedsRebuild);
+    }
+    if let Err(e) = conn.execute_batch("PRAGMA foreign_keys = ON;") {
+        return Ok(if is_sqlite_busy(&e) {
+            CacheOpenResult::Busy
+        } else {
+            CacheOpenResult::NeedsRebuild
+        });
+    }
+    let app_id: Result<i32, _> = conn.pragma_query_value(None, "application_id", |r| r.get(0));
+    match app_id {
+        Ok(id) if id == CACHE_APPLICATION_ID => {}
+        Err(ref e) if is_sqlite_busy(e) => return Ok(CacheOpenResult::Busy),
+        _ => return Ok(CacheOpenResult::NeedsRebuild),
+    }
+    let meta_ok: Result<(String, String, i32), _> = conn.query_row(
+        "SELECT project_id, root_id, format_version FROM cache_meta WHERE singleton = 1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    );
+    match meta_ok {
+        Ok((pid, rid, fmt))
+            if pid == project_id && rid == root_id && fmt == CACHE_FORMAT_VERSION =>
+        {
+            Ok(CacheOpenResult::Ready(WorktreeCache {
+                conn,
+                db_path: db_path.to_path_buf(),
+                _lifecycle_lock: lock_file,
+            }))
+        }
+        Err(ref e) if is_sqlite_busy(e) => Ok(CacheOpenResult::Busy),
+        _ => Ok(CacheOpenResult::NeedsRebuild),
+    }
+}
+
+fn acquire_cache_lock_shared(parent: &Path, read_only: bool) -> Result<Option<File>, DomainError> {
+    let lock_path = parent.join("cache.lock");
+    if read_only && !lock_path.exists() {
+        // Read-only mode never creates files; open lock only if present.
+        let dummy = File::open(parent)
+            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening cache dir"))?;
+        return Ok(Some(dummy));
+    }
+    let file = open_cache_lock_file(&lock_path, read_only)?;
+    if file.try_lock_shared().is_err() {
+        return Ok(None);
+    }
+    Ok(Some(file))
+}
+
+fn open_cache_lock_file(lock_path: &Path, read_only: bool) -> Result<File, DomainError> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    if !read_only {
+        opts.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+    }
+    let file = opts
+        .open(lock_path)
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening cache.lock"))?;
+    verify_private_path(lock_path, false)?;
+    Ok(file)
+}
+
+pub(super) fn read_meta_conn(conn: &Connection) -> Result<CacheMeta, DomainError> {
+    conn.query_row(
+        "SELECT project_id, root_id, incarnation, generation, discovery_phase, discovery_cursor, baseline_id
+         FROM cache_meta WHERE singleton = 1",
+        [],
+        |r| {
+            let gen_i64: i64 = r.get(3)?;
+            Ok(CacheMeta {
+                project_id: r.get(0)?,
+                root_id: r.get(1)?,
+                incarnation: r.get(2)?,
+                generation: u64::try_from(gen_i64).unwrap_or(1),
+                discovery_phase: r.get(4)?,
+                discovery_cursor: r.get(5)?,
+                baseline_id: r.get(6)?,
+            })
+        },
+    )
+    .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed reading cache_meta"))
 }
 
 pub(super) fn decode_symbol_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CachedSymbolRow> {

@@ -525,7 +525,195 @@ fn backup_restore_into_fresh_dir_and_linked_worktrees_share_ledger() {
     let restore_dir = tmp.path().join("restored-proj");
     let new_epoch = run_operator_restore(&backup_file, &restore_dir, 1_795_700_100).unwrap();
     assert_eq!(new_epoch, 2);
+    // Verify restored DB directly: zero old roots, zero live claims, passes full deep_check_conn.
+    let restored_conn = rusqlite::Connection::open(restore_dir.join("engram.db")).unwrap();
+    let root_cnt: i64 = restored_conn
+        .query_row("SELECT COUNT(*) FROM roots", [], |r| r.get(0))
+        .unwrap();
+    let claim_cnt: i64 = restored_conn
+        .query_row("SELECT COUNT(*) FROM claim_heads", [], |r| r.get(0))
+        .unwrap();
+    let ep: i64 = restored_conn
+        .query_row(
+            "SELECT current_epoch FROM lease_state WHERE singleton = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(root_cnt, 0);
+    assert_eq!(claim_cnt, 0);
+    assert_eq!(ep, 2);
+    let pid: String = restored_conn
+        .query_row(
+            "SELECT project_id FROM project WHERE singleton = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    engram::store::ledger_check::deep_check_conn(&restored_conn, &pid).unwrap();
     // Refuses overwriting existing dir!
     assert!(run_operator_restore(&backup_file, &restore_dir, 1_795_700_200).is_err());
     let _unused: PathBuf = restore_dir;
+}
+
+#[test]
+fn review_regressions_secret_ids_and_budget_shape() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("repo");
+    let data = tmp.path().join("data");
+    fs::create_dir_all(&root).unwrap();
+    let (_, _, head) = setup_repo(&root, &data, 1_795_700_000);
+
+    // 1. Secret embedded inside logical ID must be rejected with secret_blocked!
+    let secret_id_raw = serde_json::to_vec(&json!({
+        "v": 1, "op": "commit",
+        "args": {
+            "expectHead": head,
+            "requestId": "55555555-5555-4555-8555-555555555501",
+            "message": "bad id",
+            "changes": [{
+                "type": "memory.put",
+                "id": "ghp_0123456789abcdef0123456789abcdef0123",
+                "kind": "finding",
+                "text": "benign note"
+            }]
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        decode_and_validate_request(&secret_id_raw)
+            .unwrap_err()
+            .code,
+        engram::contract::ErrorCode::SecretBlocked
+    );
+
+    // 2. Positional array budget `[128, 512]` rejected with budget_too_small!
+    let bad_budget = br#"{"v":1,"op":"boot","args":{},"budget":[128,512]}"#;
+    assert_eq!(
+        decode_and_validate_request(bad_budget).unwrap_err().code,
+        engram::contract::ErrorCode::BudgetTooSmall
+    );
+}
+
+#[test]
+fn review_regressions_story_boot_and_direct_done_transition() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("repo");
+    let data = tmp.path().join("data");
+    fs::create_dir_all(&root).unwrap();
+    let (mut app, _, head) = setup_repo(&root, &data, 1_795_700_000);
+
+    let (c1, rc) = run_json(
+        &mut app,
+        json!({
+            "v": 1, "op": "commit",
+            "args": {
+                "expectHead": head,
+                "requestId": "55555555-5555-4555-8555-555555555502",
+                "message": "seed",
+                "changes": [
+                    { "type": "ticket.put", "id": "E1", "kind": "epic", "title": "Epic" },
+                    { "type": "ticket.put", "id": "S1", "kind": "story", "epic": "E1", "title": "Blocked child", "status": "todo", "priority": 1 },
+                    { "type": "ticket.put", "id": "S2", "kind": "story", "epic": "E1", "title": "Ready sibling", "status": "todo", "priority": 3 },
+                    { "type": "edge.add", "story": "S1", "requires": "S2" }
+                ]
+            }
+        }),
+    );
+    assert_eq!(rc, 0, "{c1}");
+    let h1 = c1["data"]["snapshot"].as_str().unwrap().to_owned();
+
+    // Story-scoped boot on blocked S1 MUST NOT recommend ready sibling S2!
+    let (b_s1, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "boot", "args": { "story": "S1" } }),
+    );
+    assert_eq!(rc, 0, "{b_s1}");
+    assert_eq!(b_s1["data"]["ready"].as_array().unwrap().len(), 0);
+
+    // Direct todo -> done shortcut must be rejected!
+    let (bad_tr, rc) = run_json(
+        &mut app,
+        json!({
+            "v": 1, "op": "commit",
+            "args": {
+                "expectHead": h1,
+                "requestId": "55555555-5555-4555-8555-555555555503",
+                "message": "shortcut",
+                "changes": [{
+                    "type": "ticket.put", "id": "S2", "kind": "story", "epic": "E1",
+                    "title": "Ready sibling", "status": "done", "priority": 3, "acceptance": "ok"
+                }]
+            }
+        }),
+    );
+    assert_eq!(rc, 3);
+    assert_eq!(bad_tr["error"]["code"], "invalid_transition");
+}
+
+#[test]
+fn review_regressions_memory_restore_preserves_last_touch() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("repo");
+    let data = tmp.path().join("data");
+    fs::create_dir_all(&root).unwrap();
+    let t0 = 1_795_700_000;
+    let (mut app, clock, head) = setup_repo(&root, &data, t0);
+
+    let (c1, rc) = run_json(
+        &mut app,
+        json!({
+            "v": 1, "op": "commit",
+            "args": {
+                "expectHead": head,
+                "requestId": "55555555-5555-4555-8555-555555555504",
+                "message": "seed M1",
+                "changes": [
+                    { "type": "memory.put", "id": "M1", "kind": "finding", "text": "Cold memory test" }
+                ]
+            }
+        }),
+    );
+    assert_eq!(rc, 0, "{c1}");
+    let h1 = c1["data"]["snapshot"].as_str().unwrap().to_owned();
+
+    let (c_arch, rc) = run_json(
+        &mut app,
+        json!({
+            "v": 1, "op": "commit",
+            "args": {
+                "expectHead": h1,
+                "requestId": "55555555-5555-4555-8555-555555555505",
+                "message": "archive M1",
+                "changes": [{ "type": "memory.archive", "id": "M1" }]
+            }
+        }),
+    );
+    assert_eq!(rc, 0);
+    let h2 = c_arch["data"]["snapshot"].as_str().unwrap().to_owned();
+    clock.0.store(t0 + 30 * 86_400, Ordering::SeqCst);
+    let (c_rest, rc) = run_json(
+        &mut app,
+        json!({
+            "v": 1, "op": "commit",
+            "args": {
+                "expectHead": h2,
+                "requestId": "55555555-5555-4555-8555-555555555506",
+                "message": "restore M1",
+                "changes": [{ "type": "memory.restore", "id": "M1" }]
+            }
+        }),
+    );
+    assert_eq!(rc, 0, "{c_rest}");
+    let (insp, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "inspect", "args": { "kind": "memory", "id": "M1" } }),
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(
+        insp["data"]["item"]["lastTouch"],
+        engram::contract::format_utc_timestamp(t0),
+        "memory.restore must preserve pre-archive lastTouch without reheating"
+    );
+    app.ledger().deep_check().unwrap();
 }

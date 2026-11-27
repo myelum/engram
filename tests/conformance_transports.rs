@@ -173,8 +173,19 @@ fn golden_cli_and_mcp_yield_byte_identical_envelopes_and_enforce_capabilities() 
 
     // Launch real `engram mcp` in default STRICT READ-ONLY mode!
     let mut mcp = McpSession::spawn(&root, &data, &[]);
-    let init_r = mcp.send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
+    // Calls before `initialize` must be rejected with -32002.
+    let pre_init = mcp.send(json!({"jsonrpc":"2.0","id":0,"method":"tools/list"}));
+    assert_eq!(pre_init["error"]["code"], -32002);
+
+    let init_r = mcp.send(json!({
+        "jsonrpc":"2.0","id":1,"method":"initialize",
+        "params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}
+    }));
     assert_eq!(init_r["result"]["protocolVersion"], "2025-06-18");
+
+    // Null JSON-RPC id must be rejected with -32600.
+    let null_id = mcp.send(json!({"jsonrpc":"2.0","id":null,"method":"ping"}));
+    assert_eq!(null_id["error"]["code"], -32600);
 
     mcp.send_notification(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n");
     let ping_r = mcp.send(json!({"jsonrpc":"2.0","id":2,"method":"ping"}));
@@ -228,6 +239,7 @@ fn golden_cli_and_mcp_yield_byte_identical_envelopes_and_enforce_capabilities() 
 
     // Launch MCP with --allow-cache-refresh ONLY: exposes engram_index (12 tools), still blocks commit!
     let mut mcp_cache = McpSession::spawn(&root, &data, &["--allow-cache-refresh"]);
+    let _ = mcp_cache.send(json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}));
     let tools_c = mcp_cache.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
     let names_c: Vec<&str> = tools_c["result"]["tools"]
         .as_array()
@@ -242,6 +254,7 @@ fn golden_cli_and_mcp_yield_byte_identical_envelopes_and_enforce_capabilities() 
 
     // Launch MCP with --allow-write ONLY: exposes 16 tools (paginated across 2 pages), blocks index!
     let mut mcp_write = McpSession::spawn(&root, &data, &["--allow-write"]);
+    let _ = mcp_write.send(json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}));
     let p1 = mcp_write.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
     let cursor = p1["result"]["nextCursor"].as_str().unwrap().to_owned();
     let p2 = mcp_write
@@ -257,6 +270,36 @@ fn golden_cli_and_mcp_yield_byte_identical_envelopes_and_enforce_capabilities() 
     assert_eq!(all_w.len(), 16);
     assert!(all_w.contains(&"engram_commit".to_owned()));
     assert!(!all_w.contains(&"engram_index".to_owned()));
+
+    // Domain error (self-edge cycle_detected) must return CallToolResult with isError:true, not -32602!
+    let head = {
+        let b = mcp_write.send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"engram_boot","arguments":{"args":{}}}}));
+        let env: Value =
+            serde_json::from_str(b["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        env["data"]["snapshot"].as_str().unwrap().to_owned()
+    };
+    let cyc = mcp_write.send(json!({
+        "jsonrpc":"2.0","id":4,"method":"tools/call",
+        "params":{
+            "name":"engram_commit",
+            "arguments":{
+                "args":{
+                    "expectHead": head,
+                    "requestId":"dddd0000-0000-4000-8000-000000000099",
+                    "message":"self edge",
+                    "changes":[{"type":"edge.add","story":"S1","requires":"S1"}]
+                }
+            }
+        }
+    }));
+    assert!(
+        cyc["error"].is_null(),
+        "domain error leaked as RPC error: {cyc}"
+    );
+    assert_eq!(cyc["result"]["isError"], true);
+    let cyc_env: Value =
+        serde_json::from_str(cyc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(cyc_env["error"]["code"], "cycle_detected");
     assert!(mcp_write.close().success());
 
     let (st_v, rc) = run_cli(&root, &data, &["status"], None);

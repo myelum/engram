@@ -111,9 +111,39 @@ fn decode_budget(budget_val: Option<CanonicalValue>) -> Result<RequestBudget, Do
     let Some(val) = budget_val else {
         return Ok(RequestBudget::default());
     };
-    let serde_val = canonical_to_serde_value(&val);
-    serde_json::from_value::<RequestBudget>(serde_val)
-        .map_err(|_| DomainError::new(ErrorCode::BudgetTooSmall, "malformed budget object"))
+    let CanonicalValue::Object(mut map) = val else {
+        return Err(DomainError::new(
+            ErrorCode::BudgetTooSmall,
+            "Minimum budget is 128 tokens and 512 bytes.",
+        ));
+    };
+    let tokens = match map.remove("tokens") {
+        None => None,
+        Some(CanonicalValue::Int(n)) if n >= 0 => usize::try_from(n).ok(),
+        _ => {
+            return Err(DomainError::new(
+                ErrorCode::BudgetTooSmall,
+                "Minimum budget is 128 tokens and 512 bytes.",
+            ));
+        }
+    };
+    let bytes = match map.remove("bytes") {
+        None => None,
+        Some(CanonicalValue::Int(n)) if n >= 0 => usize::try_from(n).ok(),
+        _ => {
+            return Err(DomainError::new(
+                ErrorCode::BudgetTooSmall,
+                "Minimum budget is 128 tokens and 512 bytes.",
+            ));
+        }
+    };
+    if !map.is_empty() {
+        return Err(DomainError::new(
+            ErrorCode::BudgetTooSmall,
+            "Minimum budget is 128 tokens and 512 bytes.",
+        ));
+    }
+    Ok(RequestBudget { tokens, bytes })
 }
 
 fn decode_operation(op_name: &str, args_val: CanonicalValue) -> Result<OperationV1, DomainError> {

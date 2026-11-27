@@ -502,8 +502,13 @@ mod tests {
             assert!(idx < 32);
         }
         let h1 = hash_memory_text("Return spans, not files");
-        let h2 = hash_memory_text("Return spans, not files");
-        assert_eq!(h1, h2);
+        let mut independent = Sha256::new();
+        independent.update(b"engram.v1.memory_text\0\"Return spans, not files\"");
+        let expected: [u8; 32] = independent.finalize().into();
+        assert_eq!(
+            h1, expected,
+            "memory_text digest must match independent SHA-256 preimage"
+        );
         assert_eq!(hex::encode(h1).len(), 64);
 
         let rev = hash_memory_rev(&MemoryRevPreimage {

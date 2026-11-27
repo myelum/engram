@@ -244,8 +244,8 @@ fn has_credential_assignment(input: &str) -> bool {
                 && lower.as_bytes()[after_key] != b'_';
             if before_ok
                 && after_ok
-                && let Some(val) = extract_assigned_value(&input[after_key..])
-                && is_likely_secret_literal(val)
+                && let Some((val, quoted)) = extract_assigned_value(&input[after_key..])
+                && is_likely_secret_literal(val, quoted)
             {
                 return true;
             }
@@ -263,7 +263,7 @@ fn has_credential_assignment(input: &str) -> bool {
                 .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | '}'))
                 .next()
                 .unwrap_or("");
-            if token.len() >= 20 && is_likely_secret_literal(token) {
+            if token.len() >= 20 && is_likely_secret_literal(token, false) {
                 return true;
             }
         }
@@ -272,7 +272,7 @@ fn has_credential_assignment(input: &str) -> bool {
     false
 }
 
-fn extract_assigned_value(rest: &str) -> Option<&str> {
+fn extract_assigned_value(rest: &str) -> Option<(&str, bool)> {
     let trimmed = rest.trim_start_matches([' ', '\t', '"', '\'']);
     let after_sep = trimmed
         .strip_prefix('=')
@@ -281,17 +281,17 @@ fn extract_assigned_value(rest: &str) -> Option<&str> {
     if let Some(q) = val_start.chars().next().filter(|c| *c == '"' || *c == '\'') {
         let inner = &val_start[1..];
         let end = inner.find(q)?;
-        Some(&inner[..end])
+        Some((&inner[..end], true))
     } else {
         let end = val_start
             .find(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ')' | '}' | ']'))
             .unwrap_or(val_start.len());
-        Some(&val_start[..end])
+        Some((&val_start[..end], false))
     }
 }
 
-fn is_likely_secret_literal(val: &str) -> bool {
-    if val.len() < 12 || is_placeholder(val) {
+fn is_likely_secret_literal(val: &str, quoted: bool) -> bool {
+    if is_placeholder(val) {
         return false;
     }
     if val.starts_with('$')
@@ -299,12 +299,20 @@ fn is_likely_secret_literal(val: &str) -> bool {
         || val.starts_with('<')
         || val.starts_with("env.")
         || val.starts_with("std::")
+        || val.starts_with("...")
         || val.contains("()")
     {
         return false;
     }
-    // Require concrete secret-like character classes (digits or mixed case/symbols) and no spaces
-    if val.chars().any(char::is_whitespace) {
+    if quoted {
+        let trimmed = val.trim();
+        if trimmed.len() < 8 || trimmed.bytes().all(|b| b == trimmed.as_bytes()[0]) {
+            return false;
+        }
+        let has_alpha = trimmed.bytes().any(|b| b.is_ascii_alphabetic());
+        return has_alpha;
+    }
+    if val.len() < 12 || val.chars().any(char::is_whitespace) {
         return false;
     }
     let has_digit = val.bytes().any(|b| b.is_ascii_digit());
