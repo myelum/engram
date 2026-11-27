@@ -1,0 +1,353 @@
+//! Decoded v1 request structures and atomic change operations.
+
+use serde::{Deserialize, Serialize};
+
+use crate::contract::types::{
+    ClaimState, EvidenceRef, InspectKind, InspectView, LeaseMode, MemoryKind, MemorySetStatus,
+    StoryStatus, TicketKind, VerificationStatus,
+};
+
+/// Caller-supplied budget limits.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestBudget {
+    pub tokens: Option<usize>,
+    pub bytes: Option<usize>,
+}
+
+/// Top-level decoded v1 request shared by CLI and stdio MCP.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestV1 {
+    pub v: u8,
+    pub op: OperationV1,
+    pub budget: RequestBudget,
+}
+
+/// All 17 v1 operations decoded into strictly validated Rust variants.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OperationV1 {
+    Boot(BootArgs),
+    MemorySearch(MemorySearchArgs),
+    Decay(DecayArgs),
+    Ready(ReadyArgs),
+    Recall(RecallArgs),
+    Outline(OutlineArgs),
+    Index(IndexArgs),
+    Commit(CommitArgs),
+    Rollback(RollbackArgs),
+    History(HistoryArgs),
+    Diff(DiffArgs),
+    Claim(ClaimArgs),
+    Heartbeat(HeartbeatArgs),
+    Release(ReleaseArgs),
+    Claims(ClaimsArgs),
+    Activity(ActivityArgs),
+    Inspect(InspectArgs),
+}
+
+impl OperationV1 {
+    /// Canonical wire name of the operation.
+    #[must_use]
+    pub const fn op_name(&self) -> &'static str {
+        match self {
+            Self::Boot(_) => "boot",
+            Self::MemorySearch(_) => "memory_search",
+            Self::Decay(_) => "decay",
+            Self::Ready(_) => "ready",
+            Self::Recall(_) => "recall",
+            Self::Outline(_) => "outline",
+            Self::Index(_) => "index",
+            Self::Commit(_) => "commit",
+            Self::Rollback(_) => "rollback",
+            Self::History(_) => "history",
+            Self::Diff(_) => "diff",
+            Self::Claim(_) => "claim",
+            Self::Heartbeat(_) => "heartbeat",
+            Self::Release(_) => "release",
+            Self::Claims(_) => "claims",
+            Self::Activity(_) => "activity",
+            Self::Inspect(_) => "inspect",
+        }
+    }
+
+    /// Whether this op defaults to the 499-token / 2,048-byte boot/decay budget.
+    #[must_use]
+    pub const fn is_boot_or_decay(&self) -> bool {
+        matches!(self, Self::Boot(_) | Self::Decay(_))
+    }
+
+    /// Whether this op requires ledger/lease write permission (`--allow-write`).
+    #[must_use]
+    pub const fn requires_write(&self) -> bool {
+        matches!(
+            self,
+            Self::Commit(_)
+                | Self::Rollback(_)
+                | Self::Claim(_)
+                | Self::Heartbeat(_)
+                | Self::Release(_)
+        )
+    }
+
+    /// Whether this op requires persistent cache refresh permission (`--allow-cache-refresh`).
+    #[must_use]
+    pub const fn requires_cache_refresh(&self) -> bool {
+        matches!(self, Self::Index(_))
+    }
+}
+
+/// Arguments for `boot`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BootArgs {
+    pub snapshot: Option<String>,
+    pub as_of: Option<String>,
+    pub story: Option<String>,
+    pub epic: Option<String>,
+}
+
+/// Arguments for `memory_search`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemorySearchArgs {
+    pub query: String,
+    pub snapshot: Option<String>,
+    pub kind: Option<MemoryKind>,
+    pub story: Option<String>,
+    pub path: Option<String>,
+    #[serde(default)]
+    pub status: MemorySetStatus,
+    pub limit: Option<usize>,
+    pub cursor: Option<String>,
+}
+
+/// Arguments for `decay`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DecayArgs {
+    pub snapshot: Option<String>,
+    pub as_of: Option<String>,
+    pub kind: Option<MemoryKind>,
+    pub limit: Option<usize>,
+    pub cursor: Option<String>,
+}
+
+/// Arguments for `ready`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadyArgs {
+    pub snapshot: Option<String>,
+    pub epic: Option<String>,
+    pub depth: Option<u8>,
+    pub limit: Option<usize>,
+    pub cursor: Option<String>,
+}
+
+/// Arguments for `recall`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecallArgs {
+    pub query: String,
+    pub path: Option<String>,
+    #[serde(default)]
+    pub include_calls: bool,
+    pub limit: Option<usize>,
+    pub cursor: Option<String>,
+}
+
+/// Arguments for `outline`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OutlineArgs {
+    pub path: String,
+    #[serde(default)]
+    pub include_calls: bool,
+    pub limit: Option<usize>,
+    pub cursor: Option<String>,
+}
+
+/// Arguments for `index`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IndexArgs {
+    pub path: Option<String>,
+    pub cursor: Option<String>,
+}
+
+/// Optional atomic release fence carried on `commit`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReleaseClaimSpec {
+    pub story: String,
+    pub claim_id: String,
+    pub run: String,
+}
+
+/// One atomic change inside `commit.changes[]`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum ChangeOp {
+    #[serde(rename = "memory.put")]
+    MemoryPut {
+        id: String,
+        kind: MemoryKind,
+        text: String,
+        #[serde(default)]
+        pinned: bool,
+        #[serde(default)]
+        story: Option<String>,
+        #[serde(default = "default_origin")]
+        origin: String,
+        #[serde(default, rename = "verificationStatus")]
+        verification_status: VerificationStatus,
+        #[serde(default)]
+        evidence: Option<EvidenceRef>,
+        #[serde(default)]
+        supersedes: Vec<String>,
+        #[serde(default)]
+        contradicts: Vec<String>,
+    },
+    #[serde(rename = "memory.touch")]
+    MemoryTouch { id: String },
+    #[serde(rename = "memory.archive")]
+    MemoryArchive { id: String },
+    #[serde(rename = "memory.restore")]
+    MemoryRestore { id: String },
+    #[serde(rename = "ticket.put")]
+    TicketPut {
+        id: String,
+        kind: TicketKind,
+        title: String,
+        #[serde(default)]
+        epic: Option<String>,
+        #[serde(default)]
+        status: Option<StoryStatus>,
+        #[serde(default)]
+        priority: Option<u8>,
+        #[serde(default)]
+        owner: Option<String>,
+        #[serde(default)]
+        acceptance: Option<String>,
+    },
+    #[serde(rename = "ticket.archive")]
+    TicketArchive { id: String },
+    #[serde(rename = "edge.add")]
+    EdgeAdd { story: String, requires: String },
+    #[serde(rename = "edge.remove")]
+    EdgeRemove { story: String, requires: String },
+}
+
+fn default_origin() -> String {
+    "agent".to_owned()
+}
+
+/// Arguments for `commit`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommitArgs {
+    pub expect_head: String,
+    pub request_id: String,
+    pub message: String,
+    #[serde(default)]
+    pub actor: Option<String>,
+    pub changes: Vec<ChangeOp>,
+    pub release_claim: Option<ReleaseClaimSpec>,
+}
+
+/// Arguments for `rollback`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RollbackArgs {
+    pub expect_head: String,
+    pub request_id: String,
+    pub target: String,
+    #[serde(default)]
+    pub actor: Option<String>,
+}
+
+/// Arguments for `history`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HistoryArgs {
+    pub snapshot: Option<String>,
+    pub limit: Option<usize>,
+    pub cursor: Option<String>,
+}
+
+/// Arguments for `diff`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DiffArgs {
+    pub from: String,
+    pub to: String,
+    pub limit: Option<usize>,
+    pub cursor: Option<String>,
+}
+
+/// Arguments for `claim`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClaimArgs {
+    pub story: String,
+    pub request_id: String,
+    pub run: String,
+    pub turn: String,
+    pub session: String,
+    pub harness: String,
+    pub model: String,
+    #[serde(default)]
+    pub lease_mode: LeaseMode,
+}
+
+/// Arguments for `heartbeat`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HeartbeatArgs {
+    pub story: String,
+    pub claim_id: String,
+    pub run: String,
+    pub beat_seq: u64,
+    pub model: Option<String>,
+}
+
+/// Arguments for `release`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReleaseArgs {
+    pub story: String,
+    pub claim_id: String,
+    pub run: String,
+    pub request_id: String,
+}
+
+/// Arguments for `claims`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClaimsArgs {
+    pub story: Option<String>,
+    pub state: Option<ClaimState>,
+    pub limit: Option<usize>,
+    pub cursor: Option<String>,
+}
+
+/// Arguments for `activity`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActivityArgs {
+    pub after_event_id: Option<String>,
+    pub story: Option<String>,
+    pub limit: Option<usize>,
+}
+
+/// Arguments for `inspect`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InspectArgs {
+    pub snapshot: Option<String>,
+    pub kind: InspectKind,
+    pub id: String,
+    #[serde(default)]
+    pub verify_evidence: bool,
+    #[serde(default)]
+    pub view: InspectView,
+}

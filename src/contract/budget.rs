@@ -1,0 +1,256 @@
+//! Bundled `cl100k_base` reference tokenizer, exact budget packing, and pin admission checks.
+
+use std::sync::LazyLock;
+
+use serde::Serialize;
+use tiktoken_rs::CoreBPE;
+
+use crate::contract::responses::BootHotItem;
+
+/// Default token budget for `boot` and `decay`.
+pub const DEFAULT_BOOT_TOKENS: usize = 499;
+/// Default byte budget for `boot` and `decay`.
+pub const DEFAULT_BOOT_BYTES: usize = 2_048;
+
+/// Default token budget for non-boot operations.
+pub const DEFAULT_OP_TOKENS: usize = 2_000;
+/// Default byte budget for non-boot operations.
+pub const DEFAULT_OP_BYTES: usize = 16_384;
+
+/// Maximum negotiable token budget across all operations.
+pub const MAX_BUDGET_TOKENS: usize = 8_192;
+/// Maximum negotiable byte budget across all operations.
+pub const MAX_BUDGET_BYTES: usize = 16_384;
+
+/// Minimum negotiable token budget.
+pub const MIN_BUDGET_TOKENS: usize = 128;
+/// Minimum negotiable byte budget.
+pub const MIN_BUDGET_BYTES: usize = 512;
+
+/// Maximum reference tokens permitted for all active pins at commit time.
+pub const PIN_ADMISSION_MAX_TOKENS: usize = 350;
+/// Maximum UTF-8 bytes permitted for all active pins at commit time.
+pub const PIN_ADMISSION_MAX_BYTES: usize = 1_536;
+
+/// Exact byte length of the boot prefix up to and including the `t` in `"hot"`:
+/// `{"v":1,"ok":true,"data":{"snapshot":"` (37) + 64 hex + `","asOf":"` (10) + 20 UTC + `","hot` (6) = 137.
+pub const BOOT_PREFIX_MAX_BYTES: usize = 37 + 64 + 10 + 20 + 6;
+
+static CL100K: LazyLock<CoreBPE> = LazyLock::new(|| {
+    #[expect(
+        clippy::expect_used,
+        reason = "bundled cl100k_base vocabulary is compiled into the binary and invariant"
+    )]
+    tiktoken_rs::cl100k_base().expect("bundled cl100k_base vocabulary must initialize")
+});
+
+/// Effective token and byte ceilings for one request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffectiveBudget {
+    pub tokens: usize,
+    pub bytes: usize,
+}
+
+/// Result of measuring an encoded compact JSON envelope plus trailing LF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnvelopeMeasurement {
+    pub tokens: usize,
+    pub bytes: usize,
+}
+
+/// Counts ordinary `cl100k_base` reference tokens (never interpreting special tokens).
+#[must_use]
+pub fn count_tokens(text: &str) -> usize {
+    CL100K.encode_ordinary(text).len()
+}
+
+/// Resolves optional caller budget fields against operation defaults and server bounds.
+/// Returns `Err` when caller supplies values below the minimum negotiable floor (`128` / `512`).
+pub fn resolve_budget(
+    requested_tokens: Option<usize>,
+    requested_bytes: Option<usize>,
+    is_boot_or_decay: bool,
+) -> Result<EffectiveBudget, &'static str> {
+    let (def_tok, def_bytes) = if is_boot_or_decay {
+        (DEFAULT_BOOT_TOKENS, DEFAULT_BOOT_BYTES)
+    } else {
+        (DEFAULT_OP_TOKENS, DEFAULT_OP_BYTES)
+    };
+    let tokens = requested_tokens.unwrap_or(def_tok);
+    let bytes = requested_bytes.unwrap_or(def_bytes);
+    if tokens < MIN_BUDGET_TOKENS || bytes < MIN_BUDGET_BYTES {
+        return Err("requested budget is below the server minimum (128 tokens, 512 bytes)");
+    }
+    Ok(EffectiveBudget {
+        tokens: tokens.min(MAX_BUDGET_TOKENS),
+        bytes: bytes.min(MAX_BUDGET_BYTES),
+    })
+}
+
+/// Serializes any value as compact JSON with trailing LF and returns the exact measurement.
+pub fn encode_envelope_with_lf<T: Serialize>(
+    value: &T,
+) -> Result<(String, EnvelopeMeasurement), serde_json::Error> {
+    let mut json = serde_json::to_string(value)?;
+    json.push('\n');
+    let bytes = json.len();
+    let tokens = count_tokens(&json);
+    Ok((json, EnvelopeMeasurement { tokens, bytes }))
+}
+
+/// Checks whether a measurement fits within an effective budget.
+#[must_use]
+pub fn fits(measurement: EnvelopeMeasurement, budget: EffectiveBudget) -> bool {
+    measurement.tokens <= budget.tokens && measurement.bytes <= budget.bytes
+}
+
+/// Exact write-time pin admission test (`ARCHITECTURE.md:144`).
+///
+/// Splits the canonical boot envelope immediately after `t` in `"hot"`:
+/// - Charges `BOOT_PREFIX_MAX_BYTES` (137) as a token upper bound covering ANY legal 64-hex hash
+///   and 20-byte UTC timestamp.
+/// - Counts exact `cl100k_base` tokens on the fixed suffix for both `truncated:false` and
+///   `truncated:true` (including escaped sorted pin rows and trailing LF) and takes the max.
+/// - Independently checks byte length against `PIN_ADMISSION_MAX_BYTES` (1,536).
+pub fn check_pin_admission(sorted_pins: &[BootHotItem]) -> Result<EnvelopeMeasurement, EnvelopeMeasurement> {
+    let pins_json = serde_json::to_string(sorted_pins).unwrap_or_else(|_| "[]".to_owned());
+    let suffix_false = format!("\":{pins_json},\"ready\":[]}},\"truncated\":false}}\n");
+    let suffix_true = format!("\":{pins_json},\"ready\":[]}},\"truncated\":true}}\n");
+
+    let max_suffix_tokens = count_tokens(&suffix_false).max(count_tokens(&suffix_true));
+    let max_suffix_bytes = suffix_false.len().max(suffix_true.len());
+
+    let worst = EnvelopeMeasurement {
+        tokens: BOOT_PREFIX_MAX_BYTES + max_suffix_tokens,
+        bytes: BOOT_PREFIX_MAX_BYTES + max_suffix_bytes,
+    };
+
+    if worst.tokens <= PIN_ADMISSION_MAX_TOKENS && worst.bytes <= PIN_ADMISSION_MAX_BYTES {
+        Ok(worst)
+    } else {
+        Err(worst)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contract::responses::BootData;
+    use crate::contract::types::{EnvelopeOk, MemoryKind};
+    use proptest::prelude::*;
+
+    #[test]
+    fn budget_clamping_and_floor() {
+        assert!(resolve_budget(Some(127), None, true).is_err());
+        assert!(resolve_budget(None, Some(511), true).is_err());
+        assert_eq!(
+            resolve_budget(None, None, true).unwrap(),
+            EffectiveBudget {
+                tokens: 499,
+                bytes: 2048
+            }
+        );
+        assert_eq!(
+            resolve_budget(Some(50_000), Some(99_999), false).unwrap(),
+            EffectiveBudget {
+                tokens: 8192,
+                bytes: 16384
+            }
+        );
+    }
+
+    #[test]
+    fn pin_admission_upper_bound_holds_for_adversarial_unicode_and_hashes() {
+        let pins = vec![
+            BootHotItem {
+                id: "INV-1".to_owned(),
+                kind: MemoryKind::Invariant,
+                text: "Quote \"\\\" and emoji 🚀 and 日本語 and newline\ntab\t".to_owned(),
+                heat: 1000,
+                path: None,
+            },
+            BootHotItem {
+                id: "INV-2".to_owned(),
+                kind: MemoryKind::Invariant,
+                text: "Never drop user data; fsync file + parent dir.".to_owned(),
+                heat: 1000,
+                path: None,
+            },
+        ];
+        let bound = check_pin_admission(&pins).expect("two pins must fit 350 tokens");
+        for hash in [
+            "0".repeat(64),
+            "f".repeat(64),
+            "7d1424093163d5ac5fe49ee4e6e6fea22e35db28f769a42a6db542a36d49be81".to_owned(),
+            "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90".to_owned(),
+        ] {
+            for truncated in [false, true] {
+                let env = EnvelopeOk {
+                    v: 1,
+                    ok: true,
+                    data: BootData {
+                        snapshot: hash.clone(),
+                        as_of: "2026-11-27T23:59:59Z".to_owned(),
+                        hot: pins.clone(),
+                        ready: Vec::new(),
+                        focus: None,
+                    },
+                    truncated,
+                };
+                let (encoded, actual) = encode_envelope_with_lf(&env).unwrap();
+                assert!(
+                    encoded.starts_with("{\"v\":1,\"ok\":true,\"data\":{\"snapshot\":\""),
+                    "field order must match prefix split: {encoded}"
+                );
+                assert!(
+                    actual.tokens <= bound.tokens,
+                    "actual tokens {} exceeded bound {} for {encoded}",
+                    actual.tokens,
+                    bound.tokens
+                );
+                assert!(
+                    actual.bytes <= bound.bytes,
+                    "actual bytes {} exceeded bound {}",
+                    actual.bytes,
+                    bound.bytes
+                );
+            }
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn proptest_pin_admission_soundness(
+            hash_bytes in prop::array::uniform32(any::<u8>()),
+            text in "[a-zA-Z0-9 \"\\\\\\n\\t🚀é日本語]{1,64}",
+            truncated in any::<bool>()
+        ) {
+            let pins = vec![BootHotItem {
+                id: "P1".to_owned(),
+                kind: MemoryKind::Invariant,
+                text,
+                heat: 1000,
+                path: None,
+            }];
+            if let Ok(bound) = check_pin_admission(&pins) {
+                let env = EnvelopeOk {
+                    v: 1,
+                    ok: true,
+                    data: BootData {
+                        snapshot: hex::encode(hash_bytes),
+                        as_of: "2026-11-27T12:34:56Z".to_owned(),
+                        hot: pins,
+                        ready: Vec::new(),
+                        focus: None,
+                    },
+                    truncated,
+                };
+                let (_, actual) = encode_envelope_with_lf(&env).unwrap();
+                prop_assert!(actual.tokens <= bound.tokens);
+                prop_assert!(actual.bytes <= bound.bytes);
+                prop_assert!(actual.tokens <= PIN_ADMISSION_MAX_TOKENS);
+                prop_assert!(actual.bytes <= PIN_ADMISSION_MAX_BYTES);
+            }
+        }
+    }
+}
