@@ -1,19 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 260" width="1280" height="260" role="img" aria-labelledby="t d">
-  <title id="t">Context budget per session resume</title>
-  <desc id="d">Design target: about 14,000 tokens of raw grep plus handoff markdown today, versus about 420 tokens from engram boot.</desc>
-  <rect width="1280" height="260" rx="18" fill="#071618"/>
-  <g font-family="'Inter','Segoe UI',Helvetica,Arial,sans-serif">
-    <text x="48" y="54" font-size="15" font-weight="600" letter-spacing="2" fill="#7fe9dd" fill-opacity="0.8">CONTEXT SPENT TO RESUME A SESSION · DESIGN TARGET</text>
-
-    <text x="48" y="112" font-size="17" fill="#c9d6d5">grep loops + handoff markdown</text>
-    <rect x="340" y="92" width="800" height="28" rx="6" fill="#3a4a4c"/>
-    <text x="1156" y="113" font-size="18" font-weight="700" fill="#e7efee">~14,000 tok</text>
-
-    <text x="48" y="182" font-size="17" fill="#c9d6d5">engram boot</text>
-    <rect x="340" y="162" width="24" height="28" rx="6" fill="#5ee6d8"/>
-    <text x="380" y="183" font-size="18" font-weight="700" fill="#5ee6d8">~420 tok</text>
-    <text x="490" y="183" font-size="15" fill="#9fb3b1">≈ 33× less, bounded by a hard budget cap</text>
-
-    <text x="48" y="232" font-size="13" fill="#6f8584">Targets from the v1.0 architecture, to be proven by the benchmark harness, not assumed.</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="200" viewBox="0 0 720 200" role="img" aria-labelledby="title desc">
+  <title id="title">Resume context · design targets</title>
+  <desc id="desc">Two bars on the same scale: a conventional handoff of 14,000 tokens and an engram resume of 420 tokens. Hypothesis, not measurements.</desc>
+  <rect width="720" height="200" rx="8" fill="#102e31"/>
+  <g font-family="'DejaVu Sans', Verdana, sans-serif" font-size="25" fill="#eff9f6">
+    <text x="30" y="58">Handoff</text>
+    <text x="690" y="58" text-anchor="end">~14,000 tokens</text>
+    <text x="30" y="142">engram</text>
+    <text x="690" y="142" text-anchor="end" fill="#a6e8d3">~420 tokens</text>
   </g>
+  <g fill="#436266"><rect x="30" y="74" width="660" height="10"/><rect x="30" y="158" width="660" height="10"/></g>
+  <rect x="30" y="74" width="660" height="10" fill="#b5c9c7"/>
+  <rect x="30" y="158" width="19.8" height="10" fill="#a6e8d3"/>
 </svg>

@@ -1,189 +1,74 @@
-<p align="center">
-  <img src="assets/engram-banner.svg" alt="engram: one local brain for every AI coding harness" width="100%">
-</p>
+# ![engram](assets/engram-banner.svg)
 
-<p align="center">
-  <img alt="Stage" src="https://img.shields.io/badge/stage-architecture-2fd4c4?style=flat-square&labelColor=0a1c1f">
-  <img alt="Target" src="https://img.shields.io/badge/target-v1.0-2fd4c4?style=flat-square&labelColor=0a1c1f">
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-single_binary-2fd4c4?style=flat-square&logo=rust&logoColor=white&labelColor=0a1c1f">
-  <img alt="SQLite" src="https://img.shields.io/badge/SQLite-WAL_%2B_FTS5-2fd4c4?style=flat-square&logo=sqlite&logoColor=white&labelColor=0a1c1f">
-  <img alt="MCP" src="https://img.shields.io/badge/MCP-stdio_bridge-2fd4c4?style=flat-square&labelColor=0a1c1f">
-  <img alt="OS" src="https://img.shields.io/badge/Windows_·_macOS_·_Linux-2fd4c4?style=flat-square&labelColor=0a1c1f">
-</p>
+**Local project memory for coding agents.** Start a new session in a different harness and pick up the same story: what was decided, who’s working on it, and where the relevant code lives now.
 
-<h3 align="center">Agents forget. <code>engram</code> remembers.</h3>
+One Rust binary. Back up the project ledger (`engram.db`); rebuild each worktree’s code index (`cache.db`) from source. No account, cloud service, or background daemon required.
 
-<p align="center">
-  A single Rust binary and one SQLite file that give <b>any</b> AI coding harness a shared memory:<br>
-  versioned session snapshots, hotness-ranked recall, dependency-aware tickets, and an L2 code cache<br>
-  that never serves a stale line.
-</p>
+**v1.0 architecture frozen** · Ready for implementation; no release to install yet. [Read the design](docs/ARCHITECTURE.md)
 
-<p align="center">
-  <a href="#-why">Why</a> ·
-  <a href="#-how-it-works">How it works</a> ·
-  <a href="#-the-four-engines">The four engines</a> ·
-  <a href="#-a-session-with-engram">A session</a> ·
-  <a href="#-roadmap">Roadmap</a> ·
-  <a href="#-principles">Principles</a>
-</p>
+## A handoff, without the transcript
 
----
+Pi found a bug: an editor can change a file without changing its size or modification time. It recorded the decision to verify the bytes. Tomorrow, Codex gets story `S42`: write the regression test. It needs the decision and the current function, not yesterday’s conversation.
 
-## ◆ Why
-
-Every coding agent starts its session as a stranger to the repository it worked on yesterday.
-It re-reads the handoff, re-greps the tree, re-discovers the constraint someone already found,
-and spends a fifth of its context window just catching up. Then the window fills, the session
-ends, and the next agent starts the same loop.
-
-`engram` breaks the loop. In neuroscience an *engram* is the physical trace a memory leaves
-behind. Here it is the trace your agents leave behind: what was decided, what is blocked, what
-is hot, and exactly where in the code it lives.
-
-<p align="center">
-  <img src="assets/context-budget.svg" alt="Design target: ~14,000 tokens to resume today versus ~420 tokens with engram boot" width="100%">
-</p>
-
-## ◆ How it works
-
-```mermaid
-flowchart LR
-    subgraph H["Any harness"]
-        direction TB
-        CC["Claude Code"]
-        CX["Codex"]
-        PI["Pi"]
-        GM["Gemini / Antigravity"]
-        CI["CI runners"]
-    end
-
-    H -- "JSON CLI" --> E
-    H -- "stdio MCP" --> E
-
-    subgraph E["engram (one Rust binary)"]
-        direction TB
-        S["Snapshot ledger<br/>append-only · rollback"]
-        D["Hotness decay<br/>bounded boot context"]
-        T["Tickets<br/>epics · stories · DAG"]
-        L["L2 code cache<br/>tree-sitter · FTS5"]
-    end
-
-    E --> DB[("engram.db<br/>SQLite WAL + FTS5")]
-    G["Git blob SHA"] -. "invalidates" .-> L
+```sh
+engram boot --story S42
+engram recall verify_blob
 ```
 
-No server, no daemon you have to babysit, no cloud. One binary reads and writes one local
-database file. Every harness talks to it the same way, so switching models or tools never
-costs you the memory.
+`boot` reads a **snapshot**. `recall` checks the **working file** before returning a line range. Roll back the decision and you can still find today’s function. Rename the function and you don’t lose the decision.
 
-## ◆ The four engines
+<details>
+<summary><strong>Inside the boot packet</strong> · example JSON CLI response</summary>
 
-<table>
-<tr>
-<td width="50%" valign="top">
-
-### 🧬 Snapshot ledger
-Versioned session commits in SQLite WAL. Every write is **append-only** and carries its parent
-snapshot hash. Roll back to any prior commit in milliseconds; `PRAGMA quick_check` verifies
-integrity on every open.
-
-</td>
-<td width="50%" valign="top">
-
-### 🔥 Hotness decay
-Time-weighted scores promote active decisions, open blockers and recently touched files.
-Cold entries fade out of the hot window, pinned invariants never do. `engram boot` returns
-deterministic JSON under a **hard token cap**.
-
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-
-### 🗂️ Structured tickets
-Epics, stories and blocker edges live next to the memory. Cycles are rejected at write time.
-`engram ready` returns the next **unblocked** story through a bounded depth-2 traversal, not a
-scan of a sprawling markdown checklist.
-
-</td>
-<td width="50%" valign="top">
-
-### ⚡ L2 code cache
-tree-sitter turns Rust, TypeScript, Python and SQL into symbol outlines with exact line spans,
-searchable through FTS5 BM25. Each file is fingerprinted by **Git blob SHA**: a changed file is
-re-indexed in under 50 ms, so recall never returns a stale line.
-
-</td>
-</tr>
-</table>
-
-| | Target | How |
-| :-- | :-- | :-- |
-| **Storage** | one local file | rusqlite · WAL · FTS5 |
-| **Invalidation** | < 50 ms, zero stale lines | Git blob SHA + mtime fingerprint |
-| **Resume context** | ~420 tokens | hotness ranking + byte-capped JSON |
-| **Graph guard** | depth ≤ 2 | visited set + strict payload cap |
-
-## ◆ A session with engram
-
-> The commands below are the **target interface** from the architecture, not a shipped build.
-
-```console
-$ engram boot --budget 500
+```json
 {
-  "snapshot": "s-0193 ← s-0192",
-  "hot": [
-    { "kind": "decision", "id": "D17", "text": "Recall returns spans, never whole files", "heat": 0.94 },
-    { "kind": "blocker",  "id": "B4",  "text": "FTS5 tokenizer splits snake_case wrong",   "heat": 0.81 },
-    { "kind": "file",     "path": "src/recall/rank.rs",                                    "heat": 0.77 }
-  ],
-  "ready": [{ "story": "#42", "title": "Cycle rejection on edge insert", "epic": "Tickets" }],
-  "tokens": 412
+  "v": 1,
+  "ok": true,
+  "data": {
+    "snapshot": "7d1424093163d5ac5fe49ee4e6e6fea22e35db28f769a42a6db542a36d49be81",
+    "asOf": "2026-11-26T12:00:00Z",
+    "hot": [
+      {
+        "id": "D17",
+        "kind": "decision",
+        "text": "Verify file bytes even when size and mtime match.",
+        "heat": 950
+      }
+    ],
+    "ready": [],
+    "focus": {"kind": "story", "id": "S42", "title": "Test same-size edits"}
+  },
+  "truncated": false
 }
-
-$ engram recall "rank by hotness"
-src/recall/rank.rs:88-121   fn rank_hot(entries: &[Entry], now: Instant) -> Vec<Ranked>
-src/decay.rs:14-39          fn half_life(kind: Kind) -> Duration
-
-$ engram commit -m "B4 fixed: unicode61 with tokenchars '_'"
-s-0194 ← s-0193 · quick_check ok
 ```
 
-## ◆ Roadmap
+Illustrative data, formatted for reading. The v1 contract uses compact JSON for both CLI and stdio MCP. The `cl100k_base` reference-token budget includes the envelope, not just the text inside `hot`.
 
-| Phase | Milestone | Done when |
-| :-- | :-- | :-- |
-| **v0.1** | Versioned snapshots & hotness decay | WAL snapshots pass rollback and `quick_check` tests; `engram boot` and `engram decay` emit deterministic JSON under 500 tokens. |
-| **v0.2** | Epics, stories & dependency DAG | Cycle-free DAG enforced; `engram ready` returns unblocked work through depth-2 traversal with a byte cap. |
-| **v0.3** | L2 code cache | tree-sitter symbols in FTS5; Git blob SHA diffs re-index changed files in under 50 ms with zero stale recall. |
-| **v1.0** | Multi-harness bridge & visual board | Any harness connects over JSON CLI or stdio MCP with bounded responses; a local board shows epics, heat and snapshot timelines on Windows, macOS and Linux. |
+</details>
 
-The full phase breakdown lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
+## What survives a session
 
-## ◆ Principles
+**Decisions, with history.** Each commit names its parent. Rollback appends a new snapshot rather than erasing the intervening work. Search the decisions at a particular snapshot, or let `boot` select recent, relevant entries. Pinned constraints stay in the packet; ordinary findings cool with age.
 
-- **Harness-agnostic.** No vendor owns the memory. Claude, Codex, Pi, Gemini and CI read the same
-  file through the same contract.
-- **Local-first.** One binary, one SQLite file, nothing leaves the machine.
-- **Bounded by design.** Every response has a token or byte ceiling. Memory that floods the
-  context window is a bug.
-- **Append-only truth.** Nothing is overwritten in place. Every state has a parent and a way back.
-- **Never stale.** Code recall is keyed to Git blob SHAs, not to hope.
-- **Measured, not assumed.** Memory has a cost too. Benchmarks compare runs with and without
-  `engram`, building costs included.
+**Stories, with dependencies.** `ready` answers *what is unblocked?* A live claim answers *who is working on it?* A claim survives the end of a turn while an agent waits for your reply. The agent can hand it off explicitly or release it when the session ends. If heartbeats stop, the lease expires without marking the story done. Use `claims` for current holders and `activity` for transitions.
 
-## ◆ Lineage
+**Code, by reference.** Tree-sitter extracts declarations; SQLite FTS5 makes them searchable. Results point to a path, signature, blob and line span instead of dumping a file. If engram can’t verify a hit against the working bytes, it omits it and reports incomplete coverage.
 
-`engram` was born as **Project RECON** (Retrieval Engine for Context, Organization & Navigation).
-RECON asked the right question: how do agents stop rediscovering the same terrain? `engram` keeps
-that question and replaces the answer with a smaller, sharper core. The original RECON
-architecture notes stay in [`docs/archive/recon`](docs/archive/recon) for reference.
+Claude Code, Codex, Pi, Gemini and CI use the same **JSON CLI or stdio MCP contract**. Linked worktrees share project decisions and tickets across branches; `boot --story` or `--epic` narrows the handoff. Each worktree indexes only its own files. The headless v1.0 targets Linux, Windows and macOS.
 
-## ◆ Status
+## What would count as a win?
 
-`engram` is in its **architecture phase**: the v1.0 architecture is locked as of 26 November 2026
-and no code has shipped yet. Numbers on this page are design targets that the benchmark harness
-must prove.
+The design target is **about 420 tokens to resume correctly**, versus **about 14,000 for a conventional handoff**. Neither figure is a measured result.
 
-<p align="center"><sub>Built for agents that should remember what they learned yesterday.</sub></p>
+![Resume-context hypothesis on a common token scale: conventional handoff about 14,000; engram about 420.](assets/context-budget.svg)
+
+A small first reply doesn’t prove anything if the agent spends the next ten calls recovering missing context. Using checkpoints from Navo and the rest of the suite, the benchmark counts those reads, the cost of creating and maintaining memory, and whether the resulting change passes the same acceptance tests. It compares a normal handoff, unaided rediscovery, and direct engram retrieval. Only sanitized numeric counters may be published, never code, paths or secrets. [Read the benchmark protocol →](docs/ARCHITECTURE.md#benchmark-test-the-resume-claim-separately-from-the-cost-claim)
+
+## Build sequence
+
+1. **v0.1 · Remember.** Append-only snapshots, rollback, decay and bounded boot packets.
+2. **v0.2 · Coordinate.** Epics, stories, cycle rejection and the ready queue.
+3. **v0.3 · Locate.** Verified symbol outlines. Target: a warm refresh of a file ≤64 KiB in **under 50 ms at p95** on the owner’s Linux NVMe host with 2–4 agents. Report cold CLI latency separately.
+4. **v1.0 · Hand off.** Headless CLI and stdio MCP for memory, tickets and activity. A separate web UI follows after v1, using the same read APIs.
+
+[Architecture and trade-offs](docs/ARCHITECTURE.md) · [Roadmap mirror (upstream sync pending)](docs/ROADMAP.md) · [Original Project RECON notes](docs/archive/recon/README.md)
