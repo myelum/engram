@@ -43,21 +43,35 @@ pub fn run() -> ExitCode {
     };
 
     match cli.command {
-        Command::Init => cmd_init(cli.root),
+        Command::Init => reject_ro_or(cli.read_only, || cmd_init(cli.root)),
         Command::Status => cmd_status(cli.root.as_deref()),
         Command::Check => cmd_check(cli.root.as_deref()),
         Command::Backup { out } => cmd_backup(cli.root.as_deref(), &out),
-        Command::Restore { from, dest_dir } => cmd_restore(&from, &dest_dir),
-        Command::Migrate { backup_dir } => cmd_migrate(cli.root.as_deref(), &backup_dir),
+        Command::Restore { from, dest_dir } => {
+            reject_ro_or(cli.read_only, || cmd_restore(&from, &dest_dir))
+        }
+        Command::Migrate { backup_dir } => reject_ro_or(cli.read_only, || {
+            cmd_migrate(cli.root.as_deref(), &backup_dir)
+        }),
         Command::Revoke {
             story,
             expect_claim,
             confirm,
-        } => cmd_revoke(cli.root.as_deref(), &story, &expect_claim, confirm),
+        } => reject_ro_or(cli.read_only, || {
+            cmd_revoke(cli.root.as_deref(), &story, &expect_claim, confirm)
+        }),
         Command::Mcp {
             allow_cache_refresh,
             allow_write,
-        } => cmd_mcp(cli.root.as_deref(), allow_cache_refresh, allow_write),
+        } => {
+            if cli.read_only && (allow_cache_refresh || allow_write) {
+                return emit_domain_error(&DomainError::new(
+                    ErrorCode::InvalidInput,
+                    "--read-only conflicts with --allow-cache-refresh / --allow-write",
+                ));
+            }
+            cmd_mcp(cli.root.as_deref(), allow_cache_refresh, allow_write)
+        }
         other => run_v1_request_command(
             cli.root.as_deref(),
             cli.budget,
@@ -66,6 +80,16 @@ pub fn run() -> ExitCode {
             other,
         ),
     }
+}
+
+fn reject_ro_or<F: FnOnce() -> ExitCode>(read_only: bool, f: F) -> ExitCode {
+    if read_only {
+        return emit_domain_error(&DomainError::new(
+            ErrorCode::PermissionDenied,
+            "mutating operator command is disabled under --read-only",
+        ));
+    }
+    f()
 }
 
 fn run_v1_request_command(
@@ -93,7 +117,9 @@ fn run_v1_request_command(
         Err(err) => return emit_domain_error(&err),
     };
     let res = dispatcher.dispatch(req);
-    write_stdout(&res.json_with_lf);
+    if write_stdout(&res.json_with_lf).is_err() {
+        return ExitCode::from(ErrorCode::IoError.exit_code());
+    }
     ExitCode::from(res.exit_code)
 }
 
@@ -103,6 +129,12 @@ fn build_request_v1(
     budget_bytes: Option<usize>,
 ) -> Result<RequestV1, DomainError> {
     if matches!(command, Command::Request) {
+        if budget_tokens.is_some() || budget_bytes.is_some() {
+            return Err(DomainError::new(
+                ErrorCode::InvalidInput,
+                "engram request reads budget from stdin JSON; omit --budget / --budget-bytes",
+            ));
+        }
         let bytes = read_bounded_stdin()?;
         return decode_and_validate_request(&bytes);
     }

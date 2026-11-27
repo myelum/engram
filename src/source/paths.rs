@@ -1,27 +1,25 @@
-//! Root-confined file opening, OS directory-entry spelling `pathKey`, handle identity checks,
-//! and non-overridable VCS/secret/build exclusions (`ARCHITECTURE.md:176`).
+//! Root-confined file opening (`openat` + `O_NOFOLLOW` + `O_NONBLOCK` on Unix), uniform
+//! `.gitignore` + non-overridable exclusion enforcement, OS directory-entry `pathKey` recovery,
+//! and before/after handle-identity verification (`ARCHITECTURE.md:159, 176`).
 
-use std::fs::{self, File, Metadata};
+#[cfg(not(unix))]
+use std::fs;
+use std::fs::{File, Metadata};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use crate::contract::{SkippedCounts, detect_secret, limits};
+#[cfg(unix)]
+use crate::contract::ErrorCode;
+use crate::contract::{DomainError, SkippedCounts, limits};
+pub(crate) use crate::source::policy::EXCLUDED_DIRS;
+pub use crate::source::policy::{
+    SourceLanguage, is_excluded_relative_path, is_ignored_by_repo_policy, language_for_path,
+};
+use crate::store::path_fs_identity;
 
 /// Hard file input cap for L2 hashing and tree-sitter parsing (1 MiB).
 pub const MAX_SOURCE_FILE_BYTES: u64 = 1_048_576;
-
-/// Supported compiled-in source languages (`ARCHITECTURE.md:156`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SourceLanguage {
-    Rust,
-    TypeScript,
-    Tsx,
-    JavaScript,
-    Jsx,
-    Python,
-    Sql,
-}
 
 /// Reason a candidate file was skipped during inspection or indexing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,93 +59,124 @@ pub struct VerifiedFileRead {
     pub bytes: Vec<u8>,
 }
 
-/// Non-overridable excluded directory component names.
-const EXCLUDED_DIRS: &[&str] = &[
-    ".git",
-    ".hg",
-    ".svn",
-    "target",
-    "node_modules",
-    "dist",
-    "build",
-    ".venv",
-    "venv",
-    "__pycache__",
-    ".next",
-    ".svelte-kit",
-    ".cache",
-    "vendor",
-];
-
-/// Non-overridable excluded sensitive/binary filenames.
-const EXCLUDED_FILENAMES: &[&str] = &[
-    ".env",
-    "id_rsa",
-    "id_ed25519",
-    "id_ecdsa",
-    "credentials.json",
-    "secrets.json",
-    "auth.json",
-    ".netrc",
-    ".npmrc",
-    ".pypirc",
-];
-
-/// Non-overridable excluded sensitive/DB extensions.
-const EXCLUDED_EXTENSIONS: &[&str] = &[
-    "pem", "key", "p12", "pfx", "jks", "kdbx", "db", "db-wal", "db-shm", "sqlite", "sqlite3",
-    "exe", "dll", "so", "dylib", "wasm", "png", "jpg", "jpeg", "gif", "pdf", "zip", "tar", "gz",
-];
-
-/// Maps an allowed source extension to its `SourceLanguage`.
-#[must_use]
-pub fn language_for_path(path: &str) -> Option<SourceLanguage> {
-    let ext = Path::new(path).extension()?.to_str()?;
-    match ext.to_ascii_lowercase().as_str() {
-        "rs" => Some(SourceLanguage::Rust),
-        "ts" | "mts" | "cts" => Some(SourceLanguage::TypeScript),
-        "tsx" => Some(SourceLanguage::Tsx),
-        "js" | "mjs" | "cjs" => Some(SourceLanguage::JavaScript),
-        "jsx" => Some(SourceLanguage::Jsx),
-        "py" | "pyi" => Some(SourceLanguage::Python),
-        "sql" => Some(SourceLanguage::Sql),
-        _ => None,
-    }
+/// Verified handle bound to a registered worktree root directory for the lifetime of `SourceEngine`.
+pub struct RootHandle {
+    path: PathBuf,
+    fs_identity: String,
+    #[cfg(unix)]
+    dir_fd: rustix::fd::OwnedFd,
 }
 
-/// Returns true if any component or filename falls under non-overridable exclusions.
-#[must_use]
-pub fn is_excluded_relative_path(rel_path: &str) -> bool {
-    let parts: Vec<&str> = rel_path.split('/').collect();
-    if parts.is_empty() {
-        return true;
-    }
-    for dir in &parts[..parts.len().saturating_sub(1)] {
-        if EXCLUDED_DIRS.contains(dir) {
-            return true;
+impl RootHandle {
+    /// Opens and verifies the registered root directory descriptor (no symlink follow on Unix).
+    pub fn open(root_path: PathBuf) -> Result<Self, DomainError> {
+        let fs_identity = path_fs_identity(&root_path)?;
+        #[cfg(unix)]
+        {
+            use rustix::fs::{Mode, OFlags, fstat, open};
+            let fd = open(
+                &root_path,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                Mode::empty(),
+            )
+            .map_err(|_| {
+                DomainError::new(
+                    ErrorCode::UnregisteredRoot,
+                    "failed opening registered root directory handle",
+                )
+            })?;
+            let st = fstat(&fd).map_err(|_| {
+                DomainError::new(ErrorCode::IoError, "failed stating registered root handle")
+            })?;
+            let fd_id = format!("unix:{}:{}", st.st_dev, st.st_ino);
+            if fd_id != fs_identity {
+                return Err(DomainError::new(
+                    ErrorCode::UnregisteredRoot,
+                    "registered root directory changed during open",
+                ));
+            }
+            Ok(Self {
+                path: root_path,
+                fs_identity,
+                dir_fd: fd,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(Self {
+                path: root_path,
+                fs_identity,
+            })
         }
     }
-    let file_name = parts[parts.len() - 1];
-    let lower_name = file_name.to_ascii_lowercase();
-    if lower_name.starts_with(".env") || EXCLUDED_FILENAMES.contains(&lower_name.as_str()) {
-        return true;
+
+    /// Returns the registered canonical root path (for `gix` and walker configuration).
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
     }
-    if let Some(ext) = Path::new(file_name).extension().and_then(|e| e.to_str())
-        && EXCLUDED_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
-    {
-        return true;
+
+    /// Returns the bound filesystem identity observed when the root handle opened.
+    #[must_use]
+    pub fn fs_identity(&self) -> &str {
+        &self.fs_identity
     }
-    detect_secret(rel_path).is_some()
 }
 
-/// Validates a root-relative path component-by-component, resolves exact OS directory-entry
-/// spelling for `pathKey`, opens the regular file (rejecting symlinks/devices), reads up to
-/// 1 MiB, and verifies handle identity before and after the read (`ARCHITECTURE.md:159, 176`).
+/// Reads and verifies a root-confined source file from an open `RootHandle`, enforcing uniform
+/// ignore policy (when `git_common_dir_for_ignore` is `Some`), symlink/FIFO/reparse rejection,
+/// 1 MiB cap, and before/after handle identity checks (`ARCHITECTURE.md:159, 176`).
 pub fn read_confined_file(
-    root: &Path,
+    root: &RootHandle,
     rel_path: &str,
     require_utf8: bool,
+    ignore_policy: Option<Option<&Path>>,
 ) -> Result<VerifiedFileRead, FileSkipReason> {
+    validate_rel_path_syntax(rel_path)?;
+    if let Some(git_common) = ignore_policy
+        && is_ignored_by_repo_policy(root.path(), git_common, rel_path)
+    {
+        return Err(FileSkipReason::Denied);
+    }
+
+    #[cfg(unix)]
+    {
+        read_confined_unix(root, rel_path, require_utf8, ignore_policy)
+    }
+    #[cfg(not(unix))]
+    {
+        read_confined_fallback(root, rel_path, require_utf8, ignore_policy)
+    }
+}
+
+/// Resolves exact OS directory-entry spelling relative to an open `RootHandle`.
+pub fn resolve_confined_spelling(
+    root: &RootHandle,
+    rel_path: &str,
+    ignore_policy: Option<Option<&Path>>,
+) -> Result<String, FileSkipReason> {
+    validate_rel_path_syntax(rel_path)?;
+    if let Some(git_common) = ignore_policy
+        && is_ignored_by_repo_policy(root.path(), git_common, rel_path)
+    {
+        return Err(FileSkipReason::Denied);
+    }
+
+    #[cfg(unix)]
+    {
+        let (_, _, exact_key) = walk_to_parent_unix(&root.dir_fd, rel_path)?;
+        check_resolved_key(&exact_key, root.path(), ignore_policy)?;
+        Ok(exact_key)
+    }
+    #[cfg(not(unix))]
+    {
+        let (_, exact_key) = resolve_confined_fallback(root.path(), rel_path)?;
+        check_resolved_key(&exact_key, root.path(), ignore_policy)?;
+        Ok(exact_key)
+    }
+}
+
+fn validate_rel_path_syntax(rel_path: &str) -> Result<(), FileSkipReason> {
     if rel_path.is_empty()
         || rel_path.len() > limits::PATH
         || rel_path.starts_with('/')
@@ -161,49 +190,85 @@ pub fn read_confined_file(
     if is_excluded_relative_path(rel_path) {
         return Err(FileSkipReason::Denied);
     }
+    for comp in rel_path.split('/') {
+        if comp.is_empty() || comp == "." || comp == ".." {
+            return Err(FileSkipReason::Denied);
+        }
+    }
+    Ok(())
+}
 
-    let (full_path, exact_key) = resolve_confined_spelling(root, rel_path)?;
-    let meta_path = fs::symlink_metadata(&full_path).map_err(map_io_to_skip)?;
-    if meta_path.file_type().is_symlink() || !meta_path.is_file() {
+fn check_resolved_key(
+    exact_key: &str,
+    root: &Path,
+    ignore_policy: Option<Option<&Path>>,
+) -> Result<(), FileSkipReason> {
+    if exact_key.len() > limits::PATH || is_excluded_relative_path(exact_key) {
         return Err(FileSkipReason::Denied);
     }
-    if meta_path.len() > MAX_SOURCE_FILE_BYTES {
-        return Err(FileSkipReason::TooLarge);
-    }
-
-    let file = File::open(&full_path).map_err(map_io_to_skip)?;
-    let before = file.metadata().map_err(map_io_to_skip)?;
-    if !before.is_file() {
+    if let Some(git_common) = ignore_policy
+        && is_ignored_by_repo_policy(root, git_common, exact_key)
+    {
         return Err(FileSkipReason::Denied);
     }
-    if before.len() > MAX_SOURCE_FILE_BYTES {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn read_confined_unix(
+    root: &RootHandle,
+    rel_path: &str,
+    require_utf8: bool,
+    ignore_policy: Option<Option<&Path>>,
+) -> Result<VerifiedFileRead, FileSkipReason> {
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
+
+    let (parent_fd, leaf_name, exact_key) = walk_to_parent_unix(&root.dir_fd, rel_path)?;
+    check_resolved_key(&exact_key, root.path(), ignore_policy)?;
+
+    // Open leaf relative to opened parent directory FD: never follow symlinks, never block on FIFO.
+    let leaf_fd = openat(
+        &parent_fd,
+        leaf_name.as_str(),
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(map_errno_to_skip)?;
+
+    let before = fstat(&leaf_fd).map_err(map_errno_to_skip)?;
+    if FileType::from_raw_mode(before.st_mode) != FileType::RegularFile {
+        return Err(FileSkipReason::Denied);
+    }
+    let before_size = u64::try_from(before.st_size).map_err(|_| FileSkipReason::Denied)?;
+    if before_size > MAX_SOURCE_FILE_BYTES {
         return Err(FileSkipReason::TooLarge);
     }
-    let before_id = handle_identity(&before, &exact_key);
-    let before_mtime = metadata_mtime_ns(&before);
-    let before_size = before.len();
+    let before_id = format!("unix:{}:{}", before.st_dev, before.st_ino);
+    let before_mtime = stat_mtime_ns(&before);
 
+    let file = File::from(leaf_fd);
     let mut buf = Vec::with_capacity(usize::try_from(before_size).unwrap_or(0).min(65_536));
-    let limit = MAX_SOURCE_FILE_BYTES + 1;
-    let mut handle = file.take(limit);
+    let mut handle = file.take(MAX_SOURCE_FILE_BYTES + 1);
     handle.read_to_end(&mut buf).map_err(map_io_to_skip)?;
     if (buf.len() as u64) > MAX_SOURCE_FILE_BYTES {
         return Err(FileSkipReason::TooLarge);
     }
     let file = handle.into_inner();
 
-    let after = file.metadata().map_err(map_io_to_skip)?;
-    let path_after = fs::symlink_metadata(&full_path).map_err(map_io_to_skip)?;
-    if path_after.file_type().is_symlink() {
+    let after = fstat(&file).map_err(map_errno_to_skip)?;
+    let path_after = statat(&parent_fd, leaf_name.as_str(), AtFlags::SYMLINK_NOFOLLOW)
+        .map_err(map_errno_to_skip)?;
+    if FileType::from_raw_mode(path_after.st_mode) != FileType::RegularFile {
         return Err(FileSkipReason::Denied);
     }
-    let after_id = handle_identity(&after, &exact_key);
-    let path_id = handle_identity(&path_after, &exact_key);
+    let after_id = format!("unix:{}:{}", after.st_dev, after.st_ino);
+    let path_id = format!("unix:{}:{}", path_after.st_dev, path_after.st_ino);
+    let after_size = u64::try_from(after.st_size).unwrap_or(u64::MAX);
     if after_id != before_id
         || path_id != before_id
-        || after.len() != before_size
+        || after_size != before_size
         || (buf.len() as u64) != before_size
-        || metadata_mtime_ns(&after) != before_mtime
+        || stat_mtime_ns(&after) != before_mtime
     {
         return Err(FileSkipReason::Raced);
     }
@@ -221,76 +286,223 @@ pub fn read_confined_file(
     })
 }
 
-/// Walks every component under `root`, refusing symlinks and recovering each directory entry's
-/// exact UTF-8 OS spelling (`pathKey`). Rejects ambiguous case/normalization aliases.
-pub fn resolve_confined_spelling(
+#[cfg(unix)]
+fn walk_to_parent_unix(
+    root_fd: &rustix::fd::OwnedFd,
+    rel_path: &str,
+) -> Result<(rustix::fd::OwnedFd, String, String), FileSkipReason> {
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, statat};
+    use rustix::io::dup;
+
+    let mut cur_fd = dup(root_fd).map_err(map_errno_to_skip)?;
+    let mut exact_parts = Vec::new();
+    let components: Vec<&str> = rel_path.split('/').collect();
+
+    for (idx, comp) in components.iter().enumerate() {
+        let is_last = idx + 1 == components.len();
+        let st = statat(&cur_fd, *comp, AtFlags::SYMLINK_NOFOLLOW).map_err(map_errno_to_skip)?;
+        let ftype = FileType::from_raw_mode(st.st_mode);
+        if ftype == FileType::Symlink {
+            return Err(FileSkipReason::Denied);
+        }
+        if !is_last && ftype != FileType::Directory {
+            return Err(FileSkipReason::Denied);
+        }
+        let exact_name = recover_os_entry_name_fd(&cur_fd, comp, (st.st_dev, st.st_ino))?;
+        exact_parts.push(exact_name.clone());
+        if is_last {
+            return Ok((cur_fd, exact_name, exact_parts.join("/")));
+        }
+        cur_fd = openat(
+            &cur_fd,
+            exact_name.as_str(),
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(map_errno_to_skip)?;
+    }
+    Err(FileSkipReason::Denied)
+}
+
+#[cfg(unix)]
+fn recover_os_entry_name_fd(
+    parent_fd: &rustix::fd::OwnedFd,
+    requested: &str,
+    target_dev_ino: (u64, u64),
+) -> Result<String, FileSkipReason> {
+    use rustix::fs::{AtFlags, Dir, FileType, statat};
+    use rustix::io::dup;
+
+    let dir_dup = dup(parent_fd).map_err(map_errno_to_skip)?;
+    let mut dir = Dir::read_from(&dir_dup).map_err(map_errno_to_skip)?;
+    let mut exact_match: Option<String> = None;
+    let mut same_handle: Vec<String> = Vec::new();
+
+    for entry in dir.by_ref() {
+        let entry = entry.map_err(map_errno_to_skip)?;
+        let Ok(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        if name == "." || name == ".." {
+            continue;
+        }
+        if name == requested {
+            exact_match = Some(name.to_owned());
+            break;
+        }
+        if let Ok(st) = statat(parent_fd, name, AtFlags::SYMLINK_NOFOLLOW)
+            && FileType::from_raw_mode(st.st_mode) != FileType::Symlink
+            && (st.st_dev, st.st_ino) == target_dev_ino
+        {
+            same_handle.push(name.to_owned());
+        }
+    }
+    if let Some(exact) = exact_match {
+        return Ok(exact);
+    }
+    if same_handle.len() == 1 {
+        return Ok(same_handle.remove(0));
+    }
+    Err(FileSkipReason::Denied)
+}
+
+#[cfg(unix)]
+fn stat_mtime_ns(st: &rustix::fs::Stat) -> i64 {
+    let sec = st.st_mtime;
+    let nsec = i64::try_from(st.st_mtime_nsec).unwrap_or(0);
+    sec.saturating_mul(1_000_000_000).saturating_add(nsec)
+}
+
+#[cfg(unix)]
+fn map_errno_to_skip(err: rustix::io::Errno) -> FileSkipReason {
+    if err == rustix::io::Errno::NOENT {
+        FileSkipReason::Missing
+    } else {
+        FileSkipReason::Denied
+    }
+}
+
+#[cfg(not(unix))]
+fn read_confined_fallback(
+    root: &RootHandle,
+    rel_path: &str,
+    require_utf8: bool,
+    ignore_policy: Option<Option<&Path>>,
+) -> Result<VerifiedFileRead, FileSkipReason> {
+    let (full_path, exact_key) = resolve_confined_fallback(root.path(), rel_path)?;
+    check_resolved_key(&exact_key, root.path(), ignore_policy)?;
+    let meta_path = fs::symlink_metadata(&full_path).map_err(map_io_to_skip)?;
+    if is_reparse_or_symlink(&meta_path) || !meta_path.is_file() {
+        return Err(FileSkipReason::Denied);
+    }
+    if meta_path.len() > MAX_SOURCE_FILE_BYTES {
+        return Err(FileSkipReason::TooLarge);
+    }
+    let file = File::open(&full_path).map_err(map_io_to_skip)?;
+    let before = file.metadata().map_err(map_io_to_skip)?;
+    if is_reparse_or_symlink(&before) || !before.is_file() {
+        return Err(FileSkipReason::Denied);
+    }
+    if before.len() > MAX_SOURCE_FILE_BYTES {
+        return Err(FileSkipReason::TooLarge);
+    }
+    let before_id = handle_identity(&before, &exact_key);
+    let before_mtime = metadata_mtime_ns(&before);
+    let before_size = before.len();
+
+    let mut buf = Vec::with_capacity(usize::try_from(before_size).unwrap_or(0).min(65_536));
+    let mut handle = file.take(MAX_SOURCE_FILE_BYTES + 1);
+    handle.read_to_end(&mut buf).map_err(map_io_to_skip)?;
+    if (buf.len() as u64) > MAX_SOURCE_FILE_BYTES {
+        return Err(FileSkipReason::TooLarge);
+    }
+    let file = handle.into_inner();
+    let after = file.metadata().map_err(map_io_to_skip)?;
+    let path_after = fs::symlink_metadata(&full_path).map_err(map_io_to_skip)?;
+    if is_reparse_or_symlink(&path_after) {
+        return Err(FileSkipReason::Denied);
+    }
+    if handle_identity(&after, &exact_key) != before_id
+        || handle_identity(&path_after, &exact_key) != before_id
+        || after.len() != before_size
+        || (buf.len() as u64) != before_size
+        || metadata_mtime_ns(&after) != before_mtime
+    {
+        return Err(FileSkipReason::Raced);
+    }
+    if require_utf8 && std::str::from_utf8(&buf).is_err() {
+        return Err(FileSkipReason::NonUtf8);
+    }
+    Ok(VerifiedFileRead {
+        path_key: exact_key,
+        handle_identity: before_id,
+        size: before_size,
+        mtime_ns: before_mtime,
+        bytes: buf,
+    })
+}
+
+#[cfg(not(unix))]
+fn resolve_confined_fallback(
     root: &Path,
     rel_path: &str,
 ) -> Result<(PathBuf, String), FileSkipReason> {
     let mut cur = root.to_path_buf();
     let mut exact_parts = Vec::new();
     let components: Vec<&str> = rel_path.split('/').collect();
-
     for (idx, comp) in components.iter().enumerate() {
-        if comp.is_empty() || *comp == "." || *comp == ".." {
-            return Err(FileSkipReason::Denied);
-        }
         let candidate = cur.join(comp);
         let lmeta = fs::symlink_metadata(&candidate).map_err(map_io_to_skip)?;
-        if lmeta.file_type().is_symlink() {
+        if is_reparse_or_symlink(&lmeta) {
             return Err(FileSkipReason::Denied);
         }
         let is_last = idx + 1 == components.len();
         if !is_last && !lmeta.is_dir() {
             return Err(FileSkipReason::Denied);
         }
-
-        let exact_name = recover_os_entry_name(&cur, comp, &lmeta)?;
+        let exact_name = recover_os_entry_name_path(&cur, comp)?;
         exact_parts.push(exact_name.clone());
         cur.push(exact_name);
     }
-
-    let exact_key = exact_parts.join("/");
-    if exact_key.len() > limits::PATH || is_excluded_relative_path(&exact_key) {
-        return Err(FileSkipReason::Denied);
-    }
-    Ok((cur, exact_key))
+    Ok((cur, exact_parts.join("/")))
 }
 
-fn recover_os_entry_name(
-    parent: &Path,
-    requested: &str,
-    target_meta: &Metadata,
-) -> Result<String, FileSkipReason> {
-    // Fast exact match on case-sensitive Unix: if parent contains the exact UTF-8 spelling, verify via target handle.
-    let target_id = handle_identity(target_meta, requested);
-    let mut exact_match: Option<String> = None;
-    let mut same_handle_matches: Vec<String> = Vec::new();
-
-    let entries = fs::read_dir(parent).map_err(map_io_to_skip)?;
-    for entry in entries {
+#[cfg(not(unix))]
+fn recover_os_entry_name_path(parent: &Path, requested: &str) -> Result<String, FileSkipReason> {
+    let mut ci_matches = Vec::new();
+    for entry in fs::read_dir(parent).map_err(map_io_to_skip)? {
         let entry = entry.map_err(map_io_to_skip)?;
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
         if name == requested {
-            exact_match = Some(name);
-            break;
+            return Ok(name);
         }
-        if let Ok(emeta) = fs::symlink_metadata(entry.path())
-            && !emeta.file_type().is_symlink()
-            && handle_identity(&emeta, &name) == target_id
-        {
-            same_handle_matches.push(name);
+        if name.eq_ignore_ascii_case(requested) {
+            ci_matches.push(name);
         }
     }
-    if let Some(exact) = exact_match {
-        return Ok(exact);
+    if ci_matches.len() == 1 {
+        Ok(ci_matches.remove(0))
+    } else {
+        Err(FileSkipReason::Denied)
     }
-    if same_handle_matches.len() == 1 {
-        return Ok(same_handle_matches.remove(0));
+}
+
+#[cfg(not(unix))]
+fn is_reparse_or_symlink(meta: &Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
     }
-    Err(FileSkipReason::Denied)
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
 }
 
 /// Stable file handle identity string (`unix:<dev>:<ino>` on Unix).

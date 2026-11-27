@@ -427,7 +427,7 @@ pub struct EvidenceRef {
     pub blob: String,
 }
 
-/// Validates a logical ID (1..=64 portable ASCII chars: `[A-Za-z0-9._:-]`).
+/// Validates a logical ID (1..=64 portable ASCII chars: `[A-Za-z0-9._:-]`) and screens secrets.
 pub fn validate_logical_id(id: &str, field: &str) -> Result<(), DomainError> {
     if id.is_empty() || id.len() > limits::LOGICAL_ID {
         return Err(DomainError::new(
@@ -448,6 +448,12 @@ pub fn validate_logical_id(id: &str, field: &str) -> Result<(), DomainError> {
         return Err(DomainError::new(
             ErrorCode::InvalidInput,
             format!("{field} must contain only portable ASCII [A-Za-z0-9._:-]"),
+        ));
+    }
+    if detect_secret(id).is_some() {
+        return Err(DomainError::new(
+            ErrorCode::SecretBlocked,
+            format!("{field} rejected by secret screening"),
         ));
     }
     Ok(())
@@ -522,8 +528,23 @@ pub fn validate_tagged_blob(val: &str, field: &str) -> Result<(), DomainError> {
     ))
 }
 
-/// Validates a UUID string and returns its canonical lowercase hyphenated representation.
+/// Validates a strict canonical lowercase hyphenated UUID (`8-4-4-4-12` hex).
 pub fn validate_uuid(val: &str, field: &str) -> Result<String, DomainError> {
+    let b = val.as_bytes();
+    let hyphen_ok = b.len() == 36
+        && b[8] == b'-'
+        && b[13] == b'-'
+        && b[18] == b'-'
+        && b[23] == b'-'
+        && b.iter().enumerate().all(|(idx, byte)| {
+            matches!(idx, 8 | 13 | 18 | 23) || matches!(byte, b'0'..=b'9' | b'a'..=b'f')
+        });
+    if !hyphen_ok {
+        return Err(DomainError::new(
+            ErrorCode::InvalidInput,
+            format!("{field} must be a lowercase hyphenated UUID"),
+        ));
+    }
     let parsed = Uuid::parse_str(val).map_err(|_| {
         DomainError::new(
             ErrorCode::InvalidInput,

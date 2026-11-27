@@ -144,6 +144,7 @@ fn rank_memory_search_matches(
     let (mem_map, _) = load_id_set_map(conn, set_kind, set_root)?;
     let query_tokens = unicode61_tokens(&args.query);
     let matching_text_ids = query_memory_fts_text_ids(conn, &query_tokens)?;
+    let phrase_text_ids = query_memory_fts_phrase_ids(conn, &query_tokens)?;
 
     let mut ranked: Vec<(u8, i64, String, MemorySearchItem)> = Vec::new();
     for rev in mem_map.values() {
@@ -151,10 +152,7 @@ fn rank_memory_search_matches(
         if !matching_text_ids.contains(&m.text_id) || !memory_matches_filters(&m, args) {
             continue;
         }
-        let phrase_flag = u8::from(contains_contiguous_tokens(
-            &unicode61_tokens(&m.text),
-            &query_tokens,
-        ));
+        let phrase_flag = u8::from(phrase_text_ids.contains(&m.text_id));
         let sort_key = format!(
             "{}:{:020}:{}",
             1 - phrase_flag,
@@ -294,11 +292,26 @@ fn unicode61_tokens(input: &str) -> Vec<String> {
     tokens
 }
 
-fn contains_contiguous_tokens(haystack: &[String], needle: &[String]) -> bool {
-    if needle.is_empty() || needle.len() > haystack.len() {
-        return false;
+fn query_memory_fts_phrase_ids(
+    conn: &Connection,
+    tokens: &[String],
+) -> Result<BTreeSet<i64>, DomainError> {
+    if tokens.is_empty() {
+        return Ok(BTreeSet::new());
     }
-    haystack.windows(needle.len()).any(|w| w == needle)
+    let escaped: Vec<String> = tokens.iter().map(|t| t.replace('"', "\"\"")).collect();
+    let phrase_expr = format!("\"{}\"", escaped.join(" "));
+    let mut stmt = conn
+        .prepare("SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?1")
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "memory_fts phrase prepare failed"))?;
+    let rows = stmt
+        .query_map(params![phrase_expr], |r| r.get::<_, i64>(0))
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "memory_fts phrase query failed"))?;
+    let mut ids = BTreeSet::new();
+    for row in rows {
+        ids.insert(row.map_err(|_| DomainError::new(ErrorCode::Corrupt, "fts phrase decode"))?);
+    }
+    Ok(ids)
 }
 
 fn query_memory_fts_text_ids(

@@ -50,17 +50,36 @@ impl LedgerStore {
         }
 
         let (scope, focus, ready_epic_filter) = resolve_boot_scope(args, &tickets)?;
-        let ready_story = select_ready_stories(&tickets, &blocked, ready_epic_filter.as_deref())
-            .into_iter()
-            .next()
-            .and_then(|t| {
-                Some(BootReadyItem {
-                    id: t.id.clone(),
-                    title: t.title.clone(),
-                    epic: t.epic.clone()?,
-                    priority: t.priority.unwrap_or(0),
+        let ready_story = match &scope {
+            BootScope::Story { story_id } => tickets
+                .get(story_id)
+                .filter(|t| {
+                    t.kind == TicketKind::Story
+                        && t.status == Some(crate::contract::StoryStatus::Todo)
+                        && !blocked.contains(&t.id)
                 })
-            });
+                .and_then(|t| {
+                    Some(BootReadyItem {
+                        id: t.id.clone(),
+                        title: t.title.clone(),
+                        epic: t.epic.clone()?,
+                        priority: t.priority.unwrap_or(0),
+                    })
+                }),
+            BootScope::Epic { .. } | BootScope::Global => {
+                select_ready_stories(&tickets, &blocked, ready_epic_filter.as_deref())
+                    .into_iter()
+                    .next()
+                    .and_then(|t| {
+                        Some(BootReadyItem {
+                            id: t.id.clone(),
+                            title: t.title.clone(),
+                            epic: t.epic.clone()?,
+                            priority: t.priority.unwrap_or(0),
+                        })
+                    })
+            }
+        };
 
         let mut active_memories = Vec::with_capacity(active_map.len());
         for rev in active_map.values() {
@@ -175,16 +194,13 @@ fn resolve_boot_scope(
     tickets: &BTreeMap<String, TicketRecord>,
 ) -> Result<(BootScope, Option<BootFocus>, Option<String>), DomainError> {
     if let Some(story_id) = &args.story {
-        let t = tickets.get(story_id).ok_or_else(|| {
-            DomainError::new(
-                ErrorCode::NotFound,
-                format!("story '{story_id}' not found in snapshot"),
-            )
-        })?;
+        let t = tickets
+            .get(story_id)
+            .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "story not found in snapshot"))?;
         if t.kind != TicketKind::Story {
             return Err(DomainError::new(
                 ErrorCode::InvalidInput,
-                format!("'{story_id}' is an epic, not a story"),
+                "boot story filter named an epic, not a story",
             ));
         }
         return Ok((
@@ -200,16 +216,13 @@ fn resolve_boot_scope(
         ));
     }
     if let Some(epic_id) = &args.epic {
-        let t = tickets.get(epic_id).ok_or_else(|| {
-            DomainError::new(
-                ErrorCode::NotFound,
-                format!("epic '{epic_id}' not found in snapshot"),
-            )
-        })?;
+        let t = tickets
+            .get(epic_id)
+            .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "epic not found in snapshot"))?;
         if t.kind != TicketKind::Epic {
             return Err(DomainError::new(
                 ErrorCode::InvalidInput,
-                format!("'{epic_id}' is a story, not an epic"),
+                "boot epic filter named a story, not an epic",
             ));
         }
         let story_ids: BTreeSet<String> = tickets

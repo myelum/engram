@@ -204,18 +204,25 @@ fn trace2_duplicate_heartbeat_expiry_takeover_and_late_release_claim_refused() {
     assert_eq!(cl_after["data"]["items"][0]["claimId"], fence2);
     assert_eq!(cl_after["data"]["items"][0]["state"], "active");
 
-    // Codex completes S42 (`done`) with atomic `commit.releaseClaim(fence2)` -> emits `released`, NOT `revoked`!
+    // Codex moves S42 todo -> doing -> done with atomic `commit.releaseClaim(fence2)` -> emits `released`, NOT `revoked`!
     let done_req = json!({
         "v": 1, "op": "commit",
         "args": {
             "expectHead": head,
             "requestId": "cccc0000-0000-4000-8000-000000000004",
             "message": "finish S42",
-            "changes": [{
-                "type": "ticket.put", "id": "S42", "kind": "story", "epic": "E1",
-                "title": "Target", "status": "done", "priority": 2,
-                "owner": "codex", "acceptance": "all tests green"
-            }],
+            "changes": [
+                {
+                    "type": "ticket.put", "id": "S42", "kind": "story", "epic": "E1",
+                    "title": "Target", "status": "doing", "priority": 2,
+                    "owner": "codex"
+                },
+                {
+                    "type": "ticket.put", "id": "S42", "kind": "story", "epic": "E1",
+                    "title": "Target", "status": "done", "priority": 2,
+                    "owner": "codex", "acceptance": "all tests green"
+                }
+            ],
             "releaseClaim": { "story": "S42", "claimId": fence2, "run": run2 }
         }
     });
@@ -275,12 +282,12 @@ fn rollback_fences_unrelated_claims_and_operator_revoke_checks_fence() {
     // Operator revoke refuses wrong fence, succeeds with exact fence.
     assert!(
         app.ledger_mut()
-            .operator_revoke("S43", fence + 99, t0 + 5)
+            .operator_revoke("S43", fence + 99, &|| t0 + 5)
             .is_err()
     );
     let rev_ev = app
         .ledger_mut()
-        .operator_revoke("S43", fence, t0 + 5)
+        .operator_revoke("S43", fence, &|| t0 + 5)
         .unwrap();
     assert!(rev_ev > fence);
 
@@ -330,5 +337,53 @@ fn rollback_fences_unrelated_claims_and_operator_revoke_checks_fence() {
         }),
     );
     assert_eq!(rc, 3);
+    assert_eq!(hb["error"]["code"], "lease_lost");
+}
+
+#[test]
+fn heartbeat_samples_clock_inside_writer_lock_after_expiry() {
+    let t0 = 1_795_700_000_i64;
+    let (_tmp, mut app, clock, _head) = setup(t0);
+    let run1 = "ffff0000-0000-4000-8000-000000000001";
+    let (c1, rc) = run_json(
+        &mut app,
+        json!({
+            "v": 1, "op": "claim",
+            "args": {
+                "story": "S42", "requestId": "ffff0000-0000-4000-8000-000000000002",
+                "run": run1, "turn": "t1", "session": "s1", "harness": "pi", "model": "astra",
+                "leaseMode": "timer"
+            }
+        }),
+    );
+    assert_eq!(rc, 0, "{c1}");
+    let fence1 = c1["data"]["claimId"].as_str().unwrap().to_owned();
+    let ledger_db = app.ledger().paths().ledger_db.clone();
+
+    // Hold a second SQLite writer lock while the heartbeat starts at T+89s, then advance the
+    // injected clock to T+95s BEFORE releasing the lock -> heartbeat must observe expired time!
+    clock.0.store(t0 + 89, Ordering::SeqCst);
+    let blocker = rusqlite::Connection::open(&ledger_db).unwrap();
+    blocker.execute_batch("BEGIN IMMEDIATE;").unwrap();
+
+    let clock_bg = clock.clone();
+    let handle = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        clock_bg.0.store(t0 + 95, Ordering::SeqCst);
+        blocker.execute_batch("ROLLBACK;").unwrap();
+    });
+
+    let (hb, rc) = run_json(
+        &mut app,
+        json!({
+            "v": 1, "op": "heartbeat",
+            "args": { "story": "S42", "claimId": fence1, "run": run1, "beatSeq": 1, "model": "astra" }
+        }),
+    );
+    handle.join().unwrap();
+    assert_eq!(
+        rc, 3,
+        "queued heartbeat must fail after lock-time expiry: {hb}"
+    );
     assert_eq!(hb["error"]["code"], "lease_lost");
 }

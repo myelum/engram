@@ -3,6 +3,7 @@
 
 pub mod activity_read;
 pub mod activity_store;
+pub mod backup_restore;
 pub mod cache;
 pub mod cache_ops;
 pub mod ledger;
@@ -77,11 +78,65 @@ pub fn resolve_data_dir() -> Result<PathBuf, DomainError> {
 /// Ensures a directory exists with owner-only `0700` permissions (Unix) and verifies ownership/mode.
 pub fn ensure_private_dir(dir: &Path) -> Result<(), DomainError> {
     if !dir.exists() {
-        fs::create_dir_all(dir)
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed to create private dir"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut b = fs::DirBuilder::new();
+            b.recursive(true).mode(0o700);
+            b.create(dir).map_err(|_| {
+                DomainError::new(ErrorCode::IoError, "failed to create private dir")
+            })?;
+        }
+        #[cfg(not(unix))]
+        {
+            fs::create_dir_all(dir).map_err(|_| {
+                DomainError::new(ErrorCode::IoError, "failed to create private dir")
+            })?;
+        }
         set_private_dir_mode(dir)?;
     }
     verify_private_path(dir, true)
+}
+
+/// Creates a private regular file with owner-only `0600` mode at creation time (Unix).
+pub fn open_private_file_create(path: &Path, create_new: bool) -> Result<File, DomainError> {
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true);
+    if create_new {
+        opts.create_new(true);
+    } else {
+        opts.create(true).truncate(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            DomainError::new(ErrorCode::Conflict, "destination file already exists")
+        } else {
+            DomainError::new(ErrorCode::IoError, "failed to create private file")
+        }
+    })
+}
+
+/// Atomically publishes a staged file to `dest` without replacing an existing destination.
+pub fn publish_file_no_clobber(staged: &Path, dest: &Path) -> Result<(), DomainError> {
+    match fs::hard_link(staged, dest) {
+        Ok(()) => {
+            let _ = fs::remove_file(staged);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(DomainError::new(
+            ErrorCode::Conflict,
+            "destination file already exists; refusing to overwrite",
+        )),
+        Err(_) => Err(DomainError::new(
+            ErrorCode::IoError,
+            "failed publishing file without clobber",
+        )),
+    }
 }
 
 /// Sets owner-only `0600` permissions on a file (Unix).
@@ -116,7 +171,7 @@ pub fn set_private_dir_mode(path: &Path) -> Result<(), DomainError> {
     Ok(())
 }
 
-/// Refuses unsafe ownership or group/world permissions (`ARCHITECTURE.md:175`).
+/// Refuses unsafe ownership, symlinks/reparse points, special files, or group/world permissions.
 pub fn verify_private_path(path: &Path, expect_dir: bool) -> Result<(), DomainError> {
     let meta = fs::symlink_metadata(path).map_err(|_| {
         DomainError::new(
@@ -130,7 +185,23 @@ pub fn verify_private_path(path: &Path, expect_dir: bool) -> Result<(), DomainEr
             "refusing symlink in private storage directory",
         ));
     }
-    if expect_dir != meta.is_dir() {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(DomainError::new(
+                ErrorCode::PermissionDenied,
+                "refusing reparse point in private storage directory",
+            ));
+        }
+    }
+    let type_ok = if expect_dir {
+        meta.is_dir()
+    } else {
+        meta.is_file()
+    };
+    if !type_ok {
         return Err(DomainError::new(
             ErrorCode::Corrupt,
             "unexpected filesystem entry type in storage directory",
@@ -139,6 +210,13 @@ pub fn verify_private_path(path: &Path, expect_dir: bool) -> Result<(), DomainEr
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        let euid = rustix::process::geteuid().as_raw();
+        if meta.uid() != euid {
+            return Err(DomainError::new(
+                ErrorCode::PermissionDenied,
+                "storage path is not owned by the current user",
+            ));
+        }
         let mode = meta.mode() & 0o777;
         if mode & 0o077 != 0 {
             return Err(DomainError::new(
@@ -148,6 +226,24 @@ pub fn verify_private_path(path: &Path, expect_dir: bool) -> Result<(), DomainEr
         }
     }
     Ok(())
+}
+
+/// Verifies a SQLite database file and any existing `-wal` / `-shm` sidecars are private regular files.
+pub fn verify_db_and_sidecars(db_path: &Path) -> Result<(), DomainError> {
+    verify_private_path(db_path, false)?;
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = PathBuf::from(format!("{}{}", db_path.to_string_lossy(), suffix));
+        if sidecar.exists() {
+            verify_private_path(&sidecar, false)?;
+        }
+    }
+    Ok(())
+}
+
+/// Returns true when a rusqlite error indicates SQLite ran out of disk space (`SQLITE_FULL`).
+#[must_use]
+pub fn is_sqlite_disk_full(err: &rusqlite::Error) -> bool {
+    matches!(err.sqlite_error_code(), Some(rusqlite::ErrorCode::DiskFull))
 }
 
 /// Computes a stable OS filesystem identity string for a canonical directory path.
@@ -231,26 +327,38 @@ pub fn load_root_registry(data_dir: &Path) -> Result<RootRegistryFile, DomainErr
 pub fn save_root_registry(data_dir: &Path, reg: &RootRegistryFile) -> Result<(), DomainError> {
     ensure_private_dir(data_dir)?;
     let reg_path = data_dir.join("roots.json");
-    let tmp_path = data_dir.join(format!(".roots.json.tmp.{}", std::process::id()));
+    let tmp_path = data_dir.join(format!(".roots.json.tmp.{}", uuid::Uuid::new_v4()));
     let bytes = serde_json::to_vec_pretty(reg)
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "registry serialization failed"))?;
     {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp_path)
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed to create temp registry"))?;
-        set_private_file_mode(&tmp_path)?;
+        let mut f = open_private_file_create(&tmp_path, true)?;
         f.write_all(&bytes)
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed to write temp registry"))?;
         f.sync_all()
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed to fsync temp registry"))?;
     }
-    fs::rename(&tmp_path, &reg_path)
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed to replace root registry"))?;
+    fs::rename(&tmp_path, &reg_path).map_err(|_| {
+        let _ = fs::remove_file(&tmp_path);
+        DomainError::new(ErrorCode::IoError, "failed to replace root registry")
+    })?;
     sync_dir(data_dir);
     Ok(())
+}
+
+/// Serializes read-modify-write updates to `roots.json` under `<data_dir>/roots.lock`.
+pub fn update_root_registry<F>(data_dir: &Path, mutate: F) -> Result<(), DomainError>
+where
+    F: FnOnce(&mut RootRegistryFile),
+{
+    ensure_private_dir(data_dir)?;
+    let lock_path = data_dir.join("roots.lock");
+    let lock_file = open_lock_file(&lock_path)?;
+    lock_file
+        .lock()
+        .map_err(|_| DomainError::new(ErrorCode::Busy, "failed acquiring root registry lock"))?;
+    let mut reg = load_root_registry(data_dir)?;
+    mutate(&mut reg);
+    save_root_registry(data_dir, &reg)
 }
 
 /// Finds the registered worktree root containing `target_dir` (longest canonical prefix match)
@@ -332,19 +440,17 @@ impl MaintenanceLockGuard {
 }
 
 fn open_lock_file(lock_path: &Path) -> Result<File, DomainError> {
-    let exists = lock_path.exists();
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts
         .open(lock_path)
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed to open maintenance lock"))?;
-    if !exists {
-        set_private_file_mode(lock_path)?;
-    } else {
-        verify_private_path(lock_path, false)?;
-    }
+    verify_private_path(lock_path, false)?;
     Ok(file)
 }
 

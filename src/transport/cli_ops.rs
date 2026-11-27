@@ -23,11 +23,11 @@ use crate::store::{
     resolve_registered_root,
 };
 
-/// Writes exact bytes to stdout and flushes.
-pub fn write_stdout(text: &str) {
+/// Writes exact bytes to stdout and flushes, propagating I/O failures.
+pub fn write_stdout(text: &str) -> Result<(), io::Error> {
     let mut out = io::stdout().lock();
-    let _ = out.write_all(text.as_bytes());
-    let _ = out.flush();
+    out.write_all(text.as_bytes())?;
+    out.flush()
 }
 
 /// Writes a compact diagnostic code line to stderr (never echoes request bodies or secrets).
@@ -39,7 +39,9 @@ pub fn write_stderr_code(code: &str, msg: &str) {
 /// Emits a domain error envelope on stdout and returns its stable exit code.
 pub fn emit_domain_error(err: &DomainError) -> ExitCode {
     let envelope = format_error_envelope(err, None);
-    write_stdout(&envelope);
+    if write_stdout(&envelope).is_err() {
+        return ExitCode::from(ErrorCode::IoError.exit_code());
+    }
     ExitCode::from(err.code.exit_code())
 }
 
@@ -53,7 +55,9 @@ pub fn emit_ok_json(data: serde_json::Value) -> ExitCode {
     };
     match encode_envelope_with_lf(&env) {
         Ok((s, _)) => {
-            write_stdout(&s);
+            if write_stdout(&s).is_err() {
+                return ExitCode::from(ErrorCode::IoError.exit_code());
+            }
             ExitCode::SUCCESS
         }
         Err(_) => emit_domain_error(&DomainError::new(
@@ -256,7 +260,7 @@ pub fn cmd_revoke(
         let claim_id = parse_positive_decimal_id(expect_claim, "expect-claim")?;
         let paths = resolve_bound_paths(root_arg)?;
         let mut store = LedgerStore::open(paths)?;
-        let event_id = store.operator_revoke(story, claim_id, SystemClock.now_utc_secs())?;
+        let event_id = store.operator_revoke(story, claim_id, &|| SystemClock.now_utc_secs())?;
         Ok(json!({
             "eventId": event_id.to_string(),
             "story": story,

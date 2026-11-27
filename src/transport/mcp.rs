@@ -1,8 +1,9 @@
 //! Stdio MCP `2025-06-18` server bound to one registered root (`ARCHITECTURE.md:61, 67`).
 //!
 //! Handles `initialize`, `notifications/initialized`, `ping`, paged `tools/list`, and `tools/call`.
-//! Enforces 64 KiB frame cap, 64-byte RPC ID cap, duplicate-key rejection, one in-flight call,
-//! and returns the exact CLI envelope without LF as a single `text` item.
+//! Enforces 64 KiB frame cap (including trailing LF), strict newline framing, 64-byte non-null RPC
+//! ID cap, duplicate-key rejection, session initialization handshake, one in-flight call, and
+//! returns the exact CLI envelope without LF as a single `text` item.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
@@ -10,13 +11,16 @@ use std::io::{BufRead, Write};
 use serde_json::{Value, json};
 
 use crate::app::AppDispatcher;
-use crate::contract::{CanonicalValue, MAX_INPUT_BYTES, decode_mcp_tool_call, parse_strict_json};
+use crate::contract::{
+    CanonicalValue, ErrorCode, MAX_INPUT_BYTES, decode_mcp_tool_call, fixed_budget_floor_error,
+    format_error_envelope, parse_strict_json,
+};
 use crate::transport::mcp_schemas::{enabled_tool_specs, resolve_enabled_tool_op};
 
 /// MCP protocol version negotiated with clients.
 pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 
-/// Maximum serialized stdio JSON-RPC response frame size (64 KiB).
+/// Maximum serialized stdio JSON-RPC frame size including trailing LF (64 KiB).
 pub const MAX_MCP_FRAME_BYTES: usize = 65_536;
 
 /// Maximum serialized JSON-RPC `id` length (64 bytes).
@@ -25,34 +29,47 @@ pub const MAX_RPC_ID_BYTES: usize = 64;
 /// Maximum tools returned per `tools/list` page.
 const TOOLS_PAGE_SIZE: usize = 12;
 
+/// Per-connection MCP lifecycle handshake state.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct McpSessionState {
+    pub initialized: bool,
+    pub client_ready: bool,
+}
+
 /// Runs the synchronous single-flight stdio MCP loop until EOF or framing loss.
 pub fn run_stdio_loop<R: BufRead, W: Write>(
     dispatcher: &mut AppDispatcher,
     mut reader: R,
     mut writer: W,
 ) -> Result<(), std::io::Error> {
+    let mut session = McpSessionState::default();
     let mut line_buf: Vec<u8> = Vec::with_capacity(4096);
     loop {
         line_buf.clear();
-        let n = read_bounded_line(&mut reader, &mut line_buf, MAX_INPUT_BYTES + 2)?;
+        let n = read_bounded_line(&mut reader, &mut line_buf, MAX_MCP_FRAME_BYTES + 1)?;
         if n == 0 {
             break;
         }
-        while matches!(line_buf.last(), Some(b'\n' | b'\r')) {
-            line_buf.pop();
-        }
-        if line_buf.is_empty() {
-            continue;
-        }
-        if line_buf.len() > MAX_INPUT_BYTES {
+        // Reject frames exceeding 64 KiB (including trailing LF) or unterminated EOF framing loss.
+        if n > MAX_MCP_FRAME_BYTES {
             write_rpc_frame(
                 &mut writer,
                 &rpc_error(Value::Null, -32600, "Frame exceeds 64 KiB limit"),
             )?;
             break;
         }
+        if !line_buf.ends_with(b"\n") {
+            break;
+        }
+        line_buf.pop();
+        if line_buf.ends_with(b"\r") {
+            line_buf.pop();
+        }
+        if line_buf.is_empty() {
+            continue;
+        }
 
-        let Some(reply) = handle_mcp_frame(dispatcher, &line_buf) else {
+        let Some(reply) = handle_mcp_frame_with_state(dispatcher, &mut session, &line_buf) else {
             continue;
         };
         write_rpc_frame(&mut writer, &reply)?;
@@ -60,8 +77,15 @@ pub fn run_stdio_loop<R: BufRead, W: Write>(
     Ok(())
 }
 
-/// Processes one raw UTF-8 JSON-RPC line; returns `None` for notifications.
-pub fn handle_mcp_frame(dispatcher: &mut AppDispatcher, raw: &[u8]) -> Option<Value> {
+/// Processes one raw UTF-8 JSON-RPC line with explicit session state; returns `None` for notifications.
+pub fn handle_mcp_frame_with_state(
+    dispatcher: &mut AppDispatcher,
+    session: &mut McpSessionState,
+    raw: &[u8],
+) -> Option<Value> {
+    if raw.len() > MAX_INPUT_BYTES {
+        return Some(rpc_error(Value::Null, -32600, "Frame exceeds 64 KiB limit"));
+    }
     let ast = match parse_strict_json(raw) {
         Ok(v) => v,
         Err(_) => {
@@ -98,39 +122,88 @@ pub fn handle_mcp_frame(dispatcher: &mut AppDispatcher, raw: &[u8]) -> Option<Va
         return rpc_id.map(|id| rpc_error(id, -32600, "unknown JSON-RPC envelope field"));
     }
 
-    // Notifications (no `id`) receive no response.
-    let id = rpc_id?;
-    Some(dispatch_mcp_method(dispatcher, id, &method, params))
+    // Notifications (no `id`) update lifecycle state and emit no response.
+    let Some(id) = rpc_id else {
+        if method == "notifications/initialized" && session.initialized {
+            session.client_ready = true;
+        }
+        return None;
+    };
+    Some(dispatch_mcp_method(
+        dispatcher, session, id, &method, params,
+    ))
 }
 
 fn dispatch_mcp_method(
     dispatcher: &mut AppDispatcher,
+    session: &mut McpSessionState,
     id: Value,
     method: &str,
     params: Option<CanonicalValue>,
 ) -> Value {
     match method {
-        "initialize" => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "protocolVersion": MCP_PROTOCOL_VERSION,
-                "capabilities": { "tools": {} },
-                "serverInfo": {
-                    "name": "engram",
-                    "version": env!("CARGO_PKG_VERSION")
-                }
-            }
-        }),
+        "initialize" => handle_initialize(session, id, params),
         "ping" => json!({
             "jsonrpc": "2.0",
             "id": id,
             "result": {}
         }),
-        "tools/list" => handle_tools_list(dispatcher, id, params),
-        "tools/call" => handle_tools_call(dispatcher, id, params),
+        "tools/list" => {
+            if !session.initialized {
+                return rpc_error(id, -32002, "Server not initialized");
+            }
+            handle_tools_list(dispatcher, id, params)
+        }
+        "tools/call" => {
+            if !session.initialized {
+                return rpc_error(id, -32002, "Server not initialized");
+            }
+            handle_tools_call(dispatcher, id, params)
+        }
         _ => rpc_error(id, -32601, "Method not found"),
     }
+}
+
+fn handle_initialize(
+    session: &mut McpSessionState,
+    id: Value,
+    params: Option<CanonicalValue>,
+) -> Value {
+    let Some(CanonicalValue::Object(mut map)) = params else {
+        return rpc_error(id, -32602, "initialize params must be an object");
+    };
+    let Some(CanonicalValue::String(proto)) = map.remove("protocolVersion") else {
+        return rpc_error(id, -32602, "initialize requires string protocolVersion");
+    };
+    if proto.is_empty() || proto.len() > 64 {
+        return rpc_error(id, -32602, "invalid protocolVersion");
+    }
+    if let Some(caps) = map.remove("capabilities")
+        && !matches!(caps, CanonicalValue::Object(_))
+    {
+        return rpc_error(id, -32602, "initialize capabilities must be an object");
+    }
+    if let Some(info) = map.remove("clientInfo")
+        && !matches!(info, CanonicalValue::Object(_))
+    {
+        return rpc_error(id, -32602, "initialize clientInfo must be an object");
+    }
+    if !map.is_empty() {
+        return rpc_error(id, -32602, "unknown field in initialize params");
+    }
+    session.initialized = true;
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": { "tools": {} },
+            "serverInfo": {
+                "name": "engram",
+                "version": env!("CARGO_PKG_VERSION")
+            }
+        }
+    })
 }
 
 fn handle_tools_list(
@@ -185,17 +258,35 @@ fn handle_tools_call(
 
     let req = match decode_mcp_tool_call(op_name, arguments) {
         Ok(r) => r,
-        Err(err) => return rpc_error(id, -32602, &err.message),
+        Err(err) => {
+            return match err.code {
+                ErrorCode::InvalidInput | ErrorCode::UnsupportedVersion => {
+                    rpc_error(id, -32602, &err.message)
+                }
+                ErrorCode::BudgetTooSmall => {
+                    let floor = fixed_budget_floor_error();
+                    tool_result(id, floor.trim_end_matches('\n'), true)
+                }
+                _ => {
+                    let env = format_error_envelope(&err, None);
+                    tool_result(id, env.trim_end_matches('\n'), true)
+                }
+            };
+        }
     };
 
     let dispatched = dispatcher.dispatch(req);
     let text_no_lf = dispatched.json_with_lf.trim_end_matches('\n');
+    tool_result(id, text_no_lf, !dispatched.ok)
+}
+
+fn tool_result(id: Value, text_no_lf: &str, is_error: bool) -> Value {
     json!({
         "jsonrpc": "2.0",
         "id": id,
         "result": {
             "content": [{ "type": "text", "text": text_no_lf }],
-            "isError": !dispatched.ok
+            "isError": is_error
         }
     })
 }
@@ -212,7 +303,7 @@ fn parse_tools_cursor(params: Option<CanonicalValue>) -> Result<usize, &'static 
         return Err("unknown field in tools/list params");
     }
     match cursor {
-        None | Some(CanonicalValue::Null) => Ok(0),
+        None => Ok(0),
         Some(CanonicalValue::String(s)) => {
             s.parse::<usize>().map_err(|_| "invalid tools/list cursor")
         }
@@ -225,10 +316,9 @@ fn validate_rpc_id(id: Option<&CanonicalValue>) -> Result<Option<Value>, &'stati
         return Ok(None);
     };
     let json_id = match val {
-        CanonicalValue::Null => Value::Null,
         CanonicalValue::Int(n) => Value::Number(serde_json::Number::from(*n)),
         CanonicalValue::String(s) => Value::String(s.clone()),
-        _ => return Err("JSON-RPC id must be string, integer, or null"),
+        _ => return Err("JSON-RPC id must be a non-null string or integer"),
     };
     let encoded = serde_json::to_string(&json_id).unwrap_or_default();
     if encoded.len() > MAX_RPC_ID_BYTES {
@@ -285,7 +375,7 @@ fn read_bounded_line<R: BufRead>(
         out.extend_from_slice(&buf[..copy]);
         reader.consume(len);
         total += len;
-        if total > max_bytes {
+        if total >= max_bytes {
             return Ok(total);
         }
     }

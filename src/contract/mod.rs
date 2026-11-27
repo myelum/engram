@@ -24,18 +24,29 @@ pub use secrets::{SecretMatch, detect_secret};
 pub use types::*;
 pub use validate::{decode_and_validate_request, decode_mcp_tool_call, validate_request};
 
-/// Serializes an error envelope guaranteed to fit within a budget ceiling,
-/// dropping optional `details` if needed to respect the budget.
+/// Serializes an error envelope guaranteed to fit within a budget ceiling (or server floor),
+/// dropping optional `details` and falling back to a short fixed message if needed.
 #[must_use]
 pub fn format_error_envelope(err: &DomainError, budget: Option<EffectiveBudget>) -> String {
+    let floor = EffectiveBudget {
+        tokens: 128,
+        bytes: 512,
+    };
+    let target = budget.unwrap_or(floor);
     let with_details = err.to_envelope(true);
     if let Ok((encoded, meas)) = encode_envelope_with_lf(&with_details)
-        && budget.is_none_or(|b| fits(meas, b))
+        && fits(meas, target)
     {
         return encoded;
     }
     let bare = err.to_envelope(false);
-    match encode_envelope_with_lf(&bare) {
+    if let Ok((encoded, meas)) = encode_envelope_with_lf(&bare)
+        && fits(meas, target)
+    {
+        return encoded;
+    }
+    let short = DomainError::new(err.code, "Request failed.").to_envelope(false);
+    match encode_envelope_with_lf(&short) {
         Ok((encoded, _)) => encoded,
         Err(_) => "{\"v\":1,\"ok\":false,\"error\":{\"code\":\"internal_error\",\"message\":\"Serialization failed.\",\"retryable\":false}}\n".to_owned(),
     }

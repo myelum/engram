@@ -36,6 +36,9 @@ uuid = { version = "1.29.3", features = ["v4", "v5"] }
 proptest = "1.12.0"
 tempfile = "3.27.0"
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["fs", "process"] }
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"

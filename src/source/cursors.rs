@@ -1,6 +1,7 @@
-//! L2 cursor validation, live-file blob verification, and fixed-envelope helpers.
+//! L2 cursor validation (bounded resume keys + keyset rank tuples), live-file blob
+//! verification under uniform ignore/confinement policy, and fixed-envelope helpers.
 
-use std::path::Path;
+use sha2::{Digest, Sha256};
 
 use crate::contract::{
     Coverage, CursorPayload, DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ErrorDetails,
@@ -9,15 +10,52 @@ use crate::contract::{
 };
 use crate::source::git::{GitWorktreeInfo, hash_working_blob};
 use crate::source::paths::{
-    FileSkipReason, VerifiedFileRead, read_confined_file, resolve_confined_spelling,
+    FileSkipReason, RootHandle, VerifiedFileRead, read_confined_file, resolve_confined_spelling,
 };
-use crate::store::cache::WorktreeCache;
+use crate::store::cache_ops::RecallRankKey;
+
+/// Maximum raw path length stored verbatim in an `index` resume cursor; longer paths hash to 64 hex.
+const MAX_VERBATIM_INDEX_KEY: usize = 192;
+
+/// Parsed resume state for `index`: either an exact relative path or its SHA-256 digest.
+pub(super) enum IndexResumeKey {
+    Exact(String),
+    Hashed(String),
+}
+
+impl IndexResumeKey {
+    /// Returns true if `path` comes strictly AFTER this resume key in sorted order.
+    pub(super) fn slice_after<T>(&self, sorted: Vec<(String, T)>) -> Vec<(String, T)> {
+        match self {
+            Self::Exact(last) => sorted
+                .into_iter()
+                .filter(|(p, _)| p.as_str() > last.as_str())
+                .collect(),
+            Self::Hashed(target_hex) => slice_after_hashed(sorted, target_hex),
+        }
+    }
+}
+
+fn slice_after_hashed<T>(sorted: Vec<(String, T)>, target_hex: &str) -> Vec<(String, T)> {
+    let mut found = false;
+    let mut out = Vec::new();
+    for (p, v) in sorted {
+        if found {
+            out.push((p, v));
+            continue;
+        }
+        if hex::encode(Sha256::digest(p.as_bytes())) == target_hex {
+            found = true;
+        }
+    }
+    out
+}
 
 /// Validates an optional `index` discovery cursor against the current cache incarnation.
 pub(super) fn validate_index_cursor(
     cursor: Option<&str>,
     incarnation: &str,
-) -> Result<Option<String>, DomainError> {
+) -> Result<Option<IndexResumeKey>, DomainError> {
     let Some(tok) = cursor else {
         return Ok(None);
     };
@@ -29,14 +67,25 @@ pub(super) fn validate_index_cursor(
             "index cursor stale for current cache incarnation",
         ));
     }
-    Ok(Some(parsed.key))
+    if let Some(h) = parsed.key.strip_prefix("h:") {
+        Ok(Some(IndexResumeKey::Hashed(h.to_owned())))
+    } else if let Some(p) = parsed.key.strip_prefix("p:") {
+        Ok(Some(IndexResumeKey::Exact(p.to_owned())))
+    } else {
+        Ok(Some(IndexResumeKey::Exact(parsed.key)))
+    }
 }
 
-/// Encodes an opaque `index` continuation cursor bound to `(incarnation, last_path)`.
+/// Encodes a bounded opaque `index` continuation cursor guaranteed <= 512 bytes even for 1 KiB paths.
 pub(super) fn build_index_cursor(
     incarnation: String,
-    last_path: String,
+    last_path: &str,
 ) -> Result<String, DomainError> {
+    let key = if last_path.len() <= MAX_VERBATIM_INDEX_KEY {
+        format!("p:{last_path}")
+    } else {
+        format!("h:{}", hex::encode(Sha256::digest(last_path.as_bytes())))
+    };
     encode_cursor(&CursorPayload {
         v: 1,
         op: "index".to_owned(),
@@ -46,43 +95,53 @@ pub(super) fn build_index_cursor(
         incarnation: Some(incarnation),
         generation: None,
         epoch: None,
-        key: last_path,
+        key,
     })
     .map_err(|_| DomainError::new(ErrorCode::InternalError, "cursor encode failed"))
 }
 
-/// Validates an optional global `recall` cursor against `(filter_hash, incarnation, generation)`.
-pub(super) fn validate_recall_cursor(
+/// Parsed global `recall` cursor `(incarnation, generation, rank_key)`.
+pub(super) struct ParsedRecallCursor {
+    pub incarnation: String,
+    pub generation: u64,
+    pub after_rank: RecallRankKey,
+}
+
+/// Decodes and validates shape/filter of a global `recall` cursor; incarnation/generation are then
+/// verified atomically inside the cache's deferred snapshot transaction.
+pub(super) fn parse_recall_cursor(
     cursor: Option<&str>,
-    cache: &WorktreeCache,
     filter_hash: &str,
-) -> Result<Option<usize>, DomainError> {
+) -> Result<Option<ParsedRecallCursor>, DomainError> {
     let Some(tok) = cursor else {
         return Ok(None);
     };
-    let meta = cache.read_meta()?;
     let parsed = decode_cursor(tok)
         .map_err(|_| DomainError::new(ErrorCode::StaleCursor, "invalid recall cursor"))?;
-    if parsed.op != "recall"
-        || parsed.filter_hash != filter_hash
-        || parsed.incarnation.as_deref() != Some(meta.incarnation.as_str())
-        || parsed.generation != Some(meta.generation)
-    {
+    let (Some(inc), Some(gen_val)) = (parsed.incarnation, parsed.generation) else {
         return Err(DomainError::new(
             ErrorCode::StaleCursor,
-            "recall cursor stale; cache generation changed",
+            "recall cursor missing generation metadata",
+        ));
+    };
+    if parsed.op != "recall" || parsed.filter_hash != filter_hash {
+        return Err(DomainError::new(
+            ErrorCode::StaleCursor,
+            "recall cursor mismatched with operation or filters",
         ));
     }
-    let idx = parsed
-        .key
-        .parse::<usize>()
-        .map_err(|_| DomainError::new(ErrorCode::StaleCursor, "invalid recall cursor offset"))?;
-    Ok(Some(idx))
+    let after_rank = RecallRankKey::parse(&parsed.key)?;
+    Ok(Some(ParsedRecallCursor {
+        incarnation: inc,
+        generation: gen_val,
+        after_rank,
+    }))
 }
 
-/// Validates a path-scoped `outline`/`recall` cursor against `(filter_hash, live_blob)`.
+/// Validates a path-scoped `outline`/`recall` cursor against `(op, filter_hash, live_blob)`.
 pub(super) fn validate_blob_cursor(
     cursor: Option<&str>,
+    expected_op: &str,
     expected_filter: &str,
     expected_blob: &str,
 ) -> Result<Option<usize>, DomainError> {
@@ -91,7 +150,10 @@ pub(super) fn validate_blob_cursor(
     };
     let parsed = decode_cursor(tok)
         .map_err(|_| DomainError::new(ErrorCode::StaleCursor, "invalid cursor"))?;
-    if parsed.filter_hash != expected_filter || parsed.snapshot.as_deref() != Some(expected_blob) {
+    if parsed.op != expected_op
+        || parsed.filter_hash != expected_filter
+        || parsed.snapshot.as_deref() != Some(expected_blob)
+    {
         return Err(DomainError::new(
             ErrorCode::StaleCursor,
             "cursor stale; file blob or filters changed",
@@ -104,34 +166,37 @@ pub(super) fn validate_blob_cursor(
     Ok(Some(idx))
 }
 
-/// Reads a root-confined source file, retrying once if a concurrent modification raced.
+/// Reads a root-confined source file under uniform ignore policy, retrying once on a race.
 pub(super) fn read_live_with_retry(
-    root: &Path,
+    root: &RootHandle,
+    git: &GitWorktreeInfo,
     rel_path: &str,
 ) -> Result<VerifiedFileRead, FileSkipReason> {
-    match read_confined_file(root, rel_path, true) {
-        Err(FileSkipReason::Raced) => read_confined_file(root, rel_path, true),
+    let policy = Some(git.common_dir.as_deref());
+    match read_confined_file(root, rel_path, true, policy) {
+        Err(FileSkipReason::Raced) => read_confined_file(root, rel_path, true, policy),
         other => other,
     }
 }
 
-/// Verifies exact OS path spelling and computes the live working-byte blob digest.
+/// Verifies exact OS path spelling, uniform ignore policy, and computes live working-byte blob.
 pub(super) fn verify_live_blob(
-    root: &Path,
+    root: &RootHandle,
     git: &GitWorktreeInfo,
     rel_path: &str,
 ) -> Result<String, FileSkipReason> {
-    let (_, exact) = resolve_confined_spelling(root, rel_path)?;
+    let policy = Some(git.common_dir.as_deref());
+    let exact = resolve_confined_spelling(root, rel_path, policy)?;
     if exact != rel_path {
         return Err(FileSkipReason::Missing);
     }
-    let read = read_live_with_retry(root, rel_path)?;
+    let read = read_live_with_retry(root, git, rel_path)?;
     Ok(hash_working_blob(git.blob_alg, &read.bytes))
 }
 
 /// Convenience helper returning `Some(blob)` only when the exact live path verifies cleanly.
 pub(super) fn live_blob_for_path(
-    root: &Path,
+    root: &RootHandle,
     git: &GitWorktreeInfo,
     rel_path: &str,
 ) -> Option<String> {
@@ -150,6 +215,7 @@ pub(super) fn empty_partial_recall(
             skipped,
             next_cursor: None,
         },
+        false,
         budget,
     )
 }
@@ -166,20 +232,22 @@ pub(super) fn empty_verified_recall(
             skipped,
             next_cursor: None,
         },
+        false,
         budget,
     )
 }
 
-/// Encodes a fixed non-truncated success envelope and verifies budget admission.
+/// Encodes a fixed success envelope with explicit `truncated` flag and verifies budget admission.
 pub(super) fn encode_fixed_envelope<T: serde::Serialize>(
     data: &T,
+    truncated: bool,
     budget: EffectiveBudget,
 ) -> Result<String, DomainError> {
     let env = EnvelopeOk {
         v: WIRE_VERSION,
         ok: true,
         data,
-        truncated: false,
+        truncated,
     };
     let (encoded, meas) = encode_envelope_with_lf(&env)
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "response encode failed"))?;

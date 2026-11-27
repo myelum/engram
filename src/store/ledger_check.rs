@@ -1,20 +1,23 @@
-//! Operator `status` and `check` (full SQLite integrity + hash chain recomputation).
+//! Operator `status` and `check` (full SQLite integrity, external-content FTS5 check,
+//! bucket existence & partition checks, blocked-story verification, and hash chain recomputation).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::contract::{DomainError, ErrorCode, StatusData};
 use crate::core::ledger::{
-    SnapshotPreimage, TicketRevPreimage, hash_edge_bucket, hash_id_rev_bucket, hash_memory_rev,
-    hash_memory_text, hash_set_root, hash_snapshot, hash_ticket_rev,
+    SnapshotPreimage, TicketRevPreimage, bucket_index, hash_edge_bucket, hash_id_rev_bucket,
+    hash_memory_rev, hash_memory_text, hash_set_root, hash_snapshot, hash_ticket_rev,
 };
+use crate::core::tickets::validate_ticket_graph;
 use crate::store::file_size_or_zero;
 use crate::store::ledger::{
     LedgerStore, SnapshotHeader, decode_snapshot_header_row, load_current_epoch_tx,
     load_head_snapshot_tx,
 };
+use crate::store::ledger_boot::load_blocked_stories;
 use crate::store::ledger_commit::preimage_from_stored;
 use crate::store::ledger_sets::{
     IdSetKind, blob_to_hash, load_edge_set, load_id_set_map, load_memory_rev, load_ticket_rev,
@@ -75,53 +78,58 @@ impl LedgerStore {
         })
     }
 
-    /// Operator `check`: `integrity_check`, `foreign_key_check`, FTS5 consistency, and full
-    /// recomputation of all revision, bucket, set, and snapshot hashes (`ARCHITECTURE.md:171`).
+    /// Operator `check`: full logical, structural, FTS5 content, DAG projection, and hash check.
     pub fn deep_check(&self) -> Result<u64, DomainError> {
-        let ic: Vec<String> = {
-            let mut stmt = self
-                .conn
-                .prepare("PRAGMA integrity_check")
-                .map_err(|_| DomainError::new(ErrorCode::Corrupt, "integrity_check prep failed"))?;
-            stmt.query_map([], |r| r.get(0))
-                .map_err(|_| DomainError::new(ErrorCode::Corrupt, "integrity_check run failed"))?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|_| {
-                    DomainError::new(ErrorCode::Corrupt, "integrity_check decode failed")
-                })?
-        };
-        if ic.len() != 1 || ic[0] != "ok" {
-            return Err(DomainError::new(
-                ErrorCode::Corrupt,
-                "SQLite integrity_check failed",
-            ));
-        }
-        let fk_issues: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
-                r.get(0)
-            })
-            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "foreign_key_check failed"))?;
-        if fk_issues != 0 {
-            return Err(DomainError::new(
-                ErrorCode::Corrupt,
-                "SQLite foreign_key_check detected orphaned references",
-            ));
-        }
-        self.conn
-            .execute(
-                "INSERT INTO memory_fts(memory_fts) VALUES('integrity-check')",
-                [],
-            )
-            .map_err(|_| {
-                DomainError::new(ErrorCode::Corrupt, "memory_fts integrity-check failed")
-            })?;
-
-        verify_revision_hashes(&self.conn)?;
-        verify_id_sets(&self.conn)?;
-        verify_edge_sets(&self.conn)?;
-        verify_snapshot_chain(&self.conn, &self.project_id)
+        deep_check_conn(&self.conn, &self.project_id)
     }
+}
+
+/// Runs the full deep integrity check on any open ledger connection (used by `check` and `restore`).
+pub fn deep_check_conn(conn: &Connection, project_id: &str) -> Result<u64, DomainError> {
+    let ic: Vec<String> = {
+        let mut stmt = conn
+            .prepare("PRAGMA integrity_check")
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "integrity_check prep failed"))?;
+        stmt.query_map([], |r| r.get(0))
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "integrity_check run failed"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "integrity_check decode failed"))?
+    };
+    if ic.len() != 1 || ic[0] != "ok" {
+        return Err(DomainError::new(
+            ErrorCode::Corrupt,
+            "SQLite integrity_check failed",
+        ));
+    }
+    let fk_issues: i64 = conn
+        .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+            r.get(0)
+        })
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "foreign_key_check failed"))?;
+    if fk_issues != 0 {
+        return Err(DomainError::new(
+            ErrorCode::Corrupt,
+            "SQLite foreign_key_check detected orphaned references",
+        ));
+    }
+    // rank=1 instructs SQLite FTS5 to verify external content against `memory_text` row-by-row.
+    conn.execute(
+        "INSERT INTO memory_fts(memory_fts, rank) VALUES('integrity-check', 1)",
+        [],
+    )
+    .map_err(|_| {
+        DomainError::new(
+            ErrorCode::Corrupt,
+            "memory_fts external-content integrity-check failed",
+        )
+    })?;
+
+    verify_revision_hashes(conn)?;
+    verify_id_sets(conn)?;
+    verify_edge_sets(conn)?;
+    let snaps = verify_snapshot_chain(conn, project_id)?;
+    verify_blocked_projections(conn, &snaps)?;
+    Ok(snaps.len() as u64)
 }
 
 fn list_registered_roots(conn: &Connection) -> Result<BTreeMap<String, String>, DomainError> {
@@ -215,25 +223,35 @@ fn verify_id_sets(conn: &Connection) -> Result<(), DomainError> {
     let specs = [
         (
             "active_memory_set_roots",
+            "active_memory_buckets",
             "active_memory_bucket_members",
             "engram.v1.bucket.active_memory",
             "engram.v1.set.active_memory",
         ),
         (
             "archived_memory_set_roots",
+            "archived_memory_buckets",
             "archived_memory_bucket_members",
             "engram.v1.bucket.archived_memory",
             "engram.v1.set.archived_memory",
         ),
         (
             "ticket_set_roots",
+            "ticket_buckets",
             "ticket_bucket_members",
             "engram.v1.bucket.ticket",
             "engram.v1.set.ticket",
         ),
     ];
-    for (roots_tbl, members_tbl, bucket_tag, set_tag) in specs {
-        verify_one_id_set_family(conn, roots_tbl, members_tbl, bucket_tag, set_tag)?;
+    for (roots_tbl, buckets_tbl, members_tbl, bucket_tag, set_tag) in specs {
+        verify_one_id_set_family(
+            conn,
+            roots_tbl,
+            buckets_tbl,
+            members_tbl,
+            bucket_tag,
+            set_tag,
+        )?;
     }
     Ok(())
 }
@@ -241,6 +259,7 @@ fn verify_id_sets(conn: &Connection) -> Result<(), DomainError> {
 fn verify_one_id_set_family(
     conn: &Connection,
     roots_tbl: &str,
+    buckets_tbl: &str,
     members_tbl: &str,
     bucket_tag: &str,
     set_tag: &str,
@@ -254,6 +273,7 @@ fn verify_one_id_set_family(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| DomainError::new(ErrorCode::Corrupt, "check: set root decode failed"))?;
 
+    let exists_sql = format!("SELECT 1 FROM {buckets_tbl} WHERE bucket_hash = ?1");
     let member_sql = format!("SELECT logical_id, rev FROM {members_tbl} WHERE bucket_hash = ?1");
     for (rh, bb) in roots {
         let buckets = unpack_buckets(&bb)?;
@@ -263,8 +283,8 @@ fn verify_one_id_set_family(
                 "set root hash mismatch",
             ));
         }
-        for bhash in &buckets {
-            verify_one_id_bucket(conn, &member_sql, bucket_tag, bhash)?;
+        for (idx, bhash) in buckets.iter().enumerate() {
+            verify_one_id_bucket(conn, &exists_sql, &member_sql, bucket_tag, idx as u8, bhash)?;
         }
     }
     Ok(())
@@ -272,10 +292,22 @@ fn verify_one_id_set_family(
 
 fn verify_one_id_bucket(
     conn: &Connection,
+    exists_sql: &str,
     member_sql: &str,
     bucket_tag: &str,
+    expected_idx: u8,
     bhash: &[u8; 32],
 ) -> Result<(), DomainError> {
+    let exists: Option<i64> = conn
+        .query_row(exists_sql, params![bhash.as_slice()], |r| r.get(0))
+        .optional()
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "check: bucket existence failed"))?;
+    if exists.is_none() {
+        return Err(DomainError::new(
+            ErrorCode::Corrupt,
+            "referenced bucket row is missing",
+        ));
+    }
     let mut mstmt = conn
         .prepare_cached(member_sql)
         .map_err(|_| DomainError::new(ErrorCode::Corrupt, "check: bucket prep failed"))?;
@@ -284,10 +316,16 @@ fn verify_one_id_bucket(
         .map_err(|_| DomainError::new(ErrorCode::Corrupt, "check: bucket read failed"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| DomainError::new(ErrorCode::Corrupt, "check: member decode"))?;
-    let members: Vec<(String, [u8; 32])> = raw
-        .into_iter()
-        .map(|(id, r)| Ok((id, blob_to_hash(&r)?)))
-        .collect::<Result<Vec<_>, DomainError>>()?;
+    let mut members = Vec::with_capacity(raw.len());
+    for (id, r) in raw {
+        if bucket_index(&id) != expected_idx {
+            return Err(DomainError::new(
+                ErrorCode::Corrupt,
+                "bucket member resides in wrong radix partition",
+            ));
+        }
+        members.push((id, blob_to_hash(&r)?));
+    }
     if hash_id_rev_bucket(bucket_tag, &members) != *bhash {
         return Err(DomainError::new(ErrorCode::Corrupt, "bucket hash mismatch"));
     }
@@ -312,14 +350,32 @@ fn verify_edge_sets(conn: &Connection) -> Result<(), DomainError> {
                 "edge set root mismatch",
             ));
         }
-        for bhash in &buckets {
-            verify_one_edge_bucket(conn, bhash)?;
+        for (idx, bhash) in buckets.iter().enumerate() {
+            verify_one_edge_bucket(conn, idx as u8, bhash)?;
         }
     }
     Ok(())
 }
 
-fn verify_one_edge_bucket(conn: &Connection, bhash: &[u8; 32]) -> Result<(), DomainError> {
+fn verify_one_edge_bucket(
+    conn: &Connection,
+    expected_idx: u8,
+    bhash: &[u8; 32],
+) -> Result<(), DomainError> {
+    let exists: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM edge_buckets WHERE bucket_hash = ?1",
+            params![bhash.as_slice()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "check: edge bucket existence failed"))?;
+    if exists.is_none() {
+        return Err(DomainError::new(
+            ErrorCode::Corrupt,
+            "referenced edge bucket row is missing",
+        ));
+    }
     let mut mstmt = conn
         .prepare_cached("SELECT story, requires FROM edge_bucket_members WHERE bucket_hash = ?1")
         .map_err(|_| DomainError::new(ErrorCode::Corrupt, "check: edge prep failed"))?;
@@ -328,6 +384,14 @@ fn verify_one_edge_bucket(conn: &Connection, bhash: &[u8; 32]) -> Result<(), Dom
         .map_err(|_| DomainError::new(ErrorCode::Corrupt, "check: edge read failed"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| DomainError::new(ErrorCode::Corrupt, "check: edge decode"))?;
+    for (story, _) in &members {
+        if bucket_index(story) != expected_idx {
+            return Err(DomainError::new(
+                ErrorCode::Corrupt,
+                "edge bucket member resides in wrong radix partition",
+            ));
+        }
+    }
     if hash_edge_bucket(&members) != *bhash {
         return Err(DomainError::new(
             ErrorCode::Corrupt,
@@ -337,7 +401,10 @@ fn verify_one_edge_bucket(conn: &Connection, bhash: &[u8; 32]) -> Result<(), Dom
     Ok(())
 }
 
-fn verify_snapshot_chain(conn: &Connection, project_id: &str) -> Result<u64, DomainError> {
+fn verify_snapshot_chain(
+    conn: &Connection,
+    project_id: &str,
+) -> Result<Vec<SnapshotHeader>, DomainError> {
     let mut stmt = conn
         .prepare(
             "SELECT hash, seq, parent, restored_from, at, actor, message,
@@ -352,6 +419,12 @@ fn verify_snapshot_chain(conn: &Connection, project_id: &str) -> Result<u64, Dom
         .map_err(|_| DomainError::new(ErrorCode::Corrupt, "check: snapshot decode failed"))?
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?;
+    if snaps.is_empty() {
+        return Err(DomainError::new(
+            ErrorCode::Corrupt,
+            "ledger contains zero snapshots; missing genesis",
+        ));
+    }
 
     let mut prev_hash: Option<[u8; 32]> = None;
     for (idx, snap) in snaps.iter().enumerate() {
@@ -383,5 +456,35 @@ fn verify_snapshot_chain(conn: &Connection, project_id: &str) -> Result<u64, Dom
         }
         prev_hash = Some(snap.hash);
     }
-    Ok(snaps.len() as u64)
+    Ok(snaps)
+}
+
+fn verify_blocked_projections(
+    conn: &Connection,
+    snaps: &[SnapshotHeader],
+) -> Result<(), DomainError> {
+    let mut checked_pairs: BTreeSet<([u8; 32], [u8; 32])> = BTreeSet::new();
+    let empty_transitioned = BTreeSet::new();
+    for snap in snaps {
+        let pair = (snap.ticket_set, snap.edge_set);
+        if !checked_pairs.insert(pair) {
+            continue;
+        }
+        let (tmap, _) = load_id_set_map(conn, IdSetKind::Ticket, &snap.ticket_set)?;
+        let (edges, _) = load_edge_set(conn, &snap.edge_set)?;
+        let mut tickets = BTreeMap::new();
+        for (id, rev) in &tmap {
+            tickets.insert(id.clone(), load_ticket_rev(conn, rev)?.record);
+        }
+        let recomputed = validate_ticket_graph(&tickets, &edges, &empty_transitioned)
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "stored ticket DAG is invalid"))?;
+        let stored = load_blocked_stories(conn, &snap.ticket_set, &snap.edge_set)?;
+        if stored != recomputed.blocked_stories {
+            return Err(DomainError::new(
+                ErrorCode::Corrupt,
+                "materialized blocked_stories projection does not match ticket DAG",
+            ));
+        }
+    }
+    Ok(())
 }

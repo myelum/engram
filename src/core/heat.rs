@@ -369,18 +369,23 @@ pub fn pack_boot_envelope(input: BootPackInput) -> Result<String, DomainError> {
         focus: None,
     };
 
-    let (mut best_encoded, pin_meas) = encode_envelope_with_lf(&EnvelopeOk {
-        v: WIRE_VERSION,
-        ok: true,
-        data: data.clone(),
-        truncated: false,
-    })
-    .map_err(|_| DomainError::new(ErrorCode::InternalError, "boot serialization failed"))?;
-    if !fits(pin_meas, input.budget) {
-        return Err(pins_over_budget_error(pin_meas.tokens, pin_meas.bytes));
-    }
+    let has_optional = input.focus.is_some() || input.ready_story.is_some() || !ordinary.is_empty();
+    let (mut best_encoded, mut truncated) =
+        if let Some(enc) = try_fit_boot(&data, false, input.budget)? {
+            (enc, false)
+        } else if has_optional && let Some(enc) = try_fit_boot(&data, true, input.budget)? {
+            (enc, true)
+        } else {
+            let (_, pin_meas) = encode_envelope_with_lf(&EnvelopeOk {
+                v: WIRE_VERSION,
+                ok: true,
+                data: data.clone(),
+                truncated: has_optional,
+            })
+            .map_err(|_| DomainError::new(ErrorCode::InternalError, "boot serialization failed"))?;
+            return Err(pins_over_budget_error(pin_meas.tokens, pin_meas.bytes));
+        };
 
-    let mut truncated = false;
     if let Some(focus) = input.focus {
         data.focus = Some(focus);
         if let Some(enc) = try_fit_boot(&data, truncated, input.budget)? {

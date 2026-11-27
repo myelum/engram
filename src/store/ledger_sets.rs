@@ -180,13 +180,13 @@ fn write_empty_edge_set(tx: &Transaction<'_>) -> Result<[u8; 32], DomainError> {
     Ok(root)
 }
 
-/// Loads all `(logical_id -> rev)` pairs from an id-set root.
-pub fn load_id_set_map(
+/// Loads ONLY the 32-element bucket vector for an id-set root (without walking bucket rows).
+pub fn load_id_set_buckets(
     conn: &Connection,
     kind: IdSetKind,
     root_hash: &[u8; 32],
-) -> Result<LoadedIdSet, DomainError> {
-    let (roots_tbl, _, members_tbl, _, _) = kind.tables();
+) -> Result<BucketHashes, DomainError> {
+    let (roots_tbl, _, _, _, _) = kind.tables();
     let buckets_blob: Vec<u8> = conn
         .query_row(
             &format!("SELECT buckets FROM {roots_tbl} WHERE root_hash = ?1"),
@@ -194,7 +194,63 @@ pub fn load_id_set_map(
             |r| r.get(0),
         )
         .map_err(|_| DomainError::new(ErrorCode::Corrupt, "missing set root row"))?;
-    let buckets = unpack_buckets(&buckets_blob)?;
+    unpack_buckets(&buckets_blob)
+}
+
+/// Point-checks whether one `logical_id` exists in its partitioned bucket without scanning other buckets.
+pub fn lookup_id_in_set_bucket(
+    conn: &Connection,
+    kind: IdSetKind,
+    buckets: &BucketHashes,
+    logical_id: &str,
+) -> Result<Option<[u8; 32]>, DomainError> {
+    let (_, _, members_tbl, _, _) = kind.tables();
+    let bhash = &buckets[usize::from(bucket_index(logical_id))];
+    let rev: Option<Vec<u8>> = conn
+        .query_row(
+            &format!("SELECT rev FROM {members_tbl} WHERE bucket_hash = ?1 AND logical_id = ?2"),
+            params![bhash.as_slice(), logical_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed bucket point lookup"))?;
+    rev.as_deref().map(blob_to_hash).transpose()
+}
+
+/// Loads all `(logical_id -> rev)` rows from a single bucket hash.
+pub fn load_single_id_bucket(
+    conn: &Connection,
+    kind: IdSetKind,
+    bhash: &[u8; 32],
+) -> Result<BTreeMap<String, [u8; 32]>, DomainError> {
+    let (_, _, members_tbl, _, _) = kind.tables();
+    let mut stmt = conn
+        .prepare_cached(&format!(
+            "SELECT logical_id, rev FROM {members_tbl} WHERE bucket_hash = ?1"
+        ))
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed preparing single bucket read"))?;
+    let rows = stmt
+        .query_map(params![bhash.as_slice()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed querying single bucket"))?;
+    let mut map = BTreeMap::new();
+    for row in rows {
+        let (id, rev_bytes) =
+            row.map_err(|_| DomainError::new(ErrorCode::Corrupt, "bucket member decode failed"))?;
+        map.insert(id, blob_to_hash(&rev_bytes)?);
+    }
+    Ok(map)
+}
+
+/// Loads all `(logical_id -> rev)` pairs from an id-set root.
+pub fn load_id_set_map(
+    conn: &Connection,
+    kind: IdSetKind,
+    root_hash: &[u8; 32],
+) -> Result<LoadedIdSet, DomainError> {
+    let buckets = load_id_set_buckets(conn, kind, root_hash)?;
+    let (_, _, members_tbl, _, _) = kind.tables();
     let mut unique_buckets: BTreeSet<[u8; 32]> = BTreeSet::new();
     let mut map = BTreeMap::new();
     let mut stmt = conn
