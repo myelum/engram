@@ -1,0 +1,431 @@
+//! Compiled-in versioned tree-sitter symbol & call-site extractor for Rust, TypeScript/TSX,
+//! JavaScript/JSX, Python, and SQL (`ARCHITECTURE.md:156`).
+
+use std::collections::BTreeMap;
+
+use tree_sitter::{Language, Node, Parser};
+
+use crate::contract::{detect_secret, limits};
+use crate::source::paths::{FileSkipReason, SourceLanguage};
+
+/// Extractor grammar/query version stored alongside cached outlines.
+pub const PARSER_VERSION: i64 = 1;
+
+/// One extracted symbol declaration or syntactic call site.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractedSymbol {
+    pub kind: String,
+    pub is_call: bool,
+    pub name: String,
+    pub enclosing_symbol: Option<String>,
+    pub signature: String,
+    pub first_line: u32,
+    pub last_line: u32,
+    pub ordinal: u32,
+}
+
+/// Parses UTF-8 source text for `lang`, extracts declarations and syntactic call sites,
+/// strips bodies/comments/string-literals from signatures, and screens all text for secrets.
+pub fn extract_symbols(
+    lang: SourceLanguage,
+    source: &str,
+) -> Result<Vec<ExtractedSymbol>, FileSkipReason> {
+    let mut parser = Parser::new();
+    parser
+        .set_language(&tree_sitter_language(lang))
+        .map_err(|_| FileSkipReason::ParseError)?;
+    let tree = parser
+        .parse(source, None)
+        .ok_or(FileSkipReason::ParseError)?;
+
+    let mut raw: Vec<ExtractedSymbol> = Vec::new();
+    let mut ordinals: BTreeMap<(String, String, u32), u32> = BTreeMap::new();
+    let mut scope_stack: Vec<String> = Vec::new();
+
+    walk_node(
+        tree.root_node(),
+        source.as_bytes(),
+        lang,
+        &mut scope_stack,
+        &mut ordinals,
+        &mut raw,
+    )?;
+
+    Ok(raw)
+}
+
+fn tree_sitter_language(lang: SourceLanguage) -> Language {
+    match lang {
+        SourceLanguage::Rust => tree_sitter_rust::LANGUAGE.into(),
+        SourceLanguage::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        SourceLanguage::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
+        SourceLanguage::JavaScript | SourceLanguage::Jsx => tree_sitter_javascript::LANGUAGE.into(),
+        SourceLanguage::Python => tree_sitter_python::LANGUAGE.into(),
+        SourceLanguage::Sql => tree_sitter_sequel::LANGUAGE.into(),
+    }
+}
+
+fn walk_node(
+    node: Node<'_>,
+    src: &[u8],
+    lang: SourceLanguage,
+    scope: &mut Vec<String>,
+    ordinals: &mut BTreeMap<(String, String, u32), u32>,
+    out: &mut Vec<ExtractedSymbol>,
+) -> Result<(), FileSkipReason> {
+    let mut pushed_scope = false;
+    if let Some((kind_label, is_call, name)) = classify_node(node, src, lang) {
+        let enclosing = scope.last().cloned();
+        let raw_sig = extract_signature_slice(node, src, is_call);
+        let sig = sanitize_signature(&raw_sig, lang);
+        if detect_secret(&name).is_some()
+            || detect_secret(&sig).is_some()
+            || enclosing
+                .as_deref()
+                .is_some_and(|e| detect_secret(e).is_some())
+        {
+            return Err(FileSkipReason::Secret);
+        }
+        // Skip unrepresentable symbols rather than silently truncating identity fields.
+        if !name.is_empty()
+            && name.len() <= limits::SYMBOL_NAME
+            && enclosing
+                .as_ref()
+                .is_none_or(|e| e.len() <= limits::SYMBOL_NAME)
+        {
+            let first_line = u32::try_from(node.start_position().row + 1).unwrap_or(1);
+            let last_line = u32::try_from(node.end_position().row + 1).unwrap_or(first_line);
+            let ord_key = (kind_label.to_owned(), name.clone(), first_line);
+            let ord = ordinals.entry(ord_key).or_insert(0);
+            let ordinal = *ord;
+            *ord += 1;
+
+            out.push(ExtractedSymbol {
+                kind: kind_label.to_owned(),
+                is_call,
+                name: name.clone(),
+                enclosing_symbol: enclosing,
+                signature: sig,
+                first_line,
+                last_line,
+                ordinal,
+            });
+            if !is_call {
+                scope.push(name);
+                pushed_scope = true;
+            }
+        }
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        walk_node(child, src, lang, scope, ordinals, out)?;
+    }
+    if pushed_scope {
+        scope.pop();
+    }
+    Ok(())
+}
+
+fn classify_node(
+    node: Node<'_>,
+    src: &[u8],
+    lang: SourceLanguage,
+) -> Option<(&'static str, bool, String)> {
+    match lang {
+        SourceLanguage::Rust => classify_rust(node, src),
+        SourceLanguage::TypeScript
+        | SourceLanguage::Tsx
+        | SourceLanguage::JavaScript
+        | SourceLanguage::Jsx => classify_js_ts(node, src),
+        SourceLanguage::Python => classify_python(node, src),
+        SourceLanguage::Sql => classify_sql(node, src),
+    }
+}
+
+fn classify_rust(node: Node<'_>, src: &[u8]) -> Option<(&'static str, bool, String)> {
+    let k = node.kind();
+    match k {
+        "function_item" => Some(("fn", false, field_text(node, "name", src)?)),
+        "struct_item" => Some(("struct", false, field_text(node, "name", src)?)),
+        "enum_item" => Some(("enum", false, field_text(node, "name", src)?)),
+        "trait_item" => Some(("trait", false, field_text(node, "name", src)?)),
+        "mod_item" => Some(("mod", false, field_text(node, "name", src)?)),
+        "type_item" => Some(("type", false, field_text(node, "name", src)?)),
+        "const_item" => Some(("const", false, field_text(node, "name", src)?)),
+        "static_item" => Some(("static", false, field_text(node, "name", src)?)),
+        "macro_definition" => Some(("macro", false, field_text(node, "name", src)?)),
+        "impl_item" => Some(("impl", false, field_text(node, "type", src)?)),
+        "call_expression" => {
+            let func = node.child_by_field_name("function")?;
+            Some(("call", true, clean_callee(node_text(func, src)?)))
+        }
+        "macro_invocation" => {
+            let mac = node.child_by_field_name("macro")?;
+            Some(("call", true, clean_callee(node_text(mac, src)?)))
+        }
+        _ => None,
+    }
+}
+
+fn classify_js_ts(node: Node<'_>, src: &[u8]) -> Option<(&'static str, bool, String)> {
+    match node.kind() {
+        "function_declaration" | "generator_function_declaration" => {
+            Some(("fn", false, field_text(node, "name", src)?))
+        }
+        "class_declaration" | "abstract_class_declaration" => {
+            Some(("class", false, field_text(node, "name", src)?))
+        }
+        "interface_declaration" => Some(("interface", false, field_text(node, "name", src)?)),
+        "type_alias_declaration" => Some(("type", false, field_text(node, "name", src)?)),
+        "enum_declaration" => Some(("enum", false, field_text(node, "name", src)?)),
+        "method_definition" => Some(("method", false, field_text(node, "name", src)?)),
+        "variable_declarator" => {
+            let val = node.child_by_field_name("value")?;
+            if matches!(
+                val.kind(),
+                "arrow_function" | "function_expression" | "function"
+            ) {
+                Some(("fn", false, field_text(node, "name", src)?))
+            } else {
+                None
+            }
+        }
+        "call_expression" => {
+            let func = node.child_by_field_name("function")?;
+            Some(("call", true, clean_callee(node_text(func, src)?)))
+        }
+        "new_expression" => {
+            let ctor = node.child_by_field_name("constructor")?;
+            Some(("call", true, clean_callee(node_text(ctor, src)?)))
+        }
+        _ => None,
+    }
+}
+
+fn classify_python(node: Node<'_>, src: &[u8]) -> Option<(&'static str, bool, String)> {
+    match node.kind() {
+        "function_definition" => Some(("fn", false, field_text(node, "name", src)?)),
+        "class_definition" => Some(("class", false, field_text(node, "name", src)?)),
+        "call" => {
+            let func = node.child_by_field_name("function")?;
+            Some(("call", true, clean_callee(node_text(func, src)?)))
+        }
+        _ => None,
+    }
+}
+
+fn classify_sql(node: Node<'_>, src: &[u8]) -> Option<(&'static str, bool, String)> {
+    let label = match node.kind() {
+        "create_table" => "table",
+        "create_view" => "view",
+        "create_function" => "fn",
+        "create_index" => "index",
+        "create_trigger" => "trigger",
+        "create_type" => "type",
+        "invocation" => {
+            let first = node.named_child(0)?;
+            return Some(("call", true, clean_callee(node_text(first, src)?)));
+        }
+        _ => return None,
+    };
+    let name = find_sql_object_name(node, src)?;
+    Some((label, false, name))
+}
+
+fn find_sql_object_name(node: Node<'_>, src: &[u8]) -> Option<String> {
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if matches!(child.kind(), "object_reference" | "identifier") {
+            let text = node_text(child, src)?.trim().to_owned();
+            if !text.is_empty() {
+                return Some(text);
+            }
+        }
+    }
+    None
+}
+
+fn field_text(node: Node<'_>, field: &str, src: &[u8]) -> Option<String> {
+    let child = node.child_by_field_name(field)?;
+    let text = node_text(child, src)?.trim().to_owned();
+    if text.is_empty() { None } else { Some(text) }
+}
+
+fn node_text<'a>(node: Node<'_>, src: &'a [u8]) -> Option<&'a str> {
+    node.utf8_text(src).ok()
+}
+
+fn clean_callee(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(short) = trimmed.rsplit(['.', ':', ' ']).next()
+        && !short.is_empty()
+    {
+        return short.to_owned();
+    }
+    trimmed.to_owned()
+}
+
+fn extract_signature_slice(node: Node<'_>, src: &[u8], is_call: bool) -> String {
+    let start = node.start_byte();
+    let end = if is_call {
+        node.end_byte().min(start + 256)
+    } else if let Some(body) = node.child_by_field_name("body") {
+        body.start_byte().min(start + 1024)
+    } else {
+        node.end_byte().min(start + 512)
+    };
+    let slice = src.get(start..end).unwrap_or(&[]);
+    String::from_utf8_lossy(slice).into_owned()
+}
+
+/// Strips block/line comments and string literal bodies, collapses whitespace, and caps at 512 bytes.
+fn sanitize_signature(raw: &str, lang: SourceLanguage) -> String {
+    let mut out = String::with_capacity(raw.len().min(limits::SIGNATURE));
+    let chars: Vec<char> = raw.chars().collect();
+    let mut i = 0usize;
+    let mut prev_space = true;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        // Strip comments according to language family.
+        if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+            i += 2;
+            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                i += 1;
+            }
+            i = (i + 2).min(chars.len());
+            continue;
+        }
+        if lang == SourceLanguage::Python && ch == '#' {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if lang == SourceLanguage::Sql && ch == '-' && i + 1 < chars.len() && chars[i + 1] == '-' {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Strip string literal contents to avoid leaking embedded secrets/defaults.
+        if ch == '"' || ch == '\'' || ch == '`' {
+            out.push(ch);
+            out.push_str("...");
+            out.push(ch);
+            i = skip_quoted_literal(&chars, i + 1, ch);
+            prev_space = false;
+            continue;
+        }
+        // Stop before opening body brace if it leaked into the slice.
+        if ch == '{' {
+            break;
+        }
+        if ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+        i += 1;
+    }
+
+    let trimmed = out.trim();
+    if trimmed.len() <= limits::SIGNATURE {
+        trimmed.to_owned()
+    } else {
+        let mut end = limits::SIGNATURE;
+        while end > 0 && !trimmed.is_char_boundary(end) {
+            end -= 1;
+        }
+        trimmed[..end].trim_end().to_owned()
+    }
+}
+
+fn skip_quoted_literal(chars: &[char], mut idx: usize, quote: char) -> usize {
+    while idx < chars.len() {
+        if chars[idx] == '\\' && idx + 1 < chars.len() {
+            idx += 2;
+            continue;
+        }
+        let found = chars[idx] == quote;
+        idx += 1;
+        if found {
+            break;
+        }
+    }
+    idx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_rust_ts_python_and_sql_declarations_and_calls() {
+        let rs = r#"
+pub fn verify_blob(path: &str) -> bool {
+    let x = compute_hash("secret-not-in-sig");
+    x > 0
+}
+pub struct Ledger { id: u64 }
+"#;
+        let syms = extract_symbols(SourceLanguage::Rust, rs).unwrap();
+        assert!(
+            syms.iter()
+                .any(|s| s.kind == "fn" && s.name == "verify_blob" && !s.is_call)
+        );
+        assert!(
+            syms.iter()
+                .any(|s| s.kind == "struct" && s.name == "Ledger" && !s.is_call)
+        );
+        assert!(syms.iter().any(|s| {
+            s.is_call
+                && s.name == "compute_hash"
+                && s.enclosing_symbol.as_deref() == Some("verify_blob")
+        }));
+
+        let ts = "export interface Config { id: string }\nexport function boot(x: number) { return run(x); }\n";
+        let ts_syms = extract_symbols(SourceLanguage::TypeScript, ts).unwrap();
+        assert!(
+            ts_syms
+                .iter()
+                .any(|s| s.kind == "interface" && s.name == "Config")
+        );
+        assert!(ts_syms.iter().any(|s| s.kind == "fn" && s.name == "boot"));
+        assert!(ts_syms.iter().any(|s| s.is_call && s.name == "run"));
+
+        let py = "class Engine:\n    def rank(self, x):\n        return score(x)\n";
+        let py_syms = extract_symbols(SourceLanguage::Python, py).unwrap();
+        assert!(
+            py_syms
+                .iter()
+                .any(|s| s.kind == "class" && s.name == "Engine")
+        );
+        assert!(py_syms.iter().any(|s| s.kind == "fn" && s.name == "rank"));
+        assert!(py_syms.iter().any(|s| s.is_call && s.name == "score"));
+
+        let sql = "CREATE TABLE memories (id TEXT PRIMARY KEY);\nCREATE VIEW active_mem AS SELECT id FROM memories;\n";
+        let sql_syms = extract_symbols(SourceLanguage::Sql, sql).unwrap();
+        assert!(
+            sql_syms
+                .iter()
+                .any(|s| s.kind == "table" && s.name == "memories")
+        );
+        assert!(
+            sql_syms
+                .iter()
+                .any(|s| s.kind == "view" && s.name == "active_mem")
+        );
+    }
+}

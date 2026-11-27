@@ -1,3 +1,6 @@
-//! CLI and stdio MCP transports.
+//! Thin CLI and stdio MCP (`2025-06-18`) transports decoding into `RequestV1`.
 
 pub mod cli;
+pub mod cli_ops;
+pub mod mcp;
+pub mod mcp_schemas;
