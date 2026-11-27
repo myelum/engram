@@ -1,72 +1,91 @@
 # engram roadmap
 
-> One local Rust + SQLite brain for every AI harness. Versioned snapshots, hotness decay, structured epics, and instant L2 code recall.
+> Pick up where the last agent stopped: what was decided, who is working on what, and where the code is now.
 
-Stage: **Architecture** · target **v1.0** · Wave 6 architecture locked, 26 November 2026.
+Stage: **Ready to build** · target **v1.0** · Architecture frozen on 27 November 2026. No code released yet.
 
-Source of truth: the Engram page of the suite roadmap (`roadmaps/data/products/engram.json`). This file mirrors it.
+Source of truth: the Engram page of the suite roadmap (`roadmaps/data/products/engram.json`), updated 27 November 2026. This file mirrors it; [ARCHITECTURE.md](ARCHITECTURE.md) is the specification.
 
-## v0.1 · Wave 6.1: Versioned Session Snapshots & Hotness Decay
+One Rust program keeps a project's memory in SQLite on your own machine. Decisions and tickets live in a ledger that is only appended to. Each worktree has its own code index that can be thrown away and rebuilt. Agents read it through a JSON command line or MCP, and every reply has a size limit.
 
-**Done when:** Append-only SQLite WAL snapshots pass corruption-free rollback tests and PRAGMA quick_check; engram boot + engram decay emit deterministic bounded JSON under 500 tokens.
+## v0.1 · Wave 6.1: Remember
 
-### Append-Only Snapshot Store & WAL Integrity
+**Done when:** Snapshots survive rollback and crash tests, and boot returns the same bytes for the same snapshot and time.
 
-Versioned session commits stored in a single local SQLite WAL database via rusqlite. Every write is append-only with parent snapshot hashes, instant rollback to any prior commit, and automated PRAGMA quick_check verification on open.
+### A ledger that only appends
 
-- **Core · Append-only snapshot ledger**: Immutable session checkpoints with atomic WAL commits and zero in-place overwrites
-- **Safety · Instant rollback & quick_check**: Restore any snapshot revision in milliseconds with integrity verification on startup
+Every commit names its parent and the head it expected. Rollback appends a new snapshot that points back, so nothing in between is lost.
 
-### Hotness Decay & Bounded Context Boot
+- **Store · engram.db, checked on every open**: Write-ahead log, full sync, integrity check before any read
+- **CLI · commit, rollback, history and diff**: A retried request gets its first receipt back
+- **Search · memory_search at any snapshot**: Finds what the agents knew then
+- **Operator · init, status, check, backup, restore and migrate**: Restore only into a fresh place
 
-Time-weighted hotness scores promote active decisions, open blockers, and recently touched files while cold entries gracefully decay out of the hot window.
+### Heat and the boot packet
 
-- **CLI · engram boot & engram decay**: Exponential recency decay with pinned invariants and hard token budget caps
+Entries cool by kind and pins never cool. boot packs the pins, then your story, then the warmest entries, inside a hard limit.
 
-## v0.2 · Wave 6.2: Structured Ticketing: Epics, Stories & Dependency Graph
+- **CLI · boot and decay**: Same snapshot and time, same answer
+- **Budget · Exact token counting**: A pinned set that cannot fit is refused when it is written
 
-**Done when:** Epics, stories, and blocker edges enforce cycle-free DAG invariants; engram ready returns unblocked work using bounded depth-2 traversal with a strict byte cap.
+## v0.2 · Wave 6.2: Coordinate
 
-### Epics, Stories & Unblocked Ready Queue
+**Done when:** Cycles are refused when written, ready returns only unblocked work, and two agents can never hold the same story.
 
-First-class structured tickets stored alongside session memory so agents query the exact next unblocked story instead of scanning sprawling markdown checklists.
+### Epics, stories and the ready queue
 
-- **CLI · engram ready & status transitions**: Topological selection of unblocked stories with explicit owner and acceptance notes
+Stories say what they require. ready answers what can be picked up now.
 
-### Bounded Graph Traversal & Cycle Rejection
+- **CLI · ready**: Unblocked stories, highest priority first
+- **Rules · todo, doing and done with prerequisites**: Done needs acceptance notes; reopening blocks what depends on it
+- **Guard · No cycles, self-edges or missing ends**
+- **Limit · Explanations walk at most two steps and 64 stories**
 
-Dependency edges are validated at write time to reject cycles and traversed at read time with a visited set, max_depth=2 limit, and hard payload byte cap.
+### Live claims and activity
 
-- **Guard · Visited set + max_depth=2**: Guaranteed termination and predictable token cost even on dense dependency graphs
+A claim says who is on a story right now. It stays while an agent waits for your answer and expires when heartbeats stop.
 
-## v0.3 · Wave 6.3: L2 Code Cache: tree-sitter, FTS5 & blob SHA Invalidation
+- **CLI · claim, heartbeat, release, claims and activity**
+- **Fence · A late release cannot clear the next holder**
+- **Lease · 90 seconds with a timer, 600 seconds with event hooks**
 
-**Done when:** tree-sitter extracts symbol signatures and line spans into SQLite FTS5; Git blob SHA diffs invalidate and re-index changed files in under 50 ms with zero stale recall.
+## v0.3 · Wave 6.3: Locate
 
-### tree-sitter Symbol Index & FTS5 BM25 Recall
+**Done when:** No stale line range is ever returned, and a warm refresh of one changed file up to 64 KiB stays under 50 ms for 95 in 100 on the reference Linux machine.
 
-Parse Rust, TypeScript, Python, and SQL files into compact symbol outlines (functions, structs, traits, call sites, and exact line ranges) searchable via SQLite FTS5.
+### Code outlines in a rebuildable cache
 
-- **FTS5 · engram recall symbol search**: Returns exact file paths, signatures, and line spans instead of dumping full files
+Declarations from Rust, TypeScript, JavaScript, Python and SQL, parsed with tree-sitter into each worktree's cache.db.
 
-### Git blob SHA Auto-Invalidation (< 50 ms)
+- **CLI · recall, outline and index**
+- **Search · Full-text search over names and signatures**
+- **Cache · At most 256 MiB, oldest files evicted first**
 
-Every cached file entry records its Git blob SHA and mtime fingerprint. On query, modified files are detected and re-parsed incrementally so stale lines are never served.
+### Verified before it is returned
 
-- **Cache · Incremental blob SHA diffing**: Sub-50 ms re-index on dirty worktrees while untouched files stay warm in SQLite
+The working file is hashed for every hit. A file that changed, vanished or timed out yields no old lines.
 
-## v1.0 · Wave 6.4: Multi-Harness CLI/MCP Bridge & Visual Kanban/Graph Board
+- **Check · Content hash of the file as it is now**
+- **Honest · Partial coverage is reported, never a false “not found”**
+- **Secrets · Credential-like text is refused before it is stored**
 
-**Done when:** Any AI coding harness connects over CLI or local MCP with bounded responses; the local board renders live epics, hotness heat, and snapshot timelines on Windows, macOS, and Linux.
+## v1.0 · Wave 6.4: Hand off
 
-### Multi-Harness CLI & Safe Local MCP Bridge
+**Done when:** The same requests give the same answers over the command line and MCP on Windows, macOS and Linux, and work saved from one harness resumes in another.
 
-Zero-lock-in JSON CLI and local stdio MCP server exposing boot, recall, decay, ready, and snapshot commit tools with strict output ceilings across every AI coding harness.
+### JSON command line and stdio MCP
 
-- **MCP · Stdio MCP bridge & JSON CLI**: Shared local SQLite brain across terminal agents, editor extensions, and CI runners
+One request, two transports, the same answer. MCP is read-only unless you allow writes. A separate web page can follow after v1.0 on the same reads.
 
-### Visual Kanban, Dependency Graph & Snapshot Timeline
+- **MCP · One small tool for each enabled operation**
+- **Three systems · Conformance on Windows, macOS and Linux**
+- **Hooks · Optional lifecycle adapters for harnesses**
 
-Lightweight local visual board for inspecting epic columns, dependency edges, memory hotness decay curves, and snapshot diffs across Windows, macOS, and Linux.
+### Prove the resume claim
 
-- **3-OS · Kanban, DAG & timeline inspector**: Inspect agent memory health, roll back snapshots, and review unblocked stories visually
+The target is about 420 tokens to resume correctly instead of about 14,000. Neither number has been measured.
+
+- **Arm A · A normal handoff**
+- **Arm B · Rediscovering from the repository**
+- **Arm C · Direct engram reads**
+- **Arm D · An optional helper model on the same database**
