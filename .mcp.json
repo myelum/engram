@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "engram": {
+      "command": "engram",
+      "args": [
+        "mcp",
+        "--root",
+        "/mnt/Sabrent/homelab/engram",
+        "--allow-cache-refresh"
+      ]
+    }
+  }
+}
