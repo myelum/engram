@@ -12,10 +12,23 @@ pub const DEFAULT_BOOT_TOKENS: usize = 499;
 /// Default byte budget for `boot` and `decay`.
 pub const DEFAULT_BOOT_BYTES: usize = 2_048;
 
+/// Default token budget for `outline` (fits typical ~300-line modules without spurious paging).
+pub const DEFAULT_OUTLINE_TOKENS: usize = 4_000;
+/// Default byte budget for `outline`.
+pub const DEFAULT_OUTLINE_BYTES: usize = 16_384;
+
 /// Default token budget for non-boot operations.
 pub const DEFAULT_OP_TOKENS: usize = 2_000;
 /// Default byte budget for non-boot operations.
 pub const DEFAULT_OP_BYTES: usize = 16_384;
+
+/// Default budget profile selected by operation class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BudgetProfile {
+    BootOrDecay,
+    Outline,
+    Standard,
+}
 
 /// Maximum negotiable token budget across all operations.
 pub const MAX_BUDGET_TOKENS: usize = 8_192;
@@ -69,12 +82,12 @@ pub fn count_tokens(text: &str) -> usize {
 pub fn resolve_budget(
     requested_tokens: Option<usize>,
     requested_bytes: Option<usize>,
-    is_boot_or_decay: bool,
+    profile: BudgetProfile,
 ) -> Result<EffectiveBudget, &'static str> {
-    let (def_tok, def_bytes) = if is_boot_or_decay {
-        (DEFAULT_BOOT_TOKENS, DEFAULT_BOOT_BYTES)
-    } else {
-        (DEFAULT_OP_TOKENS, DEFAULT_OP_BYTES)
+    let (def_tok, def_bytes) = match profile {
+        BudgetProfile::BootOrDecay => (DEFAULT_BOOT_TOKENS, DEFAULT_BOOT_BYTES),
+        BudgetProfile::Outline => (DEFAULT_OUTLINE_TOKENS, DEFAULT_OUTLINE_BYTES),
+        BudgetProfile::Standard => (DEFAULT_OP_TOKENS, DEFAULT_OP_BYTES),
     };
     let tokens = requested_tokens.unwrap_or(def_tok);
     let bytes = requested_bytes.unwrap_or(def_bytes);
@@ -143,17 +156,24 @@ mod tests {
 
     #[test]
     fn budget_clamping_and_floor() {
-        assert!(resolve_budget(Some(127), None, true).is_err());
-        assert!(resolve_budget(None, Some(511), true).is_err());
+        assert!(resolve_budget(Some(127), None, BudgetProfile::BootOrDecay).is_err());
+        assert!(resolve_budget(None, Some(511), BudgetProfile::BootOrDecay).is_err());
         assert_eq!(
-            resolve_budget(None, None, true).unwrap(),
+            resolve_budget(None, None, BudgetProfile::BootOrDecay).unwrap(),
             EffectiveBudget {
                 tokens: 499,
                 bytes: 2048
             }
         );
         assert_eq!(
-            resolve_budget(Some(50_000), Some(99_999), false).unwrap(),
+            resolve_budget(None, None, BudgetProfile::Outline).unwrap(),
+            EffectiveBudget {
+                tokens: 4000,
+                bytes: 16384
+            }
+        );
+        assert_eq!(
+            resolve_budget(Some(50_000), Some(99_999), BudgetProfile::Standard).unwrap(),
             EffectiveBudget {
                 tokens: 8192,
                 bytes: 16384
@@ -196,6 +216,7 @@ mod tests {
                         hot: pins.clone(),
                         ready: Vec::new(),
                         focus: None,
+                        latest_handoff: None,
                     },
                     truncated,
                 };
@@ -244,6 +265,7 @@ mod tests {
                         hot: pins,
                         ready: Vec::new(),
                         focus: None,
+                        latest_handoff: None,
                     },
                     truncated,
                 };

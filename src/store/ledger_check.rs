@@ -13,6 +13,7 @@ use crate::core::ledger::{
 };
 use crate::core::tickets::validate_ticket_graph;
 use crate::store::file_size_or_zero;
+use crate::store::handoff_store::count_open_handoffs_tx;
 use crate::store::ledger::{
     LedgerStore, SnapshotHeader, decode_snapshot_header_row, load_current_epoch_tx,
     load_head_snapshot_tx,
@@ -52,6 +53,7 @@ impl LedgerStore {
             )
             .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed counting active claims"))?;
 
+        let open_handoffs = count_open_handoffs_tx(&self.conn, epoch)?;
         let roots = list_registered_roots(&self.conn)?;
         let ledger_wal =
             Path::new(&format!("{}-wal", self.paths.ledger_db.to_string_lossy())).to_path_buf();
@@ -69,6 +71,7 @@ impl LedgerStore {
             tickets: ticket_map.len() as u64,
             edges: edges.len() as u64,
             active_claims: u64::try_from(active_claims).unwrap_or(0),
+            open_handoffs,
             registered_roots: roots.len() as u64,
             ledger_bytes: file_size_or_zero(&self.paths.ledger_db),
             ledger_wal_bytes: file_size_or_zero(&ledger_wal),

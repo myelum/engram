@@ -8,7 +8,9 @@ use crate::contract::{
     CanonicalValue, DomainError, EffectiveBudget, ErrorCode, OperationV1, RequestV1, canonical_obj,
     fixed_budget_floor_error, format_error_envelope, resolve_budget,
 };
-use crate::core::ledger::{hash_commit_request, hash_domain, hash_rollback_request};
+use crate::core::ledger::{
+    hash_commit_request, hash_domain, hash_handoff_save_request, hash_rollback_request,
+};
 use crate::source::SourceEngine;
 use crate::store::ProjectPaths;
 use crate::store::ledger::LedgerStore;
@@ -140,11 +142,9 @@ impl AppDispatcher {
             return err_result(&err, None);
         }
 
-        let Ok(budget) = resolve_budget(
-            req.budget.tokens,
-            req.budget.bytes,
-            req.op.is_boot_or_decay(),
-        ) else {
+        let Ok(budget) =
+            resolve_budget(req.budget.tokens, req.budget.bytes, req.op.budget_profile())
+        else {
             return DispatchResult {
                 json_with_lf: fixed_budget_floor_error(),
                 ok: false,
@@ -224,6 +224,8 @@ impl AppDispatcher {
                 let source = &self.source;
                 ledger.inspect(&a, now_fn(), budget, |p, b| source.verify_evidence(p, b))
             }
+            OperationV1::Handoff(a) => ledger.handoff(&a, budget),
+            OperationV1::HandoffSave(a) => ledger.handoff_save(&a, &now_fn, budget),
             OperationV1::Recall(_) | OperationV1::Outline(_) | OperationV1::Index(_) => {
                 Err(DomainError::new(
                     ErrorCode::InternalError,
@@ -256,10 +258,11 @@ impl AppDispatcher {
 
 fn durable_mutation_probe(op: &OperationV1, worktree_id: &str) -> Option<(String, [u8; 32])> {
     match op {
-        OperationV1::Commit(a) => {
+        OperationV1::Commit(a) if !a.dry_run => {
             let actor = a.actor.as_deref().unwrap_or("agent");
             Some((a.request_id.clone(), hash_commit_request(a, actor)))
         }
+        OperationV1::HandoffSave(a) => Some((a.request_id.clone(), hash_handoff_save_request(a))),
         OperationV1::Rollback(a) => {
             let actor = a.actor.as_deref().unwrap_or("agent");
             Some((a.request_id.clone(), hash_rollback_request(a, actor)))

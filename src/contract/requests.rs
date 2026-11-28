@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::contract::budget::BudgetProfile;
 use crate::contract::types::{
     ClaimState, EvidenceRef, InspectKind, InspectView, LeaseMode, MemoryKind, MemorySetStatus,
     StoryStatus, TicketKind, VerificationStatus,
@@ -23,7 +24,7 @@ pub struct RequestV1 {
     pub budget: RequestBudget,
 }
 
-/// All 17 v1 operations decoded into strictly validated Rust variants.
+/// All 19 v1.1 operations decoded into strictly validated Rust variants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OperationV1 {
     Boot(BootArgs),
@@ -43,6 +44,8 @@ pub enum OperationV1 {
     Claims(ClaimsArgs),
     Activity(ActivityArgs),
     Inspect(InspectArgs),
+    Handoff(HandoffArgs),
+    HandoffSave(HandoffSaveArgs),
 }
 
 impl OperationV1 {
@@ -67,13 +70,19 @@ impl OperationV1 {
             Self::Claims(_) => "claims",
             Self::Activity(_) => "activity",
             Self::Inspect(_) => "inspect",
+            Self::Handoff(_) => "handoff",
+            Self::HandoffSave(_) => "handoff_save",
         }
     }
 
-    /// Whether this op defaults to the 499-token / 2,048-byte boot/decay budget.
+    /// Selects the default budget profile for this operation class.
     #[must_use]
-    pub const fn is_boot_or_decay(&self) -> bool {
-        matches!(self, Self::Boot(_) | Self::Decay(_))
+    pub const fn budget_profile(&self) -> BudgetProfile {
+        match self {
+            Self::Boot(_) | Self::Decay(_) => BudgetProfile::BootOrDecay,
+            Self::Outline(_) => BudgetProfile::Outline,
+            _ => BudgetProfile::Standard,
+        }
     }
 
     /// Whether this op requires ledger/lease write permission (`--allow-write`).
@@ -86,6 +95,7 @@ impl OperationV1 {
                 | Self::Claim(_)
                 | Self::Heartbeat(_)
                 | Self::Release(_)
+                | Self::HandoffSave(_)
         )
     }
 
@@ -229,6 +239,20 @@ pub enum ChangeOp {
         #[serde(default)]
         acceptance: Option<String>,
     },
+    #[serde(rename = "ticket.patch")]
+    TicketPatch {
+        id: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        status: Option<StoryStatus>,
+        #[serde(default)]
+        priority: Option<u8>,
+        #[serde(default)]
+        owner: Option<String>,
+        #[serde(default)]
+        acceptance: Option<String>,
+    },
     #[serde(rename = "ticket.archive")]
     TicketArchive { id: String },
     #[serde(rename = "edge.add")]
@@ -246,12 +270,15 @@ fn default_origin() -> String {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CommitArgs {
     pub expect_head: String,
+    #[serde(default)]
     pub request_id: String,
     pub message: String,
     #[serde(default)]
     pub actor: Option<String>,
     pub changes: Vec<ChangeOp>,
     pub release_claim: Option<ReleaseClaimSpec>,
+    #[serde(default)]
+    pub dry_run: bool,
 }
 
 /// Arguments for `rollback`.
@@ -350,4 +377,48 @@ pub struct InspectArgs {
     pub verify_evidence: bool,
     #[serde(default)]
     pub view: InspectView,
+}
+
+/// Arguments for `handoff` (read open or historical structured session handoffs).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HandoffArgs {
+    pub id: Option<String>,
+    pub story: Option<String>,
+    #[serde(default)]
+    pub include_resolved: bool,
+    pub limit: Option<usize>,
+    pub cursor: Option<String>,
+}
+
+/// Arguments for `handoff_save` (persist a bounded gated session handoff for clean-session resume).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HandoffSaveArgs {
+    pub request_id: String,
+    #[serde(default)]
+    pub story: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub session: Option<String>,
+    #[serde(default)]
+    pub harness: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub token_count: Option<u64>,
+    pub summary: String,
+    #[serde(default)]
+    pub completed: Vec<String>,
+    #[serde(default)]
+    pub next_steps: Vec<String>,
+    #[serde(default)]
+    pub touched_files: Vec<String>,
+    #[serde(default)]
+    pub open_questions: Vec<String>,
+    #[serde(default)]
+    pub verification: Option<String>,
+    #[serde(default)]
+    pub supersedes_id: Option<String>,
 }

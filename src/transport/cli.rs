@@ -9,18 +9,18 @@ use clap::Parser;
 use crate::app::{AppDispatcher, Capabilities, SystemClock};
 use crate::contract::{
     ActivityArgs, BootArgs, ClaimArgs, ClaimState, ClaimsArgs, CommitArgs, DecayArgs, DiffArgs,
-    DomainError, ErrorCode, HeartbeatArgs, HistoryArgs, IndexArgs, InspectArgs, InspectKind,
-    InspectView, LeaseMode, MemorySearchArgs, MemorySetStatus, OperationV1, OutlineArgs, ReadyArgs,
-    RecallArgs, ReleaseArgs, ReleaseClaimSpec, RequestBudget, RequestV1, RollbackArgs,
-    WIRE_VERSION, decode_and_validate_request, validate_request,
+    DomainError, ErrorCode, HandoffArgs, HandoffSaveArgs, HeartbeatArgs, HistoryArgs, IndexArgs,
+    InspectArgs, InspectKind, InspectView, LeaseMode, MemorySearchArgs, MemorySetStatus,
+    OperationV1, OutlineArgs, ReadyArgs, RecallArgs, ReleaseArgs, ReleaseClaimSpec, RequestBudget,
+    RequestV1, RollbackArgs, WIRE_VERSION, decode_and_validate_request, validate_request,
 };
 use crate::transport::cli_args::{
     Cli, CliClaimState, CliInspectKind, CliInspectView, CliLeaseMode, CliMemStatus, Command,
 };
 use crate::transport::cli_ops::{
     cmd_backup, cmd_check, cmd_init, cmd_mcp, cmd_migrate, cmd_restore, cmd_revoke, cmd_status,
-    emit_domain_error, read_bounded_stdin, read_commit_changes_stdin, resolve_bound_paths,
-    write_stdout,
+    emit_domain_error, read_bounded_stdin, read_commit_changes_stdin, read_handoff_save_stdin,
+    resolve_bound_paths, write_stdout,
 };
 
 /// Runs the `engram` CLI and returns the stable process exit code (`0, 2, 3, 4, 5`).
@@ -301,15 +301,16 @@ fn map_source_and_write_cmd(command: Command) -> Result<OperationV1, DomainError
             request_id,
             actor,
             empty,
+            dry_run,
             release_story,
             release_claim_id,
             release_run,
         } => build_commit_op(
             message,
             expect_head,
-            request_id,
+            request_id.unwrap_or_default(),
             actor,
-            empty,
+            (empty, dry_run),
             (release_story, release_claim_id, release_run),
         ),
         Command::Rollback {
@@ -448,6 +449,62 @@ fn map_release_and_inspect_cmd(command: Command) -> Result<OperationV1, DomainEr
                 CliInspectView::Story => InspectView::Story,
             },
         })),
+        other => map_handoff_cmd(other),
+    }
+}
+
+fn map_handoff_cmd(command: Command) -> Result<OperationV1, DomainError> {
+    match command {
+        Command::Handoff {
+            id,
+            story,
+            include_resolved,
+            limit,
+            cursor,
+        } => Ok(OperationV1::Handoff(HandoffArgs {
+            id,
+            story,
+            include_resolved,
+            limit,
+            cursor,
+        })),
+        Command::HandoffSave {
+            stdin,
+            request_id,
+            summary,
+            story,
+            branch,
+            session,
+            harness,
+            model,
+            token_count,
+            completed,
+            next_step,
+            file,
+            open_question,
+            verification,
+            supersedes_id,
+        } => {
+            if stdin {
+                return Ok(OperationV1::HandoffSave(read_handoff_save_stdin()?));
+            }
+            Ok(OperationV1::HandoffSave(HandoffSaveArgs {
+                request_id: request_id.unwrap_or_default(),
+                story,
+                branch,
+                session,
+                harness,
+                model,
+                token_count,
+                summary: summary.unwrap_or_default(),
+                completed,
+                next_steps: next_step,
+                touched_files: file,
+                open_questions: open_question,
+                verification,
+                supersedes_id,
+            }))
+        }
         _ => Err(DomainError::new(
             ErrorCode::InternalError,
             "unexpected command variant",
@@ -460,9 +517,10 @@ fn build_commit_op(
     expect_head: String,
     request_id: String,
     actor: Option<String>,
-    empty: bool,
+    flags: (bool, bool),
     release: (Option<String>, Option<String>, Option<String>),
 ) -> Result<OperationV1, DomainError> {
+    let (empty, dry_run) = flags;
     let release_claim = match release {
         (None, None, None) => None,
         (Some(story), Some(claim_id), Some(run)) => Some(ReleaseClaimSpec {
@@ -485,5 +543,6 @@ fn build_commit_op(
         actor,
         changes,
         release_claim,
+        dry_run,
     }))
 }

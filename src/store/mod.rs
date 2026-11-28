@@ -6,6 +6,8 @@ pub mod activity_store;
 pub mod backup_restore;
 pub mod cache;
 pub mod cache_ops;
+mod cache_rows;
+pub mod handoff_store;
 pub mod ledger;
 pub mod ledger_boot;
 pub mod ledger_check;
@@ -15,6 +17,7 @@ pub mod ledger_read;
 pub mod ledger_sets;
 pub mod ledger_tx;
 pub mod migrations;
+mod ticket_commit;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};

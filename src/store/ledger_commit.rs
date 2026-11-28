@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::contract::{
-    BootHotItem, ChangeOp, DomainError, ErrorCode, ErrorDetails, MemoryKind, StoryStatus,
-    TicketKind, check_pin_admission,
+    BootHotItem, ChangeOp, CommitAppliedSummary, DomainError, ErrorCode, ErrorDetails, MemoryKind,
+    StoryStatus, TicketAppliedSummary, check_pin_admission,
 };
 use crate::core::heat::PIN_HEAT;
 use crate::core::ledger::{
@@ -16,11 +16,11 @@ use crate::core::ledger::{
 use crate::core::tickets::{TicketRecord, validate_ticket_archive, validate_ticket_graph};
 use crate::store::ledger::{SnapshotHeader, decode_hex_hash};
 use crate::store::ledger_sets::{
-    BucketHashes, IdSetKind, StoredMemoryRev, insert_memory_rev, insert_ticket_rev,
-    intern_memory_text, load_edge_set, load_id_set_buckets, load_id_set_map, load_memory_rev,
-    load_single_id_bucket, load_ticket_rev, lookup_id_in_set_bucket, persist_edge_set_updates,
-    persist_id_set_updates,
+    BucketHashes, IdSetKind, StoredMemoryRev, insert_memory_rev, intern_memory_text, load_edge_set,
+    load_id_set_buckets, load_id_set_map, load_memory_rev, load_single_id_bucket, load_ticket_rev,
+    lookup_id_in_set_bucket, persist_edge_set_updates, persist_id_set_updates,
 };
+use crate::store::ticket_commit::{TicketMutView, apply_ticket_patch, apply_ticket_put};
 
 /// Result of validating and persisting CoW bucket updates for one commit.
 pub struct AppliedCommit {
@@ -30,6 +30,7 @@ pub struct AppliedCommit {
     pub edge_root: [u8; 32],
     pub tickets: BTreeMap<String, TicketRecord>,
     pub blocked_stories: BTreeSet<String>,
+    pub applied: CommitAppliedSummary,
 }
 
 /// Lazily loads only archive buckets touched by `memory.archive` / `memory.restore` so ordinary
@@ -117,6 +118,7 @@ pub fn apply_commit_changes(
         touched_tickets: BTreeSet::new(),
         touched_edges: BTreeSet::new(),
         archived_this_commit: Vec::new(),
+        applied: CommitAppliedSummary::default(),
     };
     for op in changes {
         apply_single_change(tx, op, now_secs, &mut st)?;
@@ -127,6 +129,7 @@ pub fn apply_commit_changes(
         touched_tickets,
         touched_edges,
         archived_this_commit,
+        applied: summary,
         ..
     } = st;
 
@@ -162,6 +165,7 @@ pub fn apply_commit_changes(
         edge_root,
         tickets,
         blocked_stories: validated.blocked_stories,
+        applied: summary,
     })
 }
 
@@ -263,6 +267,7 @@ struct CommitMutState<'a> {
     touched_tickets: BTreeSet<u8>,
     touched_edges: BTreeSet<u8>,
     archived_this_commit: Vec<String>,
+    applied: CommitAppliedSummary,
 }
 
 fn apply_single_change(
@@ -276,7 +281,24 @@ fn apply_single_change(
         ChangeOp::MemoryTouch { .. }
         | ChangeOp::MemoryArchive { .. }
         | ChangeOp::MemoryRestore { .. } => apply_memory_lifecycle(tx, op, now_secs, st),
-        ChangeOp::TicketPut { .. } => apply_ticket_put(tx, op, st),
+        ChangeOp::TicketPut { .. } => {
+            let mut view = TicketMutView {
+                ticket_rev_map: st.ticket_rev_map,
+                tickets: st.tickets,
+                touched_tickets: &mut st.touched_tickets,
+                applied: &mut st.applied,
+            };
+            apply_ticket_put(tx, op, &mut view)
+        }
+        ChangeOp::TicketPatch { .. } => {
+            let mut view = TicketMutView {
+                ticket_rev_map: st.ticket_rev_map,
+                tickets: st.tickets,
+                touched_tickets: &mut st.touched_tickets,
+                applied: &mut st.applied,
+            };
+            apply_ticket_patch(tx, op, &mut view)
+        }
         ChangeOp::TicketArchive { id } => {
             if st.tickets.remove(id).is_none() {
                 return Err(DomainError::new(ErrorCode::NotFound, "ticket not found"));
@@ -284,6 +306,11 @@ fn apply_single_change(
             st.ticket_rev_map.remove(id);
             st.touched_tickets.insert(bucket_index(id));
             st.archived_this_commit.push(id.clone());
+            st.applied.tickets.push(TicketAppliedSummary {
+                id: id.clone(),
+                action: "archive".to_owned(),
+                status: None,
+            });
             tx.execute(
                 "INSERT OR IGNORE INTO archived_ticket_ids (logical_id, first_archived_at) VALUES (?1, ?2)",
                 params![id, now_secs],
@@ -296,6 +323,7 @@ fn apply_single_change(
                 return Err(DomainError::new(ErrorCode::Conflict, "edge already exists"));
             }
             st.touched_edges.insert(bucket_index(story));
+            st.applied.edges_added = st.applied.edges_added.saturating_add(1);
             Ok(())
         }
         ChangeOp::EdgeRemove { story, requires } => {
@@ -303,6 +331,7 @@ fn apply_single_change(
                 return Err(DomainError::new(ErrorCode::NotFound, "edge not found"));
             }
             st.touched_edges.insert(bucket_index(story));
+            st.applied.edges_removed = st.applied.edges_removed.saturating_add(1);
             Ok(())
         }
     }
@@ -328,6 +357,7 @@ fn apply_memory_lifecycle(
             )?;
             st.active_map.insert(id.clone(), rev);
             st.touched_active.insert(bucket_index(id));
+            st.applied.memories_touched = st.applied.memories_touched.saturating_add(1);
         }
         ChangeOp::MemoryArchive { id } => {
             let prev_rev = st
@@ -346,6 +376,7 @@ fn apply_memory_lifecycle(
                 .insert(id.clone(), rev);
             st.touched_active.insert(bidx);
             st.touched_archived.insert(bidx);
+            st.applied.memories_archived = st.applied.memories_archived.saturating_add(1);
         }
         ChangeOp::MemoryRestore { id } => {
             let bidx = bucket_index(id);
@@ -366,6 +397,7 @@ fn apply_memory_lifecycle(
             st.active_map.insert(id.clone(), rev);
             st.touched_active.insert(bidx);
             st.touched_archived.insert(bidx);
+            st.applied.memories_restored = st.applied.memories_restored.saturating_add(1);
         }
         _ => {}
     }
@@ -421,110 +453,7 @@ fn apply_memory_put(
     )?;
     st.active_map.insert(id.clone(), rev);
     st.touched_active.insert(bucket_index(id));
-    Ok(())
-}
-
-fn apply_ticket_put(
-    tx: &Transaction<'_>,
-    op: &ChangeOp,
-    st: &mut CommitMutState<'_>,
-) -> Result<(), DomainError> {
-    let ChangeOp::TicketPut {
-        id,
-        kind,
-        title,
-        epic,
-        status,
-        priority,
-        owner,
-        acceptance,
-    } = op
-    else {
-        return Ok(());
-    };
-    if !st.tickets.contains_key(id) {
-        let was_archived: Option<i64> = tx
-            .query_row(
-                "SELECT 1 FROM archived_ticket_ids WHERE logical_id = ?1",
-                params![id],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "archived ticket lookup failed"))?;
-        if was_archived.is_some() {
-            return Err(DomainError::new(
-                ErrorCode::InvalidTransition,
-                "cannot reuse archived ticket ID",
-            ));
-        }
-        let prev_kind: Option<String> = tx
-            .query_row(
-                "SELECT kind FROM ticket_rev WHERE logical_id = ?1 LIMIT 1",
-                params![id],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|_| {
-                DomainError::new(ErrorCode::IoError, "ticket kind history lookup failed")
-            })?;
-        if let Some(pk) = prev_kind
-            && TicketKind::parse_str(&pk)? != *kind
-        {
-            return Err(DomainError::new(
-                ErrorCode::InvalidTransition,
-                "cannot reuse logical ticket ID with a different kind",
-            ));
-        }
-    }
-    if let Some(existing) = st.tickets.get(id) {
-        if existing.kind != *kind {
-            return Err(DomainError::new(
-                ErrorCode::InvalidTransition,
-                "cannot change ticket kind between epic and story",
-            ));
-        }
-        validate_story_status_edge(existing.status, *status)?;
-    }
-    let rec = TicketRecord {
-        id: id.clone(),
-        kind: *kind,
-        epic: epic.clone(),
-        title: title.clone(),
-        priority: *priority,
-        owner: owner.clone(),
-        acceptance: acceptance.clone(),
-        status: *status,
-    };
-    let rev = insert_ticket_rev(tx, &rec)?;
-    st.tickets.insert(id.clone(), rec);
-    st.ticket_rev_map.insert(id.clone(), rev);
-    st.touched_tickets.insert(bucket_index(id));
-    Ok(())
-}
-
-/// Enforces `ARCHITECTURE.md:105`: stories move `todo -> doing -> done` and reopen explicitly to `todo`.
-fn validate_story_status_edge(
-    old_status: Option<StoryStatus>,
-    new_status: Option<StoryStatus>,
-) -> Result<(), DomainError> {
-    let (Some(old), Some(new)) = (old_status, new_status) else {
-        return Ok(());
-    };
-    let allowed = matches!(
-        (old, new),
-        (StoryStatus::Todo, StoryStatus::Todo | StoryStatus::Doing)
-            | (
-                StoryStatus::Doing,
-                StoryStatus::Todo | StoryStatus::Doing | StoryStatus::Done
-            )
-            | (StoryStatus::Done, StoryStatus::Done | StoryStatus::Todo)
-    );
-    if !allowed {
-        return Err(DomainError::new(
-            ErrorCode::InvalidTransition,
-            "invalid story status transition; move todo -> doing -> done or reopen to todo",
-        ));
-    }
+    st.applied.memories_put = st.applied.memories_put.saturating_add(1);
     Ok(())
 }
 

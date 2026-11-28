@@ -8,10 +8,12 @@ pub mod responses;
 pub mod secrets;
 pub mod types;
 pub mod validate;
+mod validate_v11;
 
 pub use budget::{
-    EffectiveBudget, EnvelopeMeasurement, check_pin_admission, count_tokens,
-    encode_envelope_with_lf, fits, resolve_budget,
+    BudgetProfile, DEFAULT_OUTLINE_BYTES, DEFAULT_OUTLINE_TOKENS, EffectiveBudget,
+    EnvelopeMeasurement, check_pin_admission, count_tokens, encode_envelope_with_lf, fits,
+    resolve_budget,
 };
 pub use cursor::{CursorPayload, decode_cursor, encode_cursor};
 pub use json::{

@@ -205,8 +205,8 @@ impl LedgerStore {
 
             tx.execute(
                 "INSERT INTO activity_events (
-                    kind, at, snapshot, story, epoch, claim_id, run, turn, session, harness, model, worktree, request_id, request_digest
-                 ) VALUES ('released', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    kind, at, snapshot, story, epoch, claim_id, run, turn, session, harness, model, worktree, request_id, request_digest, last_heartbeat_at, beat_count
+                 ) VALUES ('released', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 params![
                     now_secs,
                     head.hash.as_slice(),
@@ -221,6 +221,8 @@ impl LedgerStore {
                     row.worktree,
                     args.request_id,
                     req_digest.as_slice(),
+                    row.last_heartbeat_at,
+                    i64::try_from(row.beat_seq).unwrap_or(i64::MAX),
                 ],
             )
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed logging released event"))?;
@@ -272,8 +274,8 @@ impl LedgerStore {
             let head = load_head_snapshot_tx(tx)?;
             tx.execute(
                 "INSERT INTO activity_events (
-                    kind, at, snapshot, story, epoch, claim_id, run, turn, session, harness, model, worktree
-                 ) VALUES ('revoked', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    kind, at, snapshot, story, epoch, claim_id, run, turn, session, harness, model, worktree, last_heartbeat_at, beat_count
+                 ) VALUES ('revoked', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     now_secs,
                     head.hash.as_slice(),
@@ -286,6 +288,8 @@ impl LedgerStore {
                     row.harness,
                     row.model,
                     row.worktree,
+                    row.last_heartbeat_at,
+                    i64::try_from(row.beat_seq).unwrap_or(i64::MAX),
                 ],
             )
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed logging revoked event"))?;
@@ -306,8 +310,8 @@ fn log_expired_event_tx(
 ) -> Result<(), DomainError> {
     tx.execute(
         "INSERT INTO activity_events (
-            kind, at, snapshot, story, epoch, claim_id, run, turn, session, harness, model, worktree, expires_at
-         ) VALUES ('expired', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            kind, at, snapshot, story, epoch, claim_id, run, turn, session, harness, model, worktree, expires_at, last_heartbeat_at, beat_count
+         ) VALUES ('expired', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             now_secs,
             head_hash.as_slice(),
@@ -321,6 +325,8 @@ fn log_expired_event_tx(
             old.model,
             old.worktree,
             old.expires_at,
+            old.last_heartbeat_at,
+            i64::try_from(old.beat_seq).unwrap_or(i64::MAX),
         ],
     )
     .map_err(|_| DomainError::new(ErrorCode::IoError, "failed logging expired event"))?;
@@ -555,12 +561,12 @@ pub fn revoke_ineligible_claims_tx(
     now_secs: i64,
     tickets: &BTreeMap<String, crate::core::tickets::TicketRecord>,
     blocked_stories: &BTreeSet<String>,
-) -> Result<(), DomainError> {
+) -> Result<u32, DomainError> {
     let mut to_revoke = Vec::new();
     {
         let mut stmt = tx
             .prepare(
-                "SELECT story, claim_id, run, turn, session, harness, model, worktree
+                "SELECT story, claim_id, run, turn, session, harness, model, worktree, last_heartbeat_at, beat_seq
                  FROM claim_heads WHERE epoch = ?1",
             )
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed scanning claims"))?;
@@ -575,6 +581,8 @@ pub fn revoke_ineligible_claims_tx(
                     r.get::<_, String>(5)?,
                     r.get::<_, String>(6)?,
                     r.get::<_, String>(7)?,
+                    r.get::<_, i64>(8)?,
+                    r.get::<_, i64>(9)?,
                 ))
             })
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed querying claims"))?;
@@ -591,11 +599,14 @@ pub fn revoke_ineligible_claims_tx(
             }
         }
     }
-    for (story, claim_id, run, turn, session, harness, model, worktree) in to_revoke {
+    let revoked_count = u32::try_from(to_revoke.len()).unwrap_or(u32::MAX);
+    for (story, claim_id, run, turn, session, harness, model, worktree, last_hb, beat_seq) in
+        to_revoke
+    {
         tx.execute(
             "INSERT INTO activity_events (
-                kind, at, snapshot, story, epoch, claim_id, run, turn, session, harness, model, worktree
-             ) VALUES ('revoked', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                kind, at, snapshot, story, epoch, claim_id, run, turn, session, harness, model, worktree, last_heartbeat_at, beat_count
+             ) VALUES ('revoked', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 now_secs,
                 snap_hash.as_slice(),
@@ -608,10 +619,12 @@ pub fn revoke_ineligible_claims_tx(
                 harness,
                 model,
                 worktree,
+                last_hb,
+                beat_seq,
             ],
         )
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed recording revoked event"))?;
         delete_claim_head_tx(tx, epoch, &story)?;
     }
-    Ok(())
+    Ok(revoked_count)
 }

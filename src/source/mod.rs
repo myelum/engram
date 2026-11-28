@@ -13,8 +13,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::contract::{
-    Coverage, DomainError, EffectiveBudget, ErrorCode, EvidenceFreshness, IndexArgs, IndexData,
-    OutlineArgs, SkippedCounts, validate_limit,
+    Coverage, DEFAULT_OUTLINE_LIMIT, DomainError, EffectiveBudget, ErrorCode, EvidenceFreshness,
+    IndexArgs, IndexData, OutlineArgs, SkippedCounts, validate_limit_with_default,
 };
 use crate::source::cursors::{
     build_index_cursor, empty_partial_recall, encode_fixed_envelope, read_live_with_retry,
@@ -210,7 +210,7 @@ impl SourceEngine {
         budget: EffectiveBudget,
     ) -> Result<String, DomainError> {
         let start = Instant::now();
-        let limit = validate_limit(args.limit)?;
+        let limit = validate_limit_with_default(args.limit, DEFAULT_OUTLINE_LIMIT)?;
         let mut skipped = SkippedCounts::default();
         let Some(lang) = language_for_path(&args.path) else {
             return Err(DomainError::new(

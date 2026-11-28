@@ -14,7 +14,8 @@ use crate::core::heat::{
 use crate::core::tickets::{
     MAX_EXPLANATION_NODES_PER_PAGE, TicketRecord, expand_neighbors_bfs, select_ready_stories,
 };
-use crate::store::ledger::LedgerStore;
+use crate::store::handoff_store::load_latest_open_handoff_hint_tx;
+use crate::store::ledger::{LedgerStore, load_current_epoch_tx};
 use crate::store::ledger_read::{
     digest_filter, pack_paged_list, resolve_snapshot_tx, validate_cursor_if_present,
 };
@@ -95,11 +96,19 @@ impl LedgerStore {
             });
         }
 
+        let latest_handoff = if args.snapshot.is_none() {
+            let epoch = load_current_epoch_tx(&tx)?;
+            load_latest_open_handoff_hint_tx(&tx, epoch, &scope)?
+        } else {
+            None
+        };
+
         pack_boot_envelope(BootPackInput {
             snapshot: hex::encode(snap.hash),
             as_of_secs,
             scope,
             focus,
+            latest_handoff,
             ready_story,
             active_memories,
             budget,

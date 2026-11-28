@@ -29,12 +29,14 @@ pub fn resolve_enabled_tool_op(tool_name: &str, caps: Capabilities) -> Option<&'
         "engram_claims" => ("claims", false, false),
         "engram_activity" => ("activity", false, false),
         "engram_inspect" => ("inspect", false, false),
+        "engram_handoff" => ("handoff", false, false),
         "engram_index" => ("index", true, false),
         "engram_commit" => ("commit", false, true),
         "engram_rollback" => ("rollback", false, true),
         "engram_claim" => ("claim", false, true),
         "engram_heartbeat" => ("heartbeat", false, true),
         "engram_release" => ("release", false, true),
+        "engram_handoff_save" => ("handoff_save", false, true),
         _ => return None,
     };
     if (needs_cache && !caps.allow_cache_refresh) || (needs_write && !caps.allow_write) {
@@ -164,6 +166,14 @@ fn source_and_activity_read_specs() -> Vec<McpToolSpec> {
                 &["kind", "id"],
             ),
         ),
+        tool(
+            "engram_handoff",
+            "Read latest open or specific structured session handoffs for clean-session resume.",
+            obj(
+                json!({"id":{"type":"string"},"story":{"type":"string"},"includeResolved":{"type":"boolean"},"limit":{"type":"integer"},"cursor":{"type":"string"}}),
+                &[],
+            ),
+        ),
     ]
 }
 
@@ -171,10 +181,10 @@ fn write_tool_specs() -> Vec<McpToolSpec> {
     vec![
         tool(
             "engram_commit",
-            "Atomic ledger commit with CAS expectHead, requestId, changes[], optional releaseClaim.",
+            "Atomic ledger commit (supports ticket.patch, optional dryRun, and releaseClaim).",
             obj(
-                json!({"expectHead":{"type":"string"},"requestId":{"type":"string"},"message":{"type":"string"},"actor":{"type":"string"},"changes":{"type":"array"},"releaseClaim":{"type":"object"}}),
-                &["expectHead", "requestId", "message", "changes"],
+                json!({"expectHead":{"type":"string"},"requestId":{"type":"string"},"message":{"type":"string"},"actor":{"type":"string"},"changes":{"type":"array"},"releaseClaim":{"type":"object"},"dryRun":{"type":"boolean"}}),
+                &["expectHead", "message", "changes"],
             ),
         ),
         tool(
@@ -215,6 +225,14 @@ fn write_tool_specs() -> Vec<McpToolSpec> {
             obj(
                 json!({"story":{"type":"string"},"claimId":{"type":"string"},"run":{"type":"string"},"requestId":{"type":"string"}}),
                 &["story", "claimId", "run", "requestId"],
+            ),
+        ),
+        tool(
+            "engram_handoff_save",
+            "Persist a bounded structured session handoff for clean-session resume.",
+            obj(
+                json!({"requestId":{"type":"string"},"story":{"type":"string"},"branch":{"type":"string"},"session":{"type":"string"},"harness":{"type":"string"},"model":{"type":"string"},"tokenCount":{"type":"integer"},"summary":{"type":"string"},"completed":{"type":"array"},"nextSteps":{"type":"array"},"touchedFiles":{"type":"array"},"openQuestions":{"type":"array"},"verification":{"type":"string"},"supersedesId":{"type":"string"}}),
+                &["requestId", "summary"],
             ),
         ),
     ]

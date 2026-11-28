@@ -237,8 +237,17 @@ impl LedgerStore {
 
     /// Executes an idempotent write transaction with up to 3 bounded jittered retries strictly
     /// within a 1 s monotonic deadline, sampling `clock_fn()` AFTER `BEGIN IMMEDIATE` acquires the lock.
-    pub(crate) fn run_write_tx<T, F, C>(
+    pub(crate) fn run_write_tx<T, F, C>(&mut self, clock_fn: C, body: F) -> Result<T, DomainError>
+    where
+        C: Fn() -> i64,
+        F: FnMut(&Transaction<'_>, i64) -> Result<T, DomainError>,
+    {
+        self.run_write_tx_mode(true, clock_fn, body)
+    }
+
+    fn run_write_tx_mode<T, F, C>(
         &mut self,
+        commit_tx: bool,
         clock_fn: C,
         mut body: F,
     ) -> Result<T, DomainError>
@@ -261,7 +270,7 @@ impl LedgerStore {
             let _ = self
                 .conn
                 .busy_timeout(Duration::from_millis(rem_ms.clamp(1, 250)));
-            match self.try_one_write_tx(&clock_fn, &mut body) {
+            match self.try_one_write_tx(commit_tx, &clock_fn, &mut body) {
                 Ok(val) => break Ok(val),
                 Err(err) if err.code == ErrorCode::Busy && attempt < base_backoffs_ms.len() => {
                     sleep_jittered_until(base_backoffs_ms[attempt], deadline)?;
@@ -274,7 +283,12 @@ impl LedgerStore {
         res
     }
 
-    fn try_one_write_tx<T, F, C>(&mut self, clock_fn: &C, body: &mut F) -> Result<T, DomainError>
+    fn try_one_write_tx<T, F, C>(
+        &mut self,
+        commit_tx: bool,
+        clock_fn: &C,
+        body: &mut F,
+    ) -> Result<T, DomainError>
     where
         C: Fn() -> i64,
         F: FnMut(&Transaction<'_>, i64) -> Result<T, DomainError>,
@@ -285,7 +299,11 @@ impl LedgerStore {
             .map_err(map_sqlite_write_err)?;
         let locked_now = clock_fn();
         let val = body(&tx, locked_now)?;
-        tx.commit().map_err(map_sqlite_write_err)?;
+        if commit_tx {
+            tx.commit().map_err(map_sqlite_write_err)?;
+        } else {
+            tx.rollback().map_err(map_sqlite_write_err)?;
+        }
         Ok(val)
     }
 
@@ -300,7 +318,7 @@ impl LedgerStore {
         let req_digest = hash_commit_request(args, &actor);
         let project_id = self.project_id.clone();
         let ledger_path = self.paths.ledger_db.clone();
-        self.run_write_tx(clock_fn, |tx, now_secs| {
+        self.run_write_tx_mode(!args.dry_run, clock_fn, |tx, now_secs| {
             execute_commit_tx(
                 tx,
                 args,

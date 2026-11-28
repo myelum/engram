@@ -6,8 +6,8 @@
 use std::collections::BTreeSet;
 
 use crate::contract::{
-    BootData, BootFocus, BootHotItem, BootReadyItem, DomainError, EffectiveBudget, EnvelopeOk,
-    ErrorCode, ErrorDetails, MemoryKind, WIRE_VERSION, encode_envelope_with_lf, fits,
+    BootData, BootFocus, BootHandoffHint, BootHotItem, BootReadyItem, DomainError, EffectiveBudget,
+    EnvelopeOk, ErrorCode, ErrorDetails, MemoryKind, WIRE_VERSION, encode_envelope_with_lf, fits,
     format_utc_timestamp,
 };
 
@@ -349,6 +349,7 @@ pub struct BootPackInput {
     pub as_of_secs: i64,
     pub scope: BootScope,
     pub focus: Option<BootFocus>,
+    pub latest_handoff: Option<BootHandoffHint>,
     pub ready_story: Option<BootReadyItem>,
     pub active_memories: Vec<BootCandidate>,
     pub budget: EffectiveBudget,
@@ -367,9 +368,13 @@ pub fn pack_boot_envelope(input: BootPackInput) -> Result<String, DomainError> {
         hot: pins,
         ready: Vec::new(),
         focus: None,
+        latest_handoff: None,
     };
 
-    let has_optional = input.focus.is_some() || input.ready_story.is_some() || !ordinary.is_empty();
+    let has_optional = input.focus.is_some()
+        || input.latest_handoff.is_some()
+        || input.ready_story.is_some()
+        || !ordinary.is_empty();
     let (mut best_encoded, mut truncated) =
         if let Some(enc) = try_fit_boot(&data, false, input.budget)? {
             (enc, false)
@@ -392,6 +397,15 @@ pub fn pack_boot_envelope(input: BootPackInput) -> Result<String, DomainError> {
             best_encoded = enc;
         } else {
             data.focus = None;
+            truncated = true;
+        }
+    }
+    if let Some(handoff) = input.latest_handoff {
+        data.latest_handoff = Some(handoff);
+        if let Some(enc) = try_fit_boot(&data, truncated, input.budget)? {
+            best_encoded = enc;
+        } else {
+            data.latest_handoff = None;
             truncated = true;
         }
     }
@@ -437,6 +451,12 @@ fn finalize_truncated_boot(
     }
     if !data.ready.is_empty() {
         data.ready.clear();
+        if let Some(enc) = try_fit_boot(&data, true, budget)? {
+            return Ok(enc);
+        }
+    }
+    if data.latest_handoff.is_some() {
+        data.latest_handoff = None;
         if let Some(enc) = try_fit_boot(&data, true, budget)? {
             return Ok(enc);
         }
@@ -621,6 +641,7 @@ mod tests {
                 id: "S42".to_owned(),
                 title: "Test same-size edits".to_owned(),
             }),
+            latest_handoff: None,
             ready_story: None,
             active_memories: vec![
                 BootCandidate {
