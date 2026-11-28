@@ -19,8 +19,8 @@ use crate::transport::cli_args::{
 };
 use crate::transport::cli_ops::{
     cmd_backup, cmd_check, cmd_init, cmd_mcp, cmd_migrate, cmd_restore, cmd_revoke, cmd_status,
-    emit_domain_error, read_bounded_stdin, read_commit_changes_stdin, read_handoff_save_stdin,
-    resolve_bound_paths, write_stdout,
+    emit_domain_error, read_bounded_notes_file, read_bounded_stdin, read_commit_changes_stdin,
+    read_handoff_save_stdin, resolve_bound_paths, write_stdout,
 };
 
 /// Runs the `engram` CLI and returns the stable process exit code (`0, 2, 3, 4, 5`).
@@ -470,41 +470,30 @@ fn map_handoff_cmd(command: Command) -> Result<OperationV1, DomainError> {
             limit,
             cursor,
         })),
-        Command::HandoffSave {
-            stdin,
-            request_id,
-            summary,
-            story,
-            branch,
-            session,
-            harness,
-            model,
-            token_count,
-            completed,
-            next_step,
-            file,
-            open_question,
-            verification,
-            supersedes_id,
-        } => {
-            if stdin {
+        Command::HandoffSave(args) => {
+            if args.stdin {
                 return Ok(OperationV1::HandoffSave(read_handoff_save_stdin()?));
             }
+            let resolved_notes = match args.notes_file {
+                Some(path) => Some(read_bounded_notes_file(&path)?),
+                None => args.notes,
+            };
             Ok(OperationV1::HandoffSave(HandoffSaveArgs {
-                request_id: request_id.unwrap_or_default(),
-                story,
-                branch,
-                session,
-                harness,
-                model,
-                token_count,
-                summary: summary.unwrap_or_default(),
-                completed,
-                next_steps: next_step,
-                touched_files: file,
-                open_questions: open_question,
-                verification,
-                supersedes_id,
+                request_id: args.request_id.unwrap_or_default(),
+                story: args.story,
+                branch: args.branch,
+                session: args.session,
+                harness: args.harness,
+                model: args.model,
+                token_count: args.token_count,
+                summary: args.summary.unwrap_or_default(),
+                completed: args.completed,
+                next_steps: args.next_step,
+                touched_files: args.file,
+                open_questions: args.open_question,
+                verification: args.verification,
+                notes: resolved_notes,
+                supersedes_id: args.supersedes_id,
             }))
         }
         _ => Err(DomainError::new(

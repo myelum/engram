@@ -231,7 +231,7 @@ fn write_tool_specs() -> Vec<McpToolSpec> {
             "engram_handoff_save",
             "Persist a bounded structured session handoff for clean-session resume.",
             obj(
-                json!({"requestId":{"type":"string"},"story":{"type":"string"},"branch":{"type":"string"},"session":{"type":"string"},"harness":{"type":"string"},"model":{"type":"string"},"tokenCount":{"type":"integer"},"summary":{"type":"string"},"completed":{"type":"array"},"nextSteps":{"type":"array"},"touchedFiles":{"type":"array"},"openQuestions":{"type":"array"},"verification":{"type":"string"},"supersedesId":{"type":"string"}}),
+                json!({"requestId":{"type":"string"},"story":{"type":"string"},"branch":{"type":"string"},"session":{"type":"string"},"harness":{"type":"string"},"model":{"type":"string"},"tokenCount":{"type":"integer"},"summary":{"type":"string"},"completed":{"type":"array"},"nextSteps":{"type":"array"},"touchedFiles":{"type":"array"},"openQuestions":{"type":"array"},"verification":{"type":"string"},"notes":{"type":"string"},"supersedesId":{"type":"string"}}),
                 &["requestId", "summary"],
             ),
         ),

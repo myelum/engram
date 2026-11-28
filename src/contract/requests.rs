@@ -422,5 +422,7 @@ pub struct HandoffSaveArgs {
     #[serde(default)]
     pub verification: Option<String>,
     #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
     pub supersedes_id: Option<String>,
 }

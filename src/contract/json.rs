@@ -8,8 +8,8 @@ use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 /// Maximum JSON nesting depth accepted on the wire.
 pub const MAX_JSON_DEPTH: usize = 12;
 
-/// Maximum raw input payload size accepted on the wire (64 KiB).
-pub const MAX_INPUT_BYTES: usize = 65_536;
+/// Maximum raw input payload size accepted on the wire (2 MiB).
+pub const MAX_INPUT_BYTES: usize = 2_097_152;
 
 /// Largest safe integer representable exactly in IEEE-754 double (`2^53 - 1`).
 pub const MAX_SAFE_INT: i64 = 9_007_199_254_740_991;

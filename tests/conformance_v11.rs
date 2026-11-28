@@ -618,7 +618,7 @@ fn v11_terminal_lease_heartbeat_audit_and_real_v1_to_v2_migration() {
     assert_eq!(rc, 2, "{need_mig}");
     assert_eq!(need_mig["error"]["code"], "migration_required");
 
-    // Run real `engram migrate --backup-dir <dir>`!
+    // Run real `engram migrate --backup-dir <dir>` (upgrades v1 -> v2 -> v3 = 2 migrations)!
     let (mig_out, rc) = run_cli(
         &mig_root,
         &mig_data,
@@ -626,7 +626,7 @@ fn v11_terminal_lease_heartbeat_audit_and_real_v1_to_v2_migration() {
         None,
     );
     assert_eq!(rc, 0, "{mig_out}");
-    assert_eq!(mig_out["data"]["appliedMigrations"], 1);
+    assert_eq!(mig_out["data"]["appliedMigrations"], 2);
     assert!(Path::new(mig_out["data"]["backupPath"].as_str().unwrap()).exists());
 
     let (chk, rc) = run_cli(&mig_root, &mig_data, &["check"], None);
