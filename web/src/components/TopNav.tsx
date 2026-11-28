@@ -1,100 +1,103 @@
 /**
- * Persistent top navigation bar with Engram geometric crest, SPA route switcher,
- * live active-agent counter badge, and real-time SSE status in Europe/Bucharest time.
+ * Floating obsidian/mineral glass navigation bar with brand mark, act jump links,
+ * theme toggle, live telemetry badge, and outbound Cockpit Mission Control link.
  */
 
-import { Activity, Fingerprint, Layers } from "lucide-react";
-import type { StreamConnectionState } from "../hooks/useEngramStream.ts";
-import { formatBucharestTime } from "../lib/format.ts";
-
-export type AppRoute = "landing" | "tickets";
+import { ArrowUpRight, Fingerprint, Moon, Sun } from "lucide-react";
+import type { ResolvedTheme } from "../hooks/useTheme.ts";
+import { COCKPIT_MISSION_CONTROL_URL } from "../lib/showcase-data.ts";
 
 type TopNavProps = {
-  readonly route: AppRoute;
-  readonly onNavigate: (route: AppRoute) => void;
-  readonly connectionState: StreamConnectionState;
-  readonly lastSyncAt: number | null;
-  readonly activeAgentsCount: number;
+  readonly isGateway: boolean;
+  readonly isLive: boolean;
+  readonly theme: ResolvedTheme;
+  readonly onToggleTheme: () => void;
+  readonly onReturnHome: () => void;
 };
 
-function connectionLabel(state: StreamConnectionState): string {
-  if (state === "connected") return "LIVE";
-  if (state === "reconnecting") return "RECONNECTING";
-  if (state === "offline") return "OFFLINE";
-  return "SYNCING";
-}
-
-export function TopNav({
-  route,
-  onNavigate,
-  connectionState,
-  lastSyncAt,
-  activeAgentsCount,
-}: TopNavProps) {
-  function handleRouteClick(target: AppRoute, event: React.MouseEvent<HTMLAnchorElement>) {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
-      return;
-    }
-    event.preventDefault();
-    onNavigate(target);
-  }
-
+/** Persistent minimal top bar anchoring navigation across all 4 acts and `/tickets`. */
+export function TopNav({ isGateway, isLive, theme, onToggleTheme, onReturnHome }: TopNavProps) {
   return (
     <header className="top-nav">
       <div className="top-nav__inner">
         <a
           href="/"
           className="brand-link"
-          onClick={(e) => handleRouteClick("landing", e)}
           aria-label="Engram home"
+          onClick={(event) => {
+            if (
+              !isGateway ||
+              event.metaKey ||
+              event.ctrlKey ||
+              event.shiftKey ||
+              event.altKey ||
+              event.button !== 0
+            ) {
+              return;
+            }
+            event.preventDefault();
+            onReturnHome();
+          }}
         >
           <span className="brand-mark" aria-hidden="true">
-            <Fingerprint size={29} strokeWidth={1.55} />
+            <Fingerprint size={20} strokeWidth={1.75} />
           </span>
-          <span className="brand-text">
-            <span className="brand-name">Engram</span>
-          </span>
+          <span className="brand-name">Engram</span>
+          <span className="brand-version mono">v1.2</span>
         </a>
 
-        <nav className="nav-links" aria-label="Primary">
-          <a
-            href="/"
-            className={`nav-tab ${route === "landing" ? "nav-tab--active" : ""}`}
-            aria-current={route === "landing" ? "page" : undefined}
-            onClick={(e) => handleRouteClick("landing", e)}
-          >
-            <Layers size={14} aria-hidden="true" />
-            <span>Overview</span>
-          </a>
-          <a
-            href="/tickets"
-            className={`nav-tab ${route === "tickets" ? "nav-tab--active" : ""}`}
-            aria-current={route === "tickets" ? "page" : undefined}
-            onClick={(e) => handleRouteClick("tickets", e)}
-          >
-            <Activity size={14} aria-hidden="true" />
-            <span>Mission Control</span>
-            {activeAgentsCount > 0 ? (
-              <span className="nav-tab__badge" title={`${activeAgentsCount} active fenced leases`}>
-                {activeAgentsCount}
-              </span>
-            ) : null}
-          </a>
-        </nav>
+        {!isGateway ? (
+          <nav className="nav-acts" aria-label="Showcase acts">
+            <a href="#evolution" className="nav-act-link">
+              Evolution
+            </a>
+            <a href="#inside" className="nav-act-link">
+              Inside
+            </a>
+            <a href="#cooling" className="nav-act-link">
+              Cooling
+            </a>
+            <a href="#wire" className="nav-act-link">
+              On the wire
+            </a>
+          </nav>
+        ) : null}
 
-        <div className="nav-status" role="status" aria-live="polite">
-          <span className={`live-pill live-pill--${connectionState}`}>
+        <div className="nav-actions">
+          <output
+            className="nav-status-pill mono"
+            title={isLive ? "Live ledger telemetry" : "Engram v1.2"}
+          >
             <span
-              className={`live-dot ${connectionState === "connected" ? "live-dot--pulse" : ""}`}
+              className={`nav-status-dot ${isLive ? "nav-status-dot--live" : ""}`}
               aria-hidden="true"
             />
-            <span>{connectionLabel(connectionState)}</span>
-          </span>
-          {lastSyncAt !== null ? (
-            <span className="sync-clock" title="Last ledger sync (Europe/Bucharest)">
-              {formatBucharestTime(lastSyncAt)} EET
-            </span>
-          ) : null}
+            <span>{isLive ? "LIVE" : "v1.2"}</span>
+          </output>
+
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onToggleTheme}
+            aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+            title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+          >
+            {theme === "dark" ? (
+              <Sun size={16} aria-hidden="true" />
+            ) : (
+              <Moon size={16} aria-hidden="true" />
+            )}
+          </button>
+
+          <a
+            href={COCKPIT_MISSION_CONTROL_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn--nav"
+          >
+            <span>Mission Control</span>
+            <ArrowUpRight size={14} aria-hidden="true" />
+          </a>
         </div>
       </div>
     </header>

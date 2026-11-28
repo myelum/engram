@@ -1,5 +1,5 @@
 /**
- * Low-level read-only SQLite query layer for Engram v2 ledgers (`engram.db`) and
+ * Low-level read-only SQLite aggregate queries for Engram ledgers (`engram.db`) and
  * disposable v3 worktree caches (`cache.db`). Every handle runs with `PRAGMA query_only = ON`.
  */
 
@@ -8,140 +8,43 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { CacheStats } from "./types.ts";
 
-export type ProjectRow = {
-  project_id: string;
-  created_at: number;
-  storage_cap_bytes: number;
-};
-
-export type RootRow = {
-  root_id: string;
-  root_path: string;
-  registered_at: number;
-};
-
-export type SnapshotRow = {
-  hash: Uint8Array;
-  seq: number;
-  at: number;
-  actor: string;
-  message: string;
-  active_memory_set: Uint8Array;
-  ticket_set: Uint8Array;
-  edge_set: Uint8Array;
-};
-
-export type SnapshotBriefRow = {
-  hash: Uint8Array;
-  seq: number;
-  at: number;
-  actor: string;
-  message: string;
-};
-
-export type TicketJoinRow = {
-  logical_id: string;
-  kind: string;
-  epic: string | null;
-  title: string;
-  priority: number | null;
-  owner: string | null;
-  acceptance: string | null;
-  status: string | null;
-};
-
-export type EdgeRow = {
-  story: string;
-  requires: string;
-};
-
-export type MemoryJoinRow = {
-  logical_id: string;
-  kind: string;
-  story: string | null;
-  pinned: number;
-  last_touch: number;
-  origin: string;
-  verification_status: string;
-  evidence_path: string | null;
-  evidence_symbol: string | null;
-  text: string;
-};
-
-export type ClaimHeadRow = {
-  epoch: number;
-  story: string;
-  claim_id: number;
-  run: string;
-  turn: string;
-  session: string;
-  harness: string;
-  model: string;
-  worktree: string;
-  lease_mode: string;
-  last_heartbeat_at: number;
-  expires_at: number;
-  beat_seq: number;
-  last_beat_model: string | null;
-};
-
-export type ActivityRow = {
-  event_id: number;
-  kind: string;
-  at: number;
-  snapshot: Uint8Array;
-  story: string | null;
-  epoch: number;
-  claim_id: number | null;
-  run: string | null;
-  turn: string | null;
-  harness: string | null;
-  model: string | null;
-  worktree: string | null;
-  expires_at: number | null;
-  beat_count: number | null;
-};
-
-export type HandoffRow = {
-  handoff_id: number;
-  created_at: number;
-  snapshot: Uint8Array;
-  epoch: number;
-  story: string | null;
-  branch: string | null;
-  harness: string | null;
-  model: string | null;
-  token_count: number | null;
-  summary: string;
-  completed_json: string;
-  next_steps_json: string;
-  touched_files_json: string;
-  open_questions_json: string;
-  verification: string | null;
-  notes: string | null;
-  supersedes_id: number | null;
-  resolved_at: number | null;
-};
-
 export type DiscoveredProject = {
   readonly dirHash: string;
   readonly dirPath: string;
   readonly dbPath: string;
 };
 
-export type RawLedgerBundle = {
-  readonly projectRow: ProjectRow;
-  readonly headRow: SnapshotRow;
-  readonly rootRows: readonly RootRow[];
+export type LedgerAggregateRow = {
+  readonly headHash: Uint8Array;
+  readonly headSeq: number;
+  readonly headAt: number;
   readonly epoch: number;
-  readonly snapRows: readonly SnapshotBriefRow[];
-  readonly ticketRows: readonly TicketJoinRow[];
-  readonly edgeRows: readonly EdgeRow[];
-  readonly blockedStories: ReadonlySet<string>;
-  readonly memoryRows: readonly MemoryJoinRow[];
-  readonly claimRows: readonly ClaimHeadRow[];
-  readonly activityRows: readonly ActivityRow[];
-  readonly handoffRows: readonly HandoffRow[];
+  readonly worktrees: number;
+  readonly epics: number;
+  readonly stories: number;
+  readonly ready: number;
+  readonly doing: number;
+  readonly blocked: number;
+  readonly done: number;
+  readonly activeClaims: number;
+  readonly openHandoffs: number;
+  readonly memories: number;
+  readonly pinnedMemories: number;
+};
+
+type SnapshotHeadRow = {
+  hash: Uint8Array;
+  seq: number;
+  at: number;
+  active_memory_set: Uint8Array;
+  ticket_set: Uint8Array;
+  edge_set: Uint8Array;
+};
+
+type TicketStatusRow = {
+  logical_id: string;
+  kind: string;
+  status: string | null;
 };
 
 /** Opens an existing SQLite database strictly read-only with `query_only` and `busy_timeout`. */
@@ -151,7 +54,7 @@ export function openReadOnlyDb(dbPath: string, busyTimeoutMs = 250): Database {
   return db;
 }
 
-/** Returns file size in bytes, or `0` when missing/unreadable. */
+/** Returns file size in bytes, or `0` when missing or unreadable. */
 export function safeFileSize(path: string): number {
   try {
     return statSync(path).size;
@@ -162,7 +65,7 @@ export function safeFileSize(path: string): number {
 
 function extractBucketHashes(
   db: Database,
-  table: "ticket_set_roots" | "edge_set_roots" | "active_memory_set_roots",
+  table: "ticket_set_roots" | "active_memory_set_roots",
   rootHash: Uint8Array,
 ): Uint8Array[] {
   const row = db
@@ -200,29 +103,19 @@ export function discoverProjectDirs(dataDir: string): DiscoveredProject[] {
   return out;
 }
 
-/** Queries HEAD snapshot sets, active claims, activity log, and handoffs from `engram.db`. */
-export function queryLedgerBundle(dbPath: string, nowSecs: number): RawLedgerBundle | null {
+/** Queries strictly numeric aggregate counters + HEAD hash from one `engram.db` ledger. */
+export function queryLedgerAggregates(dbPath: string, nowSecs: number): LedgerAggregateRow | null {
   let db: Database | null = null;
   try {
     db = openReadOnlyDb(dbPath, 250);
-    const projectRow = db
-      .query<ProjectRow, []>(
-        "SELECT project_id, created_at, storage_cap_bytes FROM project WHERE singleton = 1",
-      )
-      .get();
     const headRow = db
-      .query<SnapshotRow, []>(
-        "SELECT hash, seq, at, actor, message, active_memory_set, ticket_set, edge_set FROM snapshots ORDER BY seq DESC LIMIT 1",
+      .query<SnapshotHeadRow, []>(
+        "SELECT hash, seq, at, active_memory_set, ticket_set, edge_set FROM snapshots ORDER BY seq DESC LIMIT 1",
       )
       .get();
-    if (!projectRow || !headRow) return null;
+    if (!headRow) return null;
 
-    const rootRows = db
-      .query<RootRow, []>(
-        "SELECT root_id, root_path, registered_at FROM roots ORDER BY registered_at ASC, root_id ASC",
-      )
-      .all();
-
+    const rootCountRow = db.query<{ c: number }, []>("SELECT COUNT(*) AS c FROM roots").get();
     const epochRow = db
       .query<{ current_epoch: number }, []>(
         "SELECT current_epoch FROM lease_state WHERE singleton = 1",
@@ -230,18 +123,12 @@ export function queryLedgerBundle(dbPath: string, nowSecs: number): RawLedgerBun
       .get();
     const epoch = epochRow?.current_epoch ?? 1;
 
-    const snapRows = db
-      .query<SnapshotBriefRow, []>(
-        "SELECT hash, seq, at, actor, message FROM snapshots ORDER BY seq DESC LIMIT 14",
-      )
-      .all();
-
     const ticketBuckets = extractBucketHashes(db, "ticket_set_roots", headRow.ticket_set);
-    const ticketRows: TicketJoinRow[] =
+    const ticketRows: TicketStatusRow[] =
       ticketBuckets.length > 0
         ? db
-            .query<TicketJoinRow, Uint8Array[]>(
-              `SELECT m.logical_id, r.kind, r.epic, r.title, r.priority, r.owner, r.acceptance, r.status
+            .query<TicketStatusRow, Uint8Array[]>(
+              `SELECT m.logical_id, r.kind, r.status
                FROM ticket_bucket_members m
                JOIN ticket_rev r ON r.rev = m.rev
                WHERE m.bucket_hash IN (${ticketBuckets.map(() => "?").join(",")})`,
@@ -249,96 +136,86 @@ export function queryLedgerBundle(dbPath: string, nowSecs: number): RawLedgerBun
             .all(...ticketBuckets)
         : [];
 
-    const edgeBuckets = extractBucketHashes(db, "edge_set_roots", headRow.edge_set);
-    const edgeRows: EdgeRow[] =
-      edgeBuckets.length > 0
-        ? db
-            .query<EdgeRow, Uint8Array[]>(
-              `SELECT story, requires
-               FROM edge_bucket_members
-               WHERE bucket_hash IN (${edgeBuckets.map(() => "?").join(",")})
-               ORDER BY story ASC, requires ASC`,
-            )
-            .all(...edgeBuckets)
-        : [];
+    const blockedSet = new Set(
+      db
+        .query<{ story: string }, [Uint8Array, Uint8Array]>(
+          "SELECT story FROM blocked_stories WHERE ticket_set = ? AND edge_set = ?",
+        )
+        .all(headRow.ticket_set, headRow.edge_set)
+        .map((r) => r.story),
+    );
 
-    const blockedRows = db
-      .query<{ story: string }, [Uint8Array, Uint8Array]>(
-        "SELECT story FROM blocked_stories WHERE ticket_set = ? AND edge_set = ?",
-      )
-      .all(headRow.ticket_set, headRow.edge_set);
+    let epics = 0;
+    let stories = 0;
+    let ready = 0;
+    let doing = 0;
+    let blocked = 0;
+    let done = 0;
+    for (const row of ticketRows) {
+      if (row.kind === "epic") {
+        epics += 1;
+        continue;
+      }
+      if (row.kind !== "story") continue;
+      stories += 1;
+      if (row.status === "done") done += 1;
+      else if (row.status === "doing") doing += 1;
+      else if (blockedSet.has(row.logical_id)) blocked += 1;
+      else ready += 1;
+    }
 
     const memBuckets = extractBucketHashes(
       db,
       "active_memory_set_roots",
       headRow.active_memory_set,
     );
-    const memoryRows: MemoryJoinRow[] =
-      memBuckets.length > 0
-        ? db
-            .query<MemoryJoinRow, Uint8Array[]>(
-              `SELECT m.logical_id, r.kind, r.story, r.pinned, r.last_touch, r.origin,
-                      r.verification_status, r.evidence_path, r.evidence_symbol, t.text
-               FROM active_memory_bucket_members m
-               JOIN memory_rev r ON r.rev = m.rev
-               JOIN memory_text t ON t.text_id = r.text_id
-               WHERE m.bucket_hash IN (${memBuckets.map(() => "?").join(",")})`,
-            )
-            .all(...memBuckets)
-        : [];
-
-    const claimRows = db
-      .query<ClaimHeadRow, [number, number]>(
-        `SELECT epoch, story, claim_id, run, turn, session, harness, model, worktree,
-                lease_mode, last_heartbeat_at, expires_at, beat_seq, last_beat_model
-         FROM claim_heads
-         WHERE epoch = ? AND expires_at > ?
-         ORDER BY last_heartbeat_at DESC, story ASC`,
-      )
-      .all(epoch, nowSecs);
-
-    const activityRows = db
-      .query<ActivityRow, []>(
-        `SELECT event_id, kind, at, snapshot, story, epoch, claim_id, run, turn,
-                harness, model, worktree, expires_at, beat_count
-         FROM activity_events
-         ORDER BY event_id DESC
-         LIMIT 25`,
-      )
-      .all();
-
-    let handoffRows: HandoffRow[] = [];
-    try {
-      const handoffCols = db.query<{ name: string }, []>("PRAGMA table_info(handoffs)").all();
-      const hasNotesCol = handoffCols.some((col) => col.name === "notes");
-      const notesSelect = hasNotesCol ? "notes" : "NULL AS notes";
-      handoffRows = db
-        .query<HandoffRow, []>(
-          `SELECT handoff_id, created_at, snapshot, epoch, story, branch, harness, model,
-                  token_count, summary, completed_json, next_steps_json, touched_files_json,
-                  open_questions_json, verification, ${notesSelect}, supersedes_id, resolved_at
-           FROM handoffs
-           ORDER BY handoff_id DESC
-           LIMIT 15`,
+    let memories = 0;
+    let pinnedMemories = 0;
+    if (memBuckets.length > 0) {
+      const memRow = db
+        .query<{ total: number; pinned: number }, Uint8Array[]>(
+          `SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN r.pinned = 1 THEN 1 ELSE 0 END), 0) AS pinned
+           FROM active_memory_bucket_members m
+           JOIN memory_rev r ON r.rev = m.rev
+           WHERE m.bucket_hash IN (${memBuckets.map(() => "?").join(",")})`,
         )
-        .all();
+        .get(...memBuckets);
+      memories = memRow?.total ?? 0;
+      pinnedMemories = memRow?.pinned ?? 0;
+    }
+
+    const activeClaimsRow = db
+      .query<{ c: number }, [number, number]>(
+        "SELECT COUNT(*) AS c FROM claim_heads WHERE epoch = ? AND expires_at > ?",
+      )
+      .get(epoch, nowSecs);
+
+    let openHandoffs = 0;
+    try {
+      const handoffRow = db
+        .query<{ c: number }, []>("SELECT COUNT(*) AS c FROM handoffs WHERE resolved_at IS NULL")
+        .get();
+      openHandoffs = handoffRow?.c ?? 0;
     } catch {
-      handoffRows = [];
+      openHandoffs = 0;
     }
 
     return {
-      projectRow,
-      headRow,
-      rootRows,
+      headHash: headRow.hash,
+      headSeq: headRow.seq,
+      headAt: headRow.at,
       epoch,
-      snapRows,
-      ticketRows,
-      edgeRows,
-      blockedStories: new Set(blockedRows.map((r) => r.story)),
-      memoryRows,
-      claimRows,
-      activityRows,
-      handoffRows,
+      worktrees: Math.max(1, rootCountRow?.c ?? 1),
+      epics,
+      stories,
+      ready,
+      doing,
+      blocked,
+      done,
+      activeClaims: activeClaimsRow?.c ?? 0,
+      openHandoffs,
+      memories,
+      pinnedMemories,
     };
   } finally {
     db?.close();
@@ -387,7 +264,7 @@ export function readWorktreeCacheStats(projectDir: string): CacheStats | null {
       callSites += callCount;
       worktreeCaches += 1;
     } catch {
-      // Skip cache currently being rebuilt by Engram; never block ledger reads.
+      // Skip cache currently being rebuilt by Engram; never block overview telemetry.
     } finally {
       db?.close();
     }
