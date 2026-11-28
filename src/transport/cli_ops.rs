@@ -163,10 +163,10 @@ pub fn cmd_init(root_arg: Option<PathBuf>) -> ExitCode {
 }
 
 /// Operator `engram status [--root DIR]`.
-pub fn cmd_status(root_arg: Option<&Path>) -> ExitCode {
+pub fn cmd_status(root_arg: Option<&Path>, read_only: bool) -> ExitCode {
     let res = (|| -> Result<serde_json::Value, DomainError> {
         let paths = resolve_bound_paths(root_arg)?;
-        let store = LedgerStore::open(paths)?;
+        let store = LedgerStore::open_with_mode(paths, read_only)?;
         let st = store.status(SystemClock.now_utc_secs())?;
         serde_json::to_value(st)
             .map_err(|_| DomainError::new(ErrorCode::InternalError, "status serialize failed"))
@@ -195,10 +195,10 @@ pub fn cmd_check(root_arg: Option<&Path>) -> ExitCode {
 }
 
 /// Operator `engram backup --out FILE [--root DIR]`.
-pub fn cmd_backup(root_arg: Option<&Path>, out_file: &Path) -> ExitCode {
+pub fn cmd_backup(root_arg: Option<&Path>, out_file: &Path, read_only: bool) -> ExitCode {
     let res = (|| -> Result<serde_json::Value, DomainError> {
         let paths = resolve_bound_paths(root_arg)?;
-        let store = LedgerStore::open(paths)?;
+        let store = LedgerStore::open_with_mode(paths, read_only)?;
         store.backup(out_file)?;
         Ok(json!({
             "backupPath": out_file.to_string_lossy(),

@@ -13,7 +13,7 @@ use crate::contract::{detect_secret, limits};
 use crate::source::paths::{FileSkipReason, SourceLanguage};
 
 /// Extractor grammar/query version stored alongside cached outlines.
-pub const PARSER_VERSION: i64 = 3;
+pub const PARSER_VERSION: i64 = 4;
 
 /// Hard AST nesting limit for iterative traversal so adversarial inputs cannot stack-overflow.
 const MAX_AST_DEPTH: usize = 256;
@@ -162,7 +162,8 @@ fn process_ast_node(
     };
     let enclosing = scope.last().cloned();
     let raw_sig = extract_signature_slice(node, src, is_call);
-    let sig = sanitize_signature(&raw_sig, lang)?;
+    let strip_defaults = !matches!(node.kind(), "type_item" | "type_alias_declaration");
+    let sig = sanitize_signature(&raw_sig, lang, strip_defaults)?;
     if detect_secret(&name).is_some()
         || detect_secret(&sig).is_some()
         || enclosing
@@ -394,43 +395,50 @@ fn extract_signature_slice(node: Node<'_>, src: &[u8], is_call: bool) -> String 
     };
     let slice = src.get(start..end).unwrap_or(&[]);
     let raw = String::from_utf8_lossy(slice);
-    raw.trim_end_matches(['=', '>', ' ']).to_owned()
+    let trimmed = raw.trim_end();
+    let trimmed = trimmed
+        .strip_suffix("=>")
+        .or_else(|| {
+            (!trimmed.ends_with(">=")
+                && !trimmed.ends_with("<=")
+                && !trimmed.ends_with("==")
+                && !trimmed.ends_with("!="))
+            .then(|| trimmed.strip_suffix('='))
+            .flatten()
+        })
+        .unwrap_or(trimmed)
+        .trim_end();
+    trimmed.to_owned()
 }
 
 /// Strips comments, string literals, and `= <default>` literal defaults; returns `ParseError`
 /// when the sanitized signature exceeds `limits::SIGNATURE` instead of silently truncating.
-fn sanitize_signature(raw: &str, lang: SourceLanguage) -> Result<String, FileSkipReason> {
+fn sanitize_signature(
+    raw: &str,
+    lang: SourceLanguage,
+    strip_defaults: bool,
+) -> Result<String, FileSkipReason> {
     let mut out = String::with_capacity(raw.len().min(limits::SIGNATURE));
     let chars: Vec<char> = raw.chars().collect();
     let mut i = 0usize;
     let mut prev_space = true;
+    let mut angle_depth = 0i32;
 
     while i < chars.len() {
+        if let Some(next_i) = skip_comment_at(&chars, i, lang) {
+            i = next_i;
+            continue;
+        }
         let ch = chars[i];
-        if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
-            while i < chars.len() && chars[i] != '\n' {
+        // Preserve Rust lifetimes/labels (`'a`, `'static`, `'_`) verbatim while redacting char literals.
+        if lang == SourceLanguage::Rust && ch == '\'' && is_rust_lifetime_at(&chars, i) {
+            out.push('\'');
+            i += 1;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                out.push(chars[i]);
                 i += 1;
             }
-            continue;
-        }
-        if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
-            i += 2;
-            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
-                i += 1;
-            }
-            i = (i + 2).min(chars.len());
-            continue;
-        }
-        if lang == SourceLanguage::Python && ch == '#' {
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if lang == SourceLanguage::Sql && ch == '-' && i + 1 < chars.len() && chars[i + 1] == '-' {
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
-            }
+            prev_space = false;
             continue;
         }
         if ch == '"' || ch == '\'' || ch == '`' {
@@ -441,19 +449,23 @@ fn sanitize_signature(raw: &str, lang: SourceLanguage) -> Result<String, FileSki
             prev_space = false;
             continue;
         }
-        // Strip literal default expressions (`= 42`, `= true`, `= "x"`) while preserving `=>` and `==`.
-        if ch == '='
+        // Strip literal default expressions (`= 42`, `= true`, `= "x"`) in non-Rust signatures
+        // (Rust const/static values are already sliced by AST field and functions lack default args).
+        if strip_defaults
+            && lang != SourceLanguage::Rust
+            && ch == '='
             && chars.get(i + 1).copied() != Some('>')
             && chars.get(i + 1).copied() != Some('=')
             && i > 0
             && !matches!(chars[i - 1], '!' | '<' | '>' | '=')
         {
-            i = skip_default_expr(&chars, i + 1);
+            i = skip_default_expr(&chars, i + 1, angle_depth > 0);
             continue;
         }
         if ch == '{' {
             break;
         }
+        update_angle_depth(&chars, i, &mut angle_depth);
         if ch.is_whitespace() {
             if !prev_space {
                 out.push(' ');
@@ -474,8 +486,65 @@ fn sanitize_signature(raw: &str, lang: SourceLanguage) -> Result<String, FileSki
     }
 }
 
-fn skip_default_expr(chars: &[char], mut idx: usize) -> usize {
+fn skip_comment_at(chars: &[char], mut i: usize, lang: SourceLanguage) -> Option<usize> {
+    let ch = chars[i];
+    if ch == '/' && chars.get(i + 1).copied() == Some('/') {
+        while i < chars.len() && chars[i] != '\n' {
+            i += 1;
+        }
+        return Some(i);
+    }
+    if ch == '/' && chars.get(i + 1).copied() == Some('*') {
+        i += 2;
+        while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+            i += 1;
+        }
+        return Some((i + 2).min(chars.len()));
+    }
+    if lang == SourceLanguage::Python && ch == '#' {
+        while i < chars.len() && chars[i] != '\n' {
+            i += 1;
+        }
+        return Some(i);
+    }
+    if lang == SourceLanguage::Sql && ch == '-' && chars.get(i + 1).copied() == Some('-') {
+        while i < chars.len() && chars[i] != '\n' {
+            i += 1;
+        }
+        return Some(i);
+    }
+    None
+}
+
+fn update_angle_depth(chars: &[char], i: usize, angle_depth: &mut i32) {
+    let ch = chars[i];
+    if ch == '<' && !matches!(chars.get(i + 1).copied(), Some('=' | '<')) {
+        *angle_depth += 1;
+    } else if ch == '>'
+        && *angle_depth > 0
+        && !(i > 0 && matches!(chars[i - 1], '-' | '='))
+        && !matches!(chars.get(i + 1).copied(), Some('=' | '>'))
+    {
+        *angle_depth -= 1;
+    }
+}
+
+fn is_rust_lifetime_at(chars: &[char], idx: usize) -> bool {
+    let Some(&next) = chars.get(idx + 1) else {
+        return false;
+    };
+    if next == '\\' {
+        return false;
+    }
+    if chars.get(idx + 2).copied() == Some('\'') {
+        return false;
+    }
+    next.is_ascii_alphabetic() || next == '_'
+}
+
+fn skip_default_expr(chars: &[char], mut idx: usize, stop_on_gt: bool) -> usize {
     let mut depth = 0i32;
+    let mut local_angle = 0i32;
     while idx < chars.len() {
         let c = chars[idx];
         if c == '"' || c == '\'' || c == '`' {
@@ -489,7 +558,14 @@ fn skip_default_expr(chars: &[char], mut idx: usize) -> usize {
                 break;
             }
             depth -= 1;
-        } else if depth == 0 && matches!(c, ',' | ';' | '\n') {
+        } else if stop_on_gt && depth == 0 && c == '<' {
+            local_angle += 1;
+        } else if stop_on_gt && depth == 0 && c == '>' {
+            if local_angle == 0 {
+                break;
+            }
+            local_angle -= 1;
+        } else if depth == 0 && local_angle == 0 && matches!(c, ',' | ';' | '\n') {
             break;
         }
         idx += 1;
@@ -558,5 +634,59 @@ pub struct Ledger { id: u64 }
             extract_symbols(SourceLanguage::Rust, "pub fn broken( {").unwrap_err(),
             FileSkipReason::ParseError
         );
+    }
+
+    #[test]
+    fn preserves_generic_return_brackets_lifetimes_assoc_types_and_type_aliases() {
+        let rs = r#"
+pub fn open<'a>(p: &'a str, job: &Job<'a, '_>) -> Result<Vec<String>, DomainError> {
+    let _ = (p, job);
+    Ok(Vec::new())
+}
+pub fn iter_fn<I: Iterator<Item = u8>>(x: I) -> Option<u8> {
+    x.into_iter().next()
+}
+pub type Alias = Result<u64, String>;
+pub const TOKEN_LEN: usize = 42;
+"#;
+        let syms = extract_symbols(SourceLanguage::Rust, rs).unwrap();
+        let open = syms
+            .iter()
+            .find(|s| s.name == "open" && !s.is_call)
+            .unwrap();
+        assert_eq!(
+            open.signature,
+            "pub fn open<'a>(p: &'a str, job: &Job<'a, '_>) -> Result<Vec<String>, DomainError>"
+        );
+        let iter_fn = syms.iter().find(|s| s.name == "iter_fn").unwrap();
+        assert_eq!(
+            iter_fn.signature,
+            "pub fn iter_fn<I: Iterator<Item = u8>>(x: I) -> Option<u8>"
+        );
+        let alias = syms.iter().find(|s| s.name == "Alias").unwrap();
+        assert_eq!(alias.signature, "pub type Alias = Result<u64, String>;");
+        let cnst = syms.iter().find(|s| s.name == "TOKEN_LEN").unwrap();
+        assert_eq!(cnst.signature, "pub const TOKEN_LEN: usize");
+
+        let ts = r#"
+export async function load<T = Array<number>>(x: number = 42): Promise<Array<T>> {
+    return [];
+}
+export type Foo = Map<string, number>;
+"#;
+        let ts_syms = extract_symbols(SourceLanguage::TypeScript, ts).unwrap();
+        let load = ts_syms.iter().find(|s| s.name == "load").unwrap();
+        assert!(
+            load.signature.ends_with("Promise<Array<T>>"),
+            "got {}",
+            load.signature
+        );
+        assert!(
+            !load.signature.contains("42"),
+            "default leaked: {}",
+            load.signature
+        );
+        let foo = ts_syms.iter().find(|s| s.name == "Foo").unwrap();
+        assert_eq!(foo.signature, "type Foo = Map<string, number>;");
     }
 }

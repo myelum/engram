@@ -35,7 +35,7 @@ pub fn load_claim_head_tx(
         decode_claim_row,
     )
     .optional()
-    .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed reading claim_heads"))?
+    .map_err(|e| crate::store::map_sqlite_read_err(&e, "failed reading claim_heads"))?
     .transpose()
 }
 
@@ -499,7 +499,7 @@ fn verify_story_claimable_at_head(
             |r| r.get(0),
         )
         .optional()
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed checking blocked status"))?;
+        .map_err(|e| crate::store::map_sqlite_read_err(&e, "failed checking blocked status"))?;
     if blocked.is_some() {
         return Err(DomainError::new(
             ErrorCode::InvalidTransition,

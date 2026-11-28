@@ -26,11 +26,24 @@ MODEL_VAL="${MODEL_VAL:-${ENGRAM_MODEL:-unknown}}"
 [ -n "$MODEL_VAL" ] || MODEL_VAL="unknown"
 [ -n "$SESSION_ID" ] || exit 0
 
-STATE_ROOT="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/engram-adapters-$(id -u)"
-(umask 077 && mkdir -p "$STATE_ROOT") 2>/dev/null || true
+STATE_ROOT="${ENGRAM_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/engram}/adapter-state"
+(umask 077 && mkdir -p "$STATE_ROOT") 2>/dev/null || exit 0
+if [ ! -d "$STATE_ROOT" ] || [ -L "$STATE_ROOT" ] || [ ! -O "$STATE_ROOT" ]; then
+  exit 0
+fi
 chmod 0700 "$STATE_ROOT" 2>/dev/null || true
 
-STATE_KEY="$(printf 'codex:%s:%s' "$SESSION_ID" "$STORY" | sha256sum | cut -c1-32)"
+sha256_hex() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | cut -c1-32
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 | cut -c1-32
+  else
+    openssl dgst -sha256 | awk '{print substr($NF, 1, 32)}'
+  fi
+}
+
+STATE_KEY="$(printf 'codex:%s:%s' "$SESSION_ID" "$STORY" | sha256_hex)"
 STATE_FILE="$STATE_ROOT/${STATE_KEY}.json"
 LOCK_FILE="$STATE_ROOT/${STATE_KEY}.lock"
 
@@ -45,7 +58,7 @@ gen_uuid() {
 deterministic_uuid() {
   local seed="$1"
   local hex
-  hex="$(printf '%s' "$seed" | sha256sum | cut -c1-32)"
+  hex="$(printf '%s' "$seed" | sha256_hex)"
   printf '%s-%s-4%s-8%s-%s' \
     "${hex:0:8}" "${hex:8:4}" "${hex:13:3}" "${hex:17:3}" "${hex:20:12}"
 }
@@ -102,70 +115,91 @@ do_heartbeat() {
   else
     err_code="$(printf '%s' "$resp" | jq -r '.error.code // ""' 2>/dev/null || true)"
     if [ "$err_code" = "lease_lost" ]; then
-      state="$(printf '%s' "$state" | jq -c '.claimId="" | .beatSeq=0 | .pendingBeatSeq=0 | .pendingBeatModel=""')"
+      state="$(printf '%s' "$state" | jq -c \
+        '.claimId="" | .claimAttempt=((.claimAttempt // 0) + 1) | .beatSeq=0 | .pendingBeatSeq=0 | .pendingBeatModel=""')"
       save_state "$state"
     fi
   fi
 }
 
-(
-  flock -w 4 9 || exit 0
-  NOW="$(date +%s)"
+handle_event() {
+  local now state run_id claim_id claim_attempt stored_model turn_id req_id req resp new_cid
+  now="$(date +%s)"
   if [ -f "$STATE_FILE" ]; then
-    STATE="$(cat "$STATE_FILE")"
+    state="$(cat "$STATE_FILE")"
   else
-    RUN_ID="$(gen_uuid)"
-    STATE="$(jq -cn --arg r "$RUN_ID" --arg s "$SESSION_ID" --arg st "$STORY" \
+    run_id="$(gen_uuid)"
+    state="$(jq -cn --arg r "$run_id" --arg s "$SESSION_ID" --arg st "$STORY" \
       --arg root "$ROOT_DIR" --arg m "$MODEL_VAL" \
-      '{run:$r,session:$s,story:$st,root:$root,model:$m,claimId:"",beatSeq:0,lastBeatAt:0,pendingBeatSeq:0,pendingBeatModel:""}')"
+      '{run:$r,session:$s,story:$st,root:$root,model:$m,claimId:"",claimAttempt:0,beatSeq:0,lastBeatAt:0,pendingBeatSeq:0,pendingBeatModel:""}')"
   fi
 
   case "$EVENT_NAME" in
     SessionStart)
-      STATE="$(printf '%s' "$STATE" | jq -c --arg root "$ROOT_DIR" --arg m "$MODEL_VAL" \
+      state="$(printf '%s' "$state" | jq -c --arg root "$ROOT_DIR" --arg m "$MODEL_VAL" \
         '.root=$root | (if $m != "unknown" then .model=$m else . end)')"
-      save_state "$STATE"
+      save_state "$state"
       ;;
     UserPromptSubmit)
-      CLAIM_ID="$(printf '%s' "$STATE" | jq -r '.claimId // ""')"
-      RUN_ID="$(printf '%s' "$STATE" | jq -r '.run')"
-      STORED_MODEL="$(printf '%s' "$STATE" | jq -r '.model // "unknown"')"
-      [ "$MODEL_VAL" = "unknown" ] && MODEL_VAL="$STORED_MODEL"
-      if [ -z "$CLAIM_ID" ]; then
-        TURN_ID="${TURN_VAL:-turn-$NOW}"
-        REQ_ID="$(deterministic_uuid "codex:claim:${RUN_ID}:${SESSION_ID}:${STORY}:${TURN_ID}")"
-        REQ="$(jq -cn --arg st "$STORY" --arg rid "$REQ_ID" --arg r "$RUN_ID" \
-          --arg t "$TURN_ID" --arg s "$SESSION_ID" --arg m "$MODEL_VAL" \
+      claim_id="$(printf '%s' "$state" | jq -r '.claimId // ""')"
+      run_id="$(printf '%s' "$state" | jq -r '.run')"
+      claim_attempt="$(printf '%s' "$state" | jq -r '.claimAttempt // 0')"
+      stored_model="$(printf '%s' "$state" | jq -r '.model // "unknown"')"
+      [ "$MODEL_VAL" = "unknown" ] && MODEL_VAL="$stored_model"
+      if [ -z "$claim_id" ]; then
+        turn_id="${TURN_VAL:-turn-${now}-${claim_attempt}}"
+        req_id="$(deterministic_uuid "codex:claim:${run_id}:${SESSION_ID}:${STORY}:${turn_id}:${claim_attempt}")"
+        req="$(jq -cn --arg st "$STORY" --arg rid "$req_id" --arg r "$run_id" \
+          --arg t "$turn_id" --arg s "$SESSION_ID" --arg m "$MODEL_VAL" \
           '{v:1,op:"claim",args:{story:$st,requestId:$rid,run:$r,turn:$t,session:$s,harness:"codex",model:$m,leaseMode:"event"}}')"
-        RESP="$(run_engram_req "$REQ")"
-        if [ "$(printf '%s' "$RESP" | jq -r '.ok // false' 2>/dev/null || echo false)" = "true" ]; then
-          NEW_CID="$(printf '%s' "$RESP" | jq -r '.data.claimId')"
-          STATE="$(printf '%s' "$STATE" | jq -c --arg cid "$NEW_CID" --argjson t "$NOW" --arg m "$MODEL_VAL" \
+        resp="$(run_engram_req "$req")"
+        if [ "$(printf '%s' "$resp" | jq -r '.ok // false' 2>/dev/null || echo false)" = "true" ]; then
+          new_cid="$(printf '%s' "$resp" | jq -r '.data.claimId')"
+          state="$(printf '%s' "$state" | jq -c --arg cid "$new_cid" --argjson t "$now" --arg m "$MODEL_VAL" \
             '.claimId=$cid | .beatSeq=0 | .lastBeatAt=$t | .model=$m | .pendingBeatSeq=0 | .pendingBeatModel=""')"
-          save_state "$STATE"
+          save_state "$state"
         fi
       else
-        do_heartbeat "$STATE" "$NOW"
+        do_heartbeat "$state" "$now"
       fi
       ;;
     PreToolUse|PostToolUse|Stop|Interrupt)
       # Stop/Interrupt end a turn, NEVER release the claim (`ARCHITECTURE.md:124`).
-      STORED_MODEL="$(printf '%s' "$STATE" | jq -r '.model // "unknown"')"
-      [ "$MODEL_VAL" = "unknown" ] && MODEL_VAL="$STORED_MODEL"
-      do_heartbeat "$STATE" "$NOW"
+      stored_model="$(printf '%s' "$state" | jq -r '.model // "unknown"')"
+      [ "$MODEL_VAL" = "unknown" ] && MODEL_VAL="$stored_model"
+      do_heartbeat "$state" "$now"
       ;;
     SessionEnd)
-      CLAIM_ID="$(printf '%s' "$STATE" | jq -r '.claimId // ""')"
-      RUN_ID="$(printf '%s' "$STATE" | jq -r '.run // ""')"
-      if [ -n "$CLAIM_ID" ] && [ -n "$RUN_ID" ]; then
-        REQ_ID="$(deterministic_uuid "codex:release:${RUN_ID}:${CLAIM_ID}")"
-        REQ="$(jq -cn --arg st "$STORY" --arg cid "$CLAIM_ID" --arg r "$RUN_ID" --arg rid "$REQ_ID" \
+      claim_id="$(printf '%s' "$state" | jq -r '.claimId // ""')"
+      run_id="$(printf '%s' "$state" | jq -r '.run // ""')"
+      if [ -n "$claim_id" ] && [ -n "$run_id" ]; then
+        req_id="$(deterministic_uuid "codex:release:${run_id}:${claim_id}")"
+        req="$(jq -cn --arg st "$STORY" --arg cid "$claim_id" --arg r "$run_id" --arg rid "$req_id" \
           '{v:1,op:"release",args:{story:$st,claimId:$cid,run:$r,requestId:$rid}}')"
-        _="$(run_engram_req "$REQ")"
+        _="$(run_engram_req "$req")"
       fi
       rm -f "$STATE_FILE"
       ;;
     *)
       ;;
   esac
-) 9>"$LOCK_FILE"
+}
+
+if command -v flock >/dev/null 2>&1; then
+  (
+    flock -w 4 9 || exit 0
+    handle_event
+  ) 9>"$LOCK_FILE"
+else
+  LOCK_DIR="${LOCK_FILE}.d"
+  TRIES=0
+  while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+    TRIES=$((TRIES + 1))
+    [ "$TRIES" -ge 40 ] && exit 0
+    sleep 0.1
+  done
+  trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+  handle_event
+  rmdir "$LOCK_DIR" 2>/dev/null || true
+  trap - EXIT
+fi

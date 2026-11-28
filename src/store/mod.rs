@@ -183,7 +183,7 @@ pub fn publish_dir_no_clobber(staged: &Path, dest: &Path) -> Result<(), DomainEr
     }
 }
 
-/// Maps a statement-level SQLite error while preserving `Busy` and `DiskFull` codes.
+/// Maps a statement-level SQLite write error while preserving `Busy` and `DiskFull` codes.
 #[must_use]
 pub fn map_sqlite_stmt_err(err: &rusqlite::Error, fallback_msg: &'static str) -> DomainError {
     if crate::store::cache::is_sqlite_busy(err) {
@@ -192,6 +192,24 @@ pub fn map_sqlite_stmt_err(err: &rusqlite::Error, fallback_msg: &'static str) ->
         DomainError::new(ErrorCode::DiskFull, "storage exhausted during ledger write")
     } else {
         DomainError::new(ErrorCode::IoError, fallback_msg)
+    }
+}
+
+/// Maps a SQLite read error so transient `BUSY`/`IOERR`/`FULL` never masquerade as fatal `Corrupt`.
+#[must_use]
+pub fn map_sqlite_read_err(err: &rusqlite::Error, corrupt_msg: &'static str) -> DomainError {
+    if crate::store::cache::is_sqlite_busy(err) {
+        return DomainError::new(ErrorCode::Busy, "ledger database is busy; retry shortly");
+    }
+    if is_sqlite_disk_full(err) {
+        return DomainError::new(ErrorCode::DiskFull, "storage exhausted");
+    }
+    match err.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase) => {
+            DomainError::new(ErrorCode::Corrupt, corrupt_msg)
+        }
+        Some(_) => DomainError::new(ErrorCode::IoError, "transient ledger read I/O failure"),
+        None => DomainError::new(ErrorCode::Corrupt, corrupt_msg),
     }
 }
 

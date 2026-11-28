@@ -180,14 +180,14 @@ fn collect_filtered_claims(
                     lease_mode, last_heartbeat_at, expires_at, beat_seq, last_beat_model
              FROM claim_heads WHERE epoch = ?1 ORDER BY story ASC",
         )
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed preparing claims query"))?;
+        .map_err(|e| crate::store::map_sqlite_read_err(&e, "failed preparing claims query"))?;
     let rows = stmt
         .query_map(params![epoch], decode_claim_row)
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed running claims query"))?;
+        .map_err(|e| crate::store::map_sqlite_read_err(&e, "failed running claims query"))?;
     let mut pairs = Vec::new();
     for row in rows {
         let c =
-            row.map_err(|_| DomainError::new(ErrorCode::Corrupt, "claims row decode failed"))??;
+            row.map_err(|e| crate::store::map_sqlite_read_err(&e, "claims row decode failed"))??;
         if args.story.as_deref().is_some_and(|st| c.story != st) {
             continue;
         }
@@ -231,18 +231,19 @@ fn load_activity_events_tx(
     };
     let mut stmt = conn
         .prepare(sql)
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed preparing activity query"))?;
+        .map_err(|e| crate::store::map_sqlite_read_err(&e, "failed preparing activity query"))?;
     let rows = if let Some(st) = story_filter {
         stmt.query_map(params![after_id, st, fetch_limit], decode_activity_row)
     } else {
         stmt.query_map(params![after_id, fetch_limit], decode_activity_row)
     }
-    .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed running activity query"))?;
+    .map_err(|e| crate::store::map_sqlite_read_err(&e, "failed running activity query"))?;
 
     let mut items = Vec::new();
     for row in rows {
-        items
-            .push(row.map_err(|_| DomainError::new(ErrorCode::Corrupt, "activity decode failed"))?);
+        items.push(
+            row.map_err(|e| crate::store::map_sqlite_read_err(&e, "activity decode failed"))?,
+        );
     }
     Ok(items)
 }

@@ -505,3 +505,65 @@ fn global_recall_paginates_past_16_files_long_paths_and_strips_numeric_defaults(
         "literal defaults leaked: {sig}"
     );
 }
+
+#[test]
+fn non_git_gitignore_pruned_cleanly_and_symlink_dir_never_traverses_outside() {
+    let (_tmp, root, _data, mut app, _) = setup_l2(Capabilities::full());
+    // Non-Git root: `.gitignore` must prune `ignored_dir/` cleanly without exhausting discovery or counting denied!
+    fs::write(root.join(".gitignore"), "ignored_dir/\n").unwrap();
+    fs::create_dir_all(root.join("ignored_dir")).unwrap();
+    for i in 0..80_u32 {
+        fs::write(
+            root.join(format!("ignored_dir/gen_{i:02}.rs")),
+            format!("pub fn generated_fn_{i}() {{}}\n"),
+        )
+        .unwrap();
+    }
+    fs::write(
+        root.join("src/live.rs"),
+        "pub fn live_visible_fn() -> Result<u32, String> { Ok(1) }\n",
+    )
+    .unwrap();
+
+    let (idx, rc) = run_json(&mut app, json!({ "v": 1, "op": "index", "args": {} }));
+    assert_eq!(rc, 0, "{idx}");
+    assert_eq!(
+        idx["data"]["skipped"]["denied"].as_u64().unwrap_or(0),
+        0,
+        "non-Git .gitignore should prune ignored_dir before counting denied: {idx}"
+    );
+    assert_eq!(idx["data"]["checked"], 1, "{idx}");
+
+    let (rec, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "recall", "args": { "query": "live_visible_fn" } }),
+    );
+    assert_eq!(rc, 0, "{rec}");
+    assert_eq!(rec["data"]["coverage"], "indexed", "{rec}");
+    assert_eq!(
+        rec["data"]["skipped"]["denied"].as_u64().unwrap_or(0),
+        0,
+        "{rec}"
+    );
+    assert_eq!(
+        rec["data"]["items"][0]["signature"],
+        "pub fn live_visible_fn() -> Result<u32, String>"
+    );
+
+    // Symlinked directory inside root must be rejected by root confinement before any `.gitignore` access.
+    #[cfg(unix)]
+    {
+        let outside = TempDir::new().unwrap();
+        fs::write(outside.path().join(".gitignore"), "!escape.rs\n").unwrap();
+        fs::write(outside.path().join("escape.rs"), "pub fn escaped() {}\n").unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("ext_link")).unwrap();
+
+        let (out, rc) = run_json(
+            &mut app,
+            json!({ "v": 1, "op": "outline", "args": { "path": "ext_link/escape.rs" } }),
+        );
+        assert_eq!(rc, 0, "{out}");
+        assert_eq!(out["data"]["items"].as_array().unwrap().len(), 0);
+        assert_eq!(out["data"]["skipped"]["denied"], 1);
+    }
+}

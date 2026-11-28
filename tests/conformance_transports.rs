@@ -405,3 +405,139 @@ fn concurrent_two_writers_on_head_exactly_one_wins_and_check_passes() {
     let (chk, rc) = run_cli(&root, &data, &["check"], None);
     assert_eq!(rc, 0, "{chk}");
 }
+
+#[test]
+fn cli_ergonomics_flags_and_error_hints() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("repo");
+    let data = tmp.path().join("data");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("src/lib.rs"),
+        "pub fn greet<'a>(name: &'a str) -> Result<String, ()> { Ok(name.to_owned()) }\n",
+    )
+    .unwrap();
+
+    let (init_v, rc) = run_cli(&root, &data, &["init"], None);
+    assert_eq!(rc, 0, "{init_v}");
+    let head = init_v["data"]["head"].as_str().unwrap().to_owned();
+
+    let changes = serde_json::to_vec(&json!([
+        { "type": "ticket.put", "id": "E1", "kind": "epic", "title": "CLI UX" },
+        { "type": "ticket.put", "id": "S1", "kind": "story", "epic": "E1", "title": "Inspect alias", "status": "todo", "priority": 1 },
+        { "type": "memory.put", "id": "D1", "kind": "decision", "text": "Use Result types cleanly", "origin": "agent" }
+    ]))
+    .unwrap();
+    let (c_v, rc) = run_cli(
+        &root,
+        &data,
+        &[
+            "commit",
+            "-m",
+            "seed",
+            "--expect-head",
+            &head,
+            "--request-id",
+            "99990000-0000-4000-8000-000000000001",
+        ],
+        Some(&changes),
+    );
+    assert_eq!(rc, 0, "{c_v}");
+
+    let (ins, rc) = run_cli(
+        &root,
+        &data,
+        &["inspect", "--kind", "story", "--id", "S1"],
+        None,
+    );
+    assert_eq!(rc, 0, "{ins}");
+    assert_eq!(ins["data"]["item"]["id"], "S1");
+
+    let (out, rc) = run_cli(&root, &data, &["outline", "--path", "src/lib.rs"], None);
+    assert_eq!(rc, 0, "{out}");
+    assert_eq!(
+        out["data"]["items"][0]["signature"],
+        "pub fn greet<'a>(name: &'a str) -> Result<String, ()>"
+    );
+
+    let (rec, rc) = run_cli(
+        &root,
+        &data,
+        &["recall", "--query", "greet", "--path", "src/lib.rs"],
+        None,
+    );
+    assert_eq!(rc, 0, "{rec}");
+    assert_eq!(rec["data"]["items"][0]["name"], "greet");
+
+    let (ms, rc) = run_cli(&root, &data, &["memory-search", "--query", "Result"], None);
+    assert_eq!(rc, 0, "{ms}");
+    assert_eq!(ms["data"]["items"][0]["id"], "D1");
+
+    let (bad, rc) = run_cli(&root, &data, &["outline", "--bogus-flag"], None);
+    assert_eq!(rc, 2, "{bad}");
+    assert!(
+        bad["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--bogus-flag"),
+        "expected offending flag hint in error: {bad}"
+    );
+}
+
+#[test]
+fn bare_relative_backup_restore_and_readonly_flags() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("repo");
+    let data = tmp.path().join("data");
+    let work = tmp.path().join("work");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&work).unwrap();
+
+    let (init_v, rc) = run_cli(&root, &data, &["init"], None);
+    assert_eq!(rc, 0, "{init_v}");
+
+    let (st_ro, rc) = run_cli(&root, &data, &["--read-only", "status"], None);
+    assert_eq!(rc, 0, "{st_ro}");
+    let (chk_ro, rc) = run_cli(&root, &data, &["--read-only", "check"], None);
+    assert_eq!(rc, 2, "{chk_ro}");
+    assert_eq!(chk_ro["error"]["code"], "permission_denied");
+
+    let bk_out = Command::new(engram_bin())
+        .current_dir(&work)
+        .env("ENGRAM_DATA_DIR", &data)
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "--read-only",
+            "backup",
+            "--out",
+            "bare.db",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        bk_out.status.success(),
+        "bare backup failed: {}",
+        String::from_utf8_lossy(&bk_out.stdout)
+    );
+    assert!(work.join("bare.db").is_file());
+
+    let rs_out = Command::new(engram_bin())
+        .current_dir(&work)
+        .env("ENGRAM_DATA_DIR", &data)
+        .args([
+            "restore",
+            "--from",
+            "bare.db",
+            "--dest-dir",
+            "restored_bare",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        rs_out.status.success(),
+        "bare restore failed: {}",
+        String::from_utf8_lossy(&rs_out.stdout)
+    );
+    assert!(work.join("restored_bare/engram.db").is_file());
+}

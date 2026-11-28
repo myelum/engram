@@ -139,6 +139,14 @@ pub fn is_ignored_by_repo_policy(
             // `.gitignore` inside it cannot re-include descendants.
             return true;
         }
+        if is_dir {
+            // Refuse symlinked or non-directory intermediate components before descending to nested `.gitignore`.
+            match std::fs::symlink_metadata(&cur_dir) {
+                Ok(m) if !m.file_type().is_symlink() && m.is_dir() => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+                _ => return true,
+            }
+        }
     }
     false
 }

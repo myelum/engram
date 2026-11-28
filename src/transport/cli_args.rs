@@ -76,6 +76,10 @@ pub(super) enum CliClaimState {
 pub(super) enum CliInspectKind {
     Memory,
     Ticket,
+    /// Friendly CLI alias for `ticket`.
+    Story,
+    /// Friendly CLI alias for `ticket`.
+    Epic,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -111,94 +115,160 @@ pub(super) enum Command {
     /// Search ledger memory text at a snapshot.
     #[command(name = "memory-search", alias = "memory_search")]
     MemorySearch {
-        query: String,
+        /// Search terms (or pass --query).
+        #[arg(
+            value_name = "QUERY",
+            required_unless_present = "query_flag",
+            conflicts_with = "query_flag"
+        )]
+        query_pos: Option<String>,
+        /// Search terms (alternative to positional QUERY).
+        #[arg(long = "query", value_name = "QUERY", conflicts_with = "query_pos")]
+        query_flag: Option<String>,
+        /// Snapshot SHA-256 hash (defaults to HEAD).
         #[arg(long)]
         snapshot: Option<String>,
+        /// Filter by memory kind.
         #[arg(long)]
         kind: Option<CliMemoryKind>,
+        /// Filter by linked story ID.
         #[arg(long)]
         story: Option<String>,
+        /// Filter by evidence relative path.
         #[arg(long)]
         path: Option<String>,
+        /// Memory set status (`active` or `archived`).
         #[arg(long, default_value = "active")]
         status: CliMemStatus,
+        /// Maximum items per page (1..=100).
         #[arg(long)]
         limit: Option<usize>,
+        /// Opaque continuation cursor from a prior page.
         #[arg(long)]
         cursor: Option<String>,
     },
     /// Explain deterministic memory heat scores.
     Decay {
+        /// Snapshot SHA-256 hash (defaults to HEAD).
         #[arg(long)]
         snapshot: Option<String>,
+        /// Explicit UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
         #[arg(long)]
         as_of: Option<String>,
+        /// Filter by memory kind.
         #[arg(long)]
         kind: Option<CliMemoryKind>,
+        /// Maximum items per page (1..=100).
         #[arg(long)]
         limit: Option<usize>,
+        /// Opaque continuation cursor from a prior page.
         #[arg(long)]
         cursor: Option<String>,
     },
     /// List actionable unblocked todo stories.
     Ready {
+        /// Snapshot SHA-256 hash (defaults to HEAD).
         #[arg(long)]
         snapshot: Option<String>,
+        /// Filter to stories under one epic ID.
         #[arg(long)]
         epic: Option<String>,
+        /// Dependency graph depth (0..=2).
         #[arg(long)]
         depth: Option<u8>,
+        /// Maximum items per page (1..=100).
         #[arg(long)]
         limit: Option<usize>,
+        /// Opaque continuation cursor from a prior page.
         #[arg(long)]
         cursor: Option<String>,
     },
     /// Search verified working-tree code symbols.
     Recall {
-        query: String,
+        /// Symbol name or query terms (or pass --query).
+        #[arg(
+            value_name = "QUERY",
+            required_unless_present = "query_flag",
+            conflicts_with = "query_flag"
+        )]
+        query_pos: Option<String>,
+        /// Symbol name or query terms (alternative to positional QUERY).
+        #[arg(long = "query", value_name = "QUERY", conflicts_with = "query_pos")]
+        query_flag: Option<String>,
+        /// Restrict recall to one root-relative file path.
         #[arg(long)]
         path: Option<String>,
+        /// Include syntactic call sites alongside declarations.
         #[arg(long)]
         include_calls: bool,
+        /// Maximum symbol hits per page (1..=100).
         #[arg(long)]
         limit: Option<usize>,
+        /// Opaque continuation cursor from a prior page.
         #[arg(long)]
         cursor: Option<String>,
     },
     /// Verified symbol outline for one source file.
     Outline {
-        path: String,
+        /// Root-relative source path (or pass --path).
+        #[arg(
+            value_name = "PATH",
+            required_unless_present = "path_flag",
+            conflicts_with = "path_flag"
+        )]
+        path_pos: Option<String>,
+        /// Root-relative source path (alternative to positional PATH).
+        #[arg(long = "path", value_name = "PATH", conflicts_with = "path_pos")]
+        path_flag: Option<String>,
+        /// Include syntactic call sites alongside declarations.
         #[arg(long)]
         include_calls: bool,
+        /// Maximum symbols per page (1..=100).
         #[arg(long)]
         limit: Option<usize>,
+        /// Opaque continuation cursor from a prior page.
         #[arg(long)]
         cursor: Option<String>,
     },
     /// Refresh derived L2 cache for one path or discovery page.
     Index {
-        #[arg(long)]
-        path: Option<String>,
+        /// Optional root-relative source path to index directly.
+        #[arg(value_name = "PATH", conflicts_with = "path_flag")]
+        path_pos: Option<String>,
+        /// Optional root-relative source path to index directly.
+        #[arg(long = "path", value_name = "PATH", conflicts_with = "path_pos")]
+        path_flag: Option<String>,
+        /// Opaque continuation cursor for full worktree indexing.
         #[arg(long)]
         cursor: Option<String>,
     },
     /// Atomic ledger commit (reads structured `changes[]` JSON array from stdin).
+    #[command(
+        after_help = "Stdin JSON examples:\n  [{\"type\":\"memory.put\",\"id\":\"D1\",\"kind\":\"decision\",\"text\":\"...\",\"origin\":\"agent\"}]\n  [{\"type\":\"ticket.put\",\"id\":\"S1\",\"kind\":\"story\",\"epic\":\"E1\",\"title\":\"...\",\"status\":\"done\",\"priority\":1,\"acceptance\":\"...\"}]\n  [{\"type\":\"edge.add\",\"story\":\"S2\",\"requires\":\"S1\"}]"
+    )]
     Commit {
+        /// Commit summary message.
         #[arg(short = 'm', long)]
         message: String,
+        /// Expected current HEAD snapshot SHA-256 hash.
         #[arg(long)]
         expect_head: String,
+        /// Idempotency UUIDv4 for this commit.
         #[arg(long)]
         request_id: String,
+        /// Optional actor label (defaults to `agent`).
         #[arg(long)]
         actor: Option<String>,
         /// Commit zero changes as an explicit checkpoint without reading stdin.
         #[arg(long)]
         empty: bool,
+        /// Story ID of active lease to atomically release on commit.
         #[arg(long)]
         release_story: Option<String>,
+        /// Fence claimId of active lease to release on commit.
         #[arg(long)]
         release_claim_id: Option<String>,
+        /// Run UUID of active lease to release on commit.
         #[arg(long)]
         release_run: Option<String>,
     },

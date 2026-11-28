@@ -219,12 +219,9 @@ impl SourceEngine {
             ));
         };
 
-        let is_continuation = args.cursor.is_some();
-        let can_publish = allow_cache_refresh && !is_continuation;
-        let pre_io_gen = self.peek_file_gen(&args.path, can_publish);
-
-        let read = match read_live_with_retry(&self.root, &self.git, &args.path) {
-            Ok(r) => r,
+        let can_publish = allow_cache_refresh && args.cursor.is_none();
+        let (read, pre_io_gen) = match self.read_resolved_live_with_gen(&args.path, can_publish) {
+            Ok(pair) => pair,
             Err(FileSkipReason::Missing) => {
                 return Err(DomainError::new(
                     ErrorCode::NotFound,
@@ -334,6 +331,20 @@ impl SourceEngine {
             }
         }
         Ok(())
+    }
+
+    /// Resolves exact OS `pathKey` before peeking `file_gen`, then reads live bytes with retry.
+    pub(super) fn read_resolved_live_with_gen(
+        &self,
+        rel_path: &str,
+        can_publish: bool,
+    ) -> Result<(VerifiedFileRead, Option<u64>), FileSkipReason> {
+        let policy = Some(self.git.common_dir.as_deref());
+        let resolved_key =
+            crate::source::paths::resolve_confined_spelling(&self.root, rel_path, policy)?;
+        let pre_io_gen = self.peek_file_gen(&resolved_key, can_publish);
+        let read = read_live_with_retry(&self.root, &self.git, &resolved_key)?;
+        Ok((read, pre_io_gen))
     }
 
     pub(super) fn peek_file_gen(&self, rel_path: &str, writable: bool) -> Option<u64> {

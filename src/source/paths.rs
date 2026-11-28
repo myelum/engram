@@ -139,11 +139,6 @@ pub fn read_confined_file(
     ignore_policy: Option<Option<&Path>>,
 ) -> Result<VerifiedFileRead, FileSkipReason> {
     validate_rel_path_syntax(rel_path)?;
-    if let Some(git_common) = ignore_policy
-        && is_ignored_by_repo_policy(root.path(), git_common, rel_path)
-    {
-        return Err(FileSkipReason::Denied);
-    }
 
     #[cfg(unix)]
     {
@@ -162,11 +157,6 @@ pub fn resolve_confined_spelling(
     ignore_policy: Option<Option<&Path>>,
 ) -> Result<String, FileSkipReason> {
     validate_rel_path_syntax(rel_path)?;
-    if let Some(git_common) = ignore_policy
-        && is_ignored_by_repo_policy(root.path(), git_common, rel_path)
-    {
-        return Err(FileSkipReason::Denied);
-    }
 
     #[cfg(unix)]
     {

@@ -30,9 +30,9 @@ use crate::store::migrations::{
 };
 use crate::store::{
     DEFAULT_LEDGER_STORAGE_CAP_BYTES, MaintenanceLockGuard, ProjectPaths, RegisteredRootEntry,
-    ensure_private_dir, is_sqlite_disk_full, open_private_file_create, path_fs_identity,
-    publish_file_no_clobber, sync_dir, update_root_registry, verify_db_and_sidecars,
-    verify_private_path,
+    ensure_private_dir, is_sqlite_disk_full, map_sqlite_read_err, open_private_file_create,
+    path_fs_identity, publish_file_no_clobber, sync_dir, update_root_registry,
+    verify_db_and_sidecars, verify_private_path,
 };
 
 /// Metadata for one snapshot row loaded from `snapshots`.
@@ -91,6 +91,8 @@ impl LedgerStore {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening engram.db for init"))?;
+        conn.busy_timeout(Duration::from_millis(250))
+            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting busy_timeout"))?;
         verify_ledger_on_open(&conn)?;
         configure_ledger_connection(&conn)?;
 
@@ -114,14 +116,14 @@ impl LedgerStore {
                 [],
                 |r| r.get(0),
             )
-            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "missing project singleton"))?;
+            .map_err(|e| map_sqlite_read_err(&e, "missing project singleton"))?;
         let head_bytes: Vec<u8> = tx
             .query_row(
                 "SELECT hash FROM snapshots ORDER BY seq DESC LIMIT 1",
                 [],
                 |r| r.get(0),
             )
-            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "missing head snapshot"))?;
+            .map_err(|e| map_sqlite_read_err(&e, "missing head snapshot"))?;
         tx.commit()
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed committing root init"))?;
 
@@ -158,6 +160,9 @@ impl LedgerStore {
         };
         let conn = Connection::open_with_flags(&paths.ledger_db, flags)
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening engram.db"))?;
+        // Set in-memory busy_timeout BEFORE verification so concurrent checkpoints do not look corrupt.
+        conn.busy_timeout(Duration::from_millis(250))
+            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting busy_timeout"))?;
         // Verify header, user_version, FTS5, migrations, and quick_check BEFORE setting WAL mode.
         verify_ledger_on_open(&conn)?;
         if read_only {
@@ -172,7 +177,7 @@ impl LedgerStore {
                 [],
                 |r| r.get(0),
             )
-            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "missing project singleton"))?;
+            .map_err(|e| map_sqlite_read_err(&e, "missing project singleton"))?;
 
         let stored_fs_id: Option<String> = conn
             .query_row(
@@ -181,7 +186,7 @@ impl LedgerStore {
                 |r| r.get(0),
             )
             .optional()
-            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed reading roots row"))?;
+            .map_err(|e| map_sqlite_read_err(&e, "failed reading roots row"))?;
         let current_fs_id = path_fs_identity(&paths.root_path)?;
         if stored_fs_id.as_deref() != Some(current_fs_id.as_str()) {
             return Err(DomainError::new(
@@ -487,7 +492,7 @@ pub fn load_head_snapshot_tx(conn: &Connection) -> Result<SnapshotHeader, Domain
         [],
         decode_snapshot_header_row,
     )
-    .map_err(|_| DomainError::new(ErrorCode::Corrupt, "ledger contains no snapshots"))?
+    .map_err(|e| map_sqlite_read_err(&e, "ledger contains no snapshots"))?
 }
 
 /// Loads one snapshot header by 32-byte hash.
@@ -503,7 +508,7 @@ pub fn load_snapshot_by_hash_tx(
         decode_snapshot_header_row,
     )
     .optional()
-    .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed reading snapshot"))?
+    .map_err(|e| map_sqlite_read_err(&e, "failed reading snapshot"))?
     .transpose()
 }
 
@@ -549,7 +554,7 @@ pub fn load_current_epoch_tx(conn: &Connection) -> Result<i64, DomainError> {
         [],
         |r| r.get(0),
     )
-    .map_err(|_| DomainError::new(ErrorCode::Corrupt, "missing lease_state row"))
+    .map_err(|e| map_sqlite_read_err(&e, "missing lease_state row"))
 }
 
 /// Decodes a validated 64-hex string into `[u8; 32]`.
