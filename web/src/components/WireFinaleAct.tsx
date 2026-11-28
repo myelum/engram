@@ -171,6 +171,7 @@ export function WireFinaleAct({ overview }: WireFinaleActProps) {
           <a href="#evolution">Evolution</a>
           <a href="#inside">Architecture</a>
           <a href="#cooling">Cooling</a>
+          <a href="#benchmarks">Benchmarks</a>
           <a href="#wire">On the wire</a>
           <a href={ROADMAPS_ENGRAM_URL} target="_blank" rel="noopener noreferrer">
             Roadmap <ArrowUpRight size={14} aria-hidden="true" />
