@@ -123,7 +123,9 @@ fn decode_budget(budget_val: Option<CanonicalValue>) -> Result<RequestBudget, Do
     let parse_dim = |v: Option<CanonicalValue>| -> Result<Option<usize>, DomainError> {
         match v {
             None => Ok(None),
-            Some(CanonicalValue::Int(n)) if n >= 0 => Ok(usize::try_from(n).ok()),
+            Some(CanonicalValue::Int(n)) if n >= 0 => {
+                Ok(Some(usize::try_from(n).unwrap_or(usize::MAX)))
+            }
             _ => Err(bad()),
         }
     };

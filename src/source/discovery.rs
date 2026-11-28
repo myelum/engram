@@ -179,7 +179,7 @@ fn scan_walked_files(
     report: &mut DiscoveryReport,
     skipped: &mut SkippedCounts,
 ) -> Result<(), DomainError> {
-    let walker = build_pruned_walker(root.path());
+    let walker = build_pruned_walker(root.path(), git.common_dir.as_deref());
     for entry in walker.build().flatten() {
         if st.start.elapsed() >= DISCOVERY_TIME_RESERVE {
             report.exhausted = true;
@@ -315,18 +315,22 @@ pub fn enumerate_eligible_files(
             }
         }
     }
-    for rel in walk_worktree_files(root.path()) {
+    for rel in walk_worktree_files(root.path(), git.common_dir.as_deref()) {
         merged.entry(rel).or_insert(None);
     }
     merged.into_iter().collect()
 }
 
-fn build_pruned_walker(root: &std::path::Path) -> WalkBuilder {
+fn build_pruned_walker(
+    root: &std::path::Path,
+    git_common_dir: Option<&std::path::Path>,
+) -> WalkBuilder {
     let mut walker = WalkBuilder::new(root);
     walker
         .hidden(false)
         .follow_links(false)
         .parents(false)
+        .require_git(false)
         .git_ignore(true)
         .git_global(false)
         .git_exclude(true)
@@ -343,11 +347,23 @@ fn build_pruned_walker(root: &std::path::Path) -> WalkBuilder {
             }
             true
         });
+    if let Some(common) = git_common_dir {
+        let exclude = common.join("info").join("exclude");
+        if let Ok(meta) = fs::symlink_metadata(&exclude)
+            && !meta.file_type().is_symlink()
+            && meta.is_file()
+        {
+            walker.add_ignore(&exclude);
+        }
+    }
     walker
 }
 
-fn walk_worktree_files(root: &std::path::Path) -> Vec<String> {
-    let walker = build_pruned_walker(root);
+fn walk_worktree_files(
+    root: &std::path::Path,
+    git_common_dir: Option<&std::path::Path>,
+) -> Vec<String> {
+    let walker = build_pruned_walker(root, git_common_dir);
     let mut paths = Vec::new();
     for entry in walker.build().flatten() {
         let Some(ft) = entry.file_type() else {

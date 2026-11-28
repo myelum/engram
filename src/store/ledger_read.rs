@@ -156,7 +156,7 @@ fn rank_memory_search_matches(
         let sort_key = format!(
             "{}:{:020}:{}",
             1 - phrase_flag,
-            i64::MAX - m.last_touch,
+            desc_i64_sort_key(m.last_touch),
             m.id
         );
         if after_key.is_some_and(|ak| sort_key.as_str() <= ak) {
@@ -187,6 +187,10 @@ fn rank_memory_search_matches(
         .collect())
 }
 
+fn desc_i64_sort_key(ts: i64) -> u64 {
+    u64::MAX - (ts.cast_unsigned() ^ (1u64 << 63))
+}
+
 fn rank_decay_rows(
     conn: &Connection,
     snap: &SnapshotHeader,
@@ -206,7 +210,7 @@ fn rank_decay_rows(
             "{}:{:04}:{:020}:{}",
             u8::from(!m.pinned),
             1000u16.saturating_sub(heat),
-            i64::MAX - m.last_touch,
+            desc_i64_sort_key(m.last_touch),
             m.id
         );
         if after_key.is_some_and(|ak| sort_key.as_str() <= ak) {
@@ -303,13 +307,13 @@ fn query_memory_fts_phrase_ids(
     let phrase_expr = format!("\"{}\"", escaped.join(" "));
     let mut stmt = conn
         .prepare("SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?1")
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "memory_fts phrase prepare failed"))?;
+        .map_err(|e| crate::store::map_sqlite_read_err(&e, "memory_fts phrase prepare failed"))?;
     let rows = stmt
         .query_map(params![phrase_expr], |r| r.get::<_, i64>(0))
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "memory_fts phrase query failed"))?;
+        .map_err(|e| crate::store::map_sqlite_read_err(&e, "memory_fts phrase query failed"))?;
     let mut ids = BTreeSet::new();
     for row in rows {
-        ids.insert(row.map_err(|_| DomainError::new(ErrorCode::Corrupt, "fts phrase decode"))?);
+        ids.insert(row.map_err(|e| crate::store::map_sqlite_read_err(&e, "fts phrase decode"))?);
     }
     Ok(ids)
 }
@@ -328,13 +332,13 @@ fn query_memory_fts_text_ids(
         .join(" ");
     let mut stmt = conn
         .prepare("SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?1")
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "memory_fts prepare failed"))?;
+        .map_err(|e| crate::store::map_sqlite_read_err(&e, "memory_fts prepare failed"))?;
     let rows = stmt
         .query_map(params![fts_expr], |r| r.get::<_, i64>(0))
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "memory_fts query failed"))?;
+        .map_err(|e| crate::store::map_sqlite_read_err(&e, "memory_fts query failed"))?;
     let mut ids = BTreeSet::new();
     for row in rows {
-        ids.insert(row.map_err(|_| DomainError::new(ErrorCode::Corrupt, "fts rowid decode"))?);
+        ids.insert(row.map_err(|e| crate::store::map_sqlite_read_err(&e, "fts rowid decode"))?);
     }
     Ok(ids)
 }

@@ -12,6 +12,7 @@ use crate::core::ledger::{
     hash_id_rev_bucket, hash_memory_rev, hash_memory_text, hash_set_root, hash_ticket_rev,
 };
 use crate::core::tickets::TicketRecord;
+use crate::store::map_sqlite_read_err;
 
 /// Full hydrated memory revision row read from `memory_rev` + `memory_text`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,7 +194,7 @@ pub fn load_id_set_buckets(
             params![root_hash.as_slice()],
             |r| r.get(0),
         )
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "missing set root row"))?;
+        .map_err(|e| map_sqlite_read_err(&e, "missing set root row"))?;
     unpack_buckets(&buckets_blob)
 }
 
@@ -213,7 +214,7 @@ pub fn lookup_id_in_set_bucket(
             |r| r.get(0),
         )
         .optional()
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed bucket point lookup"))?;
+        .map_err(|e| map_sqlite_read_err(&e, "failed bucket point lookup"))?;
     rev.as_deref().map(blob_to_hash).transpose()
 }
 
@@ -228,16 +229,16 @@ pub fn load_single_id_bucket(
         .prepare_cached(&format!(
             "SELECT logical_id, rev FROM {members_tbl} WHERE bucket_hash = ?1"
         ))
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed preparing single bucket read"))?;
+        .map_err(|e| map_sqlite_read_err(&e, "failed preparing single bucket read"))?;
     let rows = stmt
         .query_map(params![bhash.as_slice()], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
         })
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed querying single bucket"))?;
+        .map_err(|e| map_sqlite_read_err(&e, "failed querying single bucket"))?;
     let mut map = BTreeMap::new();
     for row in rows {
         let (id, rev_bytes) =
-            row.map_err(|_| DomainError::new(ErrorCode::Corrupt, "bucket member decode failed"))?;
+            row.map_err(|e| map_sqlite_read_err(&e, "bucket member decode failed"))?;
         map.insert(id, blob_to_hash(&rev_bytes)?);
     }
     Ok(map)
@@ -257,7 +258,7 @@ pub fn load_id_set_map(
         .prepare(&format!(
             "SELECT logical_id, rev FROM {members_tbl} WHERE bucket_hash = ?1"
         ))
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed preparing bucket read"))?;
+        .map_err(|e| map_sqlite_read_err(&e, "failed preparing bucket read"))?;
 
     for bhash in &buckets {
         if !unique_buckets.insert(*bhash) {
@@ -267,10 +268,10 @@ pub fn load_id_set_map(
             .query_map(params![bhash.as_slice()], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
             })
-            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed querying bucket members"))?;
+            .map_err(|e| map_sqlite_read_err(&e, "failed querying bucket members"))?;
         for row in rows {
-            let (id, rev_bytes) = row
-                .map_err(|_| DomainError::new(ErrorCode::Corrupt, "bucket member decode failed"))?;
+            let (id, rev_bytes) =
+                row.map_err(|e| map_sqlite_read_err(&e, "bucket member decode failed"))?;
             map.insert(id, blob_to_hash(&rev_bytes)?);
         }
     }
@@ -335,13 +336,13 @@ pub fn load_edge_set(
             params![root_hash.as_slice()],
             |r| r.get(0),
         )
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "missing edge_set_roots row"))?;
+        .map_err(|e| map_sqlite_read_err(&e, "missing edge_set_roots row"))?;
     let buckets = unpack_buckets(&buckets_blob)?;
     let mut unique = BTreeSet::new();
     let mut edges = BTreeSet::new();
     let mut stmt = conn
         .prepare("SELECT story, requires FROM edge_bucket_members WHERE bucket_hash = ?1")
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed preparing edge bucket read"))?;
+        .map_err(|e| map_sqlite_read_err(&e, "failed preparing edge bucket read"))?;
     for bhash in &buckets {
         if !unique.insert(*bhash) {
             continue;
@@ -350,10 +351,9 @@ pub fn load_edge_set(
             .query_map(params![bhash.as_slice()], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })
-            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed reading edge bucket"))?;
+            .map_err(|e| map_sqlite_read_err(&e, "failed reading edge bucket"))?;
         for row in rows {
-            let pair =
-                row.map_err(|_| DomainError::new(ErrorCode::Corrupt, "edge decode failed"))?;
+            let pair = row.map_err(|e| map_sqlite_read_err(&e, "edge decode failed"))?;
             edges.insert(pair);
         }
     }
@@ -550,7 +550,7 @@ pub fn load_memory_rev(conn: &Connection, rev: &[u8; 32]) -> Result<StoredMemory
             ))
         },
     )
-    .map_err(|_| DomainError::new(ErrorCode::Corrupt, "missing memory_rev row"))
+    .map_err(|e| map_sqlite_read_err(&e, "missing memory_rev row"))
     .and_then(|row| {
         let rev_h = blob_to_hash(&row.0)?;
         let text_h = blob_to_hash(&row.4)?;
@@ -608,7 +608,7 @@ pub fn load_ticket_rev(conn: &Connection, rev: &[u8; 32]) -> Result<StoredTicket
             ))
         },
     )
-    .map_err(|_| DomainError::new(ErrorCode::Corrupt, "missing ticket_rev row"))
+    .map_err(|e| map_sqlite_read_err(&e, "missing ticket_rev row"))
     .and_then(|row| {
         let rev_h = blob_to_hash(&row.0)?;
         let kind = TicketKind::parse_str(&row.2)?;

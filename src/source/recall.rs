@@ -10,7 +10,7 @@ use crate::contract::{
 };
 use crate::source::cursors::{
     ParsedRecallCursor, empty_partial_recall, empty_verified_recall, live_blob_for_path,
-    parse_recall_cursor, read_live_with_retry, validate_blob_cursor, verify_live_blob,
+    parse_recall_cursor, validate_blob_cursor, verify_live_blob,
 };
 use crate::source::discovery::{
     RefreshOutcome, RefreshTarget, refresh_single_file, run_bounded_discovery,
@@ -179,14 +179,12 @@ impl SourceEngine {
         let Some(lang) = language_for_path(rel_path) else {
             return empty_verified_recall(skipped, budget);
         };
-        let is_continuation = args.cursor.is_some();
-        let can_publish = allow_cache_refresh && !is_continuation;
-        let pre_io_gen = self.peek_file_gen(rel_path, can_publish);
-
-        let read = match read_live_with_retry(&self.root, &self.git, rel_path) {
-            Ok(r) => r,
+        let can_publish = allow_cache_refresh && args.cursor.is_none();
+        let (read, pre_io_gen) = match self.read_resolved_live_with_gen(rel_path, can_publish) {
+            Ok(pair) => pair,
             Err(FileSkipReason::Missing) => {
-                self.remove_missing_path_if_writable(rel_path, can_publish, pre_io_gen);
+                let existing_gen = self.peek_file_gen(rel_path, can_publish);
+                self.remove_missing_path_if_writable(rel_path, can_publish, existing_gen);
                 return empty_verified_recall(skipped, budget);
             }
             Err(reason) => {

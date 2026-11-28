@@ -37,16 +37,24 @@ pub fn run() -> ExitCode {
             }
             return emit_domain_error(&DomainError::new(
                 ErrorCode::InvalidInput,
-                "invalid CLI arguments",
+                format_cli_parse_error(&err),
             ));
         }
     };
 
     match cli.command {
         Command::Init => reject_ro_or(cli.read_only, || cmd_init(cli.root)),
-        Command::Status => cmd_status(cli.root.as_deref()),
-        Command::Check => cmd_check(cli.root.as_deref()),
-        Command::Backup { out } => cmd_backup(cli.root.as_deref(), &out),
+        Command::Status => cmd_status(cli.root.as_deref(), cli.read_only),
+        Command::Check => {
+            if cli.read_only {
+                return emit_domain_error(&DomainError::new(
+                    ErrorCode::PermissionDenied,
+                    "check requires read-write access for SQLite FTS5 integrity-check; omit --read-only",
+                ));
+            }
+            cmd_check(cli.root.as_deref())
+        }
+        Command::Backup { out } => cmd_backup(cli.root.as_deref(), &out, cli.read_only),
         Command::Restore { from, dest_dir } => {
             reject_ro_or(cli.read_only, || cmd_restore(&from, &dest_dir))
         }
@@ -79,6 +87,24 @@ pub fn run() -> ExitCode {
             cli.read_only,
             other,
         ),
+    }
+}
+
+fn format_cli_parse_error(err: &clap::Error) -> String {
+    let raw = err.to_string();
+    let first = raw
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .map_or("invalid CLI arguments", str::trim);
+    let clean: String = first
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(160)
+        .collect();
+    if clean.is_empty() || crate::contract::detect_secret(&clean).is_some() {
+        "invalid CLI arguments".to_owned()
+    } else {
+        clean
     }
 }
 
@@ -178,7 +204,8 @@ fn map_ledger_read_cmd(command: Command) -> Result<OperationV1, DomainError> {
             epic,
         })),
         Command::MemorySearch {
-            query,
+            query_pos,
+            query_flag,
             snapshot,
             kind,
             story,
@@ -187,7 +214,7 @@ fn map_ledger_read_cmd(command: Command) -> Result<OperationV1, DomainError> {
             limit,
             cursor,
         } => Ok(OperationV1::MemorySearch(MemorySearchArgs {
-            query,
+            query: query_pos.or(query_flag).unwrap_or_default(),
             snapshot,
             kind: kind.map(Into::into),
             story,
@@ -235,30 +262,39 @@ fn map_ledger_read_cmd(command: Command) -> Result<OperationV1, DomainError> {
 fn map_source_and_write_cmd(command: Command) -> Result<OperationV1, DomainError> {
     match command {
         Command::Recall {
-            query,
+            query_pos,
+            query_flag,
             path,
             include_calls,
             limit,
             cursor,
         } => Ok(OperationV1::Recall(RecallArgs {
-            query,
+            query: query_pos.or(query_flag).unwrap_or_default(),
             path,
             include_calls,
             limit,
             cursor,
         })),
         Command::Outline {
-            path,
+            path_pos,
+            path_flag,
             include_calls,
             limit,
             cursor,
         } => Ok(OperationV1::Outline(OutlineArgs {
-            path,
+            path: path_pos.or(path_flag).unwrap_or_default(),
             include_calls,
             limit,
             cursor,
         })),
-        Command::Index { path, cursor } => Ok(OperationV1::Index(IndexArgs { path, cursor })),
+        Command::Index {
+            path_pos,
+            path_flag,
+            cursor,
+        } => Ok(OperationV1::Index(IndexArgs {
+            path: path_pos.or(path_flag),
+            cursor,
+        })),
         Command::Commit {
             message,
             expect_head,
@@ -401,7 +437,9 @@ fn map_release_and_inspect_cmd(command: Command) -> Result<OperationV1, DomainEr
             snapshot,
             kind: match kind {
                 CliInspectKind::Memory => InspectKind::Memory,
-                CliInspectKind::Ticket => InspectKind::Ticket,
+                CliInspectKind::Ticket | CliInspectKind::Story | CliInspectKind::Epic => {
+                    InspectKind::Ticket
+                }
             },
             id,
             verify_evidence,

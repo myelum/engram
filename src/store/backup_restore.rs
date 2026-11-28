@@ -35,12 +35,7 @@ fn online_backup_ledger_at_version(
             "backup destination already exists; refusing to overwrite",
         ));
     }
-    let Some(parent) = dest_file.parent() else {
-        return Err(DomainError::new(
-            ErrorCode::InvalidInput,
-            "backup destination must have a parent directory",
-        ));
-    };
+    let parent = normalized_parent(dest_file)?;
     ensure_parent_container(parent)?;
 
     let tmp_file = parent.join(format!(".engram-backup.tmp.{}", uuid::Uuid::new_v4()));
@@ -156,12 +151,7 @@ pub fn run_operator_restore(
             "restore destination already exists; restore only into a brand-new private directory",
         ));
     }
-    let Some(dest_parent) = dest_project_dir.parent() else {
-        return Err(DomainError::new(
-            ErrorCode::InvalidInput,
-            "restore destination must have a parent directory",
-        ));
-    };
+    let dest_parent = normalized_parent(dest_project_dir)?;
     ensure_parent_container(dest_parent)?;
 
     let staging_dir = dest_parent.join(format!(".engram-restore-{}", uuid::Uuid::new_v4()));
@@ -256,6 +246,17 @@ fn stage_and_fence_restore(
     verify_db_and_sidecars(&dest_db)?;
     sync_dir(staging_dir)?;
     Ok(new_epoch)
+}
+
+fn normalized_parent(path: &Path) -> Result<&Path, DomainError> {
+    match path.parent() {
+        Some(p) if p.as_os_str().is_empty() => Ok(Path::new(".")),
+        Some(p) => Ok(p),
+        None => Err(DomainError::new(
+            ErrorCode::InvalidInput,
+            "destination path must have a parent directory",
+        )),
+    }
 }
 
 fn ensure_parent_container(parent: &Path) -> Result<(), DomainError> {

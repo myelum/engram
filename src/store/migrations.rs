@@ -300,7 +300,7 @@ pub fn verify_ledger_at_version(
 ) -> Result<(), DomainError> {
     let app_id: i32 = conn
         .pragma_query_value(None, "application_id", |r| r.get(0))
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed reading application_id"))?;
+        .map_err(|e| crate::store::map_sqlite_read_err(&e, "failed reading application_id"))?;
     if app_id != LEDGER_APPLICATION_ID {
         return Err(DomainError::new(
             ErrorCode::Corrupt,
@@ -310,7 +310,7 @@ pub fn verify_ledger_at_version(
 
     let user_ver: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed reading user_version"))?;
+        .map_err(|e| crate::store::map_sqlite_read_err(&e, "failed reading user_version"))?;
     match expected_user_version {
         Some(expected) => {
             if user_ver != expected {
@@ -340,7 +340,7 @@ pub fn verify_ledger_at_version(
         .query_row("SELECT sqlite_compileoption_used('ENABLE_FTS5')", [], |r| {
             r.get(0)
         })
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "SQLite FTS5 probe failed"))?;
+        .map_err(|e| crate::store::map_sqlite_read_err(&e, "SQLite FTS5 probe failed"))?;
     if fts5_ok != 1 {
         return Err(DomainError::new(
             ErrorCode::InternalError,
@@ -357,12 +357,12 @@ pub fn verify_ledger_at_version(
 pub fn run_quick_check(conn: &Connection) -> Result<(), DomainError> {
     let mut stmt = conn
         .prepare("PRAGMA quick_check")
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "quick_check prepare failed"))?;
+        .map_err(|e| crate::store::map_sqlite_read_err(&e, "quick_check prepare failed"))?;
     let rows: Vec<String> = stmt
         .query_map([], |r| r.get(0))
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "quick_check execution failed"))?
+        .map_err(|e| crate::store::map_sqlite_read_err(&e, "quick_check execution failed"))?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "quick_check row decode failed"))?;
+        .map_err(|e| crate::store::map_sqlite_read_err(&e, "quick_check row decode failed"))?;
     if rows.len() != 1 || rows[0] != "ok" {
         return Err(DomainError::new(
             ErrorCode::Corrupt,
@@ -388,8 +388,8 @@ pub fn verify_migration_checksums_up_to(
                 params![mig.version],
                 |r| r.get(0),
             )
-            .map_err(|_| {
-                DomainError::new(ErrorCode::Corrupt, "missing schema_migrations checksum row")
+            .map_err(|e| {
+                crate::store::map_sqlite_read_err(&e, "missing schema_migrations checksum row")
             })?;
         if stored.as_slice() != expected.as_slice() {
             return Err(DomainError::new(
@@ -409,7 +409,7 @@ pub fn apply_pending_migrations(
 ) -> Result<usize, DomainError> {
     let current_ver: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed reading user_version"))?;
+        .map_err(|e| crate::store::map_sqlite_read_err(&e, "failed reading user_version"))?;
     if current_ver > LEDGER_USER_VERSION {
         return Err(DomainError::new(
             ErrorCode::UnsupportedVersion,

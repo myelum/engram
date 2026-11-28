@@ -13,6 +13,7 @@ interface LeaseState {
 	root: string;
 	model: string;
 	claimId: string | null;
+	claimAttempt: number;
 	beatSeq: number;
 	pendingSeq: number | null;
 	pendingModel: string | null;
@@ -70,6 +71,7 @@ export default function (pi: ExtensionAPI) {
 		root: process.env.ENGRAM_ROOT?.trim() || process.cwd(),
 		model: "unknown",
 		claimId: null,
+		claimAttempt: 0,
 		beatSeq: 0,
 		pendingSeq: null,
 		pendingModel: null,
@@ -116,6 +118,7 @@ export default function (pi: ExtensionAPI) {
 				const err = resp?.error as { code?: string } | undefined;
 				if (err?.code === "lease_lost") {
 					state.claimId = null;
+					state.claimAttempt += 1;
 					state.pendingSeq = null;
 					state.pendingModel = null;
 					stopTimer();
@@ -130,8 +133,8 @@ export default function (pi: ExtensionAPI) {
 		if (state.claimId || state.inFlight || !state.session) return;
 		state.inFlight = true;
 		try {
-			const turn = `pi-start-${state.run.slice(0, 8)}`;
-			const reqId = deterministicUuid(`pi:claim:${state.run}:${state.session}:${state.story}`);
+			const turn = `pi-start-${state.run.slice(0, 8)}-${state.claimAttempt}`;
+			const reqId = deterministicUuid(`pi:claim:${state.run}:${state.session}:${state.story}:${state.claimAttempt}`);
 			const resp = await sendEngramAsync(state.root, {
 				v: 1,
 				op: "claim",
