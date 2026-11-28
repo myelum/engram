@@ -3,7 +3,6 @@
 //! reuse of live enumeration for deleted-path pruning (`ARCHITECTURE.md:150, 159`).
 
 use std::collections::BTreeSet;
-use std::fs;
 
 use crate::contract::{
     DomainError, EffectiveBudget, ErrorCode, IndexArgs, IndexData, SkippedCounts,
@@ -16,11 +15,9 @@ use crate::source::discovery::{
 use crate::source::git::hash_working_blob;
 use crate::source::parser::{PARSER_VERSION, extract_symbols};
 use crate::source::paths::{
-    FileSkipReason, RepoIgnoreCache, RootHandle, handle_identity, language_for_path,
-    metadata_mtime_ns, read_confined_file_with_cache, resolve_confined_spelling_with_cache,
-    validate_rel_path_syntax,
+    FileSkipReason, RepoIgnoreCache, RootHandle, language_for_path, read_confined_file_with_cache,
+    resolve_confined_spelling_with_cache, stat_confined_regular_file, validate_rel_path_syntax,
 };
-use crate::source::policy::is_reparse_or_symlink;
 use crate::source::{INDEX_PAGE_SIZE, SourceEngine};
 use crate::store::cache::{CachedFileRow, WorktreeCache};
 use crate::store::cache_ops::PendingFilePublish;
@@ -28,9 +25,10 @@ use crate::store::cache_ops::PendingFilePublish;
 /// Safe non-racy stat + Git index OID fast-skip check for bulk `index` sweeps.
 ///
 /// Returns `true` only when `existing` matches `(PARSER_VERSION, index_oid, size, mtime_ns,
-/// handle_identity)` against a live non-symlink regular file AND the file modification second
-/// is strictly older than `now_secs` (Git's non-racy rule so same-second edits are never falsely
-/// skipped). Never called for explicit single-path `index --path P`.
+/// handle_identity)` against a root-confined, non-symlink regular file with exact OS path
+/// spelling, AND the file modification second is strictly older than both `row.indexed_at` and
+/// `now_secs` (Git's non-racy rule so same-second edits are never falsely skipped). Never called
+/// for explicit single-path `index --path P`.
 #[must_use]
 pub fn can_stat_skip_bulk_file(
     root: &RootHandle,
@@ -46,32 +44,30 @@ pub fn can_stat_skip_bulk_file(
         || row.state != "ok"
         || row.parser_version != PARSER_VERSION
         || row.index_oid.as_deref() != index_oid
+        || row.indexed_at <= 0
+        || row.mtime_ns <= 0
         || validate_rel_path_syntax(rel_path).is_err()
     {
         return false;
     }
-    let full = root.path().join(rel_path);
-    let Ok(meta) = fs::symlink_metadata(&full) else {
+    let row_mtime_secs = row.mtime_ns.div_euclid(1_000_000_000);
+    if row_mtime_secs >= row.indexed_at || row_mtime_secs >= now_secs {
+        return false;
+    }
+    let Ok(stat) = stat_confined_regular_file(root, rel_path) else {
         return false;
     };
-    if is_reparse_or_symlink(&meta) || !meta.is_file() {
-        return false;
-    }
-    let Ok(size) = i64::try_from(meta.len()) else {
+    let Ok(size) = i64::try_from(stat.size) else {
         return false;
     };
-    if size != row.size {
+    if size != row.size || stat.mtime_ns <= 0 || stat.mtime_ns != row.mtime_ns {
         return false;
     }
-    let mtime_ns = metadata_mtime_ns(&meta);
-    if mtime_ns <= 0 || mtime_ns != row.mtime_ns {
+    let mtime_secs = stat.mtime_ns.div_euclid(1_000_000_000);
+    if mtime_secs >= row.indexed_at || mtime_secs >= now_secs {
         return false;
     }
-    let mtime_secs = mtime_ns.div_euclid(1_000_000_000);
-    if mtime_secs >= now_secs {
-        return false;
-    }
-    handle_identity(&meta, &row.path_key) == row.handle_identity
+    stat.handle_identity == row.handle_identity
 }
 
 impl SourceEngine {
