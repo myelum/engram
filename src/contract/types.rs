@@ -10,6 +10,10 @@ use crate::contract::secrets::detect_secret;
 pub const WIRE_VERSION: u8 = 1;
 /// Default page limit when omitted.
 pub const DEFAULT_LIST_LIMIT: usize = 20;
+/// Default page limit for `outline` (covers typical modules in one call).
+pub const DEFAULT_OUTLINE_LIMIT: usize = 64;
+/// Default page limit for `handoff` listing.
+pub const DEFAULT_HANDOFF_LIMIT: usize = 5;
 /// Maximum page limit allowed on the wire.
 pub const MAX_LIST_LIMIT: usize = 100;
 /// Maximum changes per atomic commit.
@@ -666,7 +670,15 @@ pub fn validate_relative_path(path: &str, field: &str) -> Result<(), DomainError
 
 /// Validates page `limit` (`1..=100`, default `20`).
 pub fn validate_limit(limit: Option<usize>) -> Result<usize, DomainError> {
-    let val = limit.unwrap_or(DEFAULT_LIST_LIMIT);
+    validate_limit_with_default(limit, DEFAULT_LIST_LIMIT)
+}
+
+/// Validates page `limit` (`1..=100`) with a caller-specified default.
+pub fn validate_limit_with_default(
+    limit: Option<usize>,
+    default_val: usize,
+) -> Result<usize, DomainError> {
+    let val = limit.unwrap_or(default_val);
     if val == 0 || val > MAX_LIST_LIMIT {
         return Err(DomainError::new(
             ErrorCode::InvalidInput,

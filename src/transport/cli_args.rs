@@ -244,7 +244,7 @@ pub(super) enum Command {
     },
     /// Atomic ledger commit (reads structured `changes[]` JSON array from stdin).
     #[command(
-        after_help = "Stdin JSON examples:\n  [{\"type\":\"memory.put\",\"id\":\"D1\",\"kind\":\"decision\",\"text\":\"...\",\"origin\":\"agent\"}]\n  [{\"type\":\"ticket.put\",\"id\":\"S1\",\"kind\":\"story\",\"epic\":\"E1\",\"title\":\"...\",\"status\":\"done\",\"priority\":1,\"acceptance\":\"...\"}]\n  [{\"type\":\"edge.add\",\"story\":\"S2\",\"requires\":\"S1\"}]"
+        after_help = "Stdin JSON examples:\n  [{\"type\":\"memory.put\",\"id\":\"D1\",\"kind\":\"decision\",\"text\":\"...\",\"origin\":\"agent\"}]\n  [{\"type\":\"ticket.put\",\"id\":\"S1\",\"kind\":\"story\",\"epic\":\"E1\",\"title\":\"...\",\"status\":\"todo\",\"priority\":1}]\n  [{\"type\":\"ticket.patch\",\"id\":\"S1\",\"status\":\"done\",\"acceptance\":\"...\"}]\n  [{\"type\":\"edge.add\",\"story\":\"S2\",\"requires\":\"S1\"}]"
     )]
     Commit {
         /// Commit summary message.
@@ -253,15 +253,18 @@ pub(super) enum Command {
         /// Expected current HEAD snapshot SHA-256 hash.
         #[arg(long)]
         expect_head: String,
-        /// Idempotency UUIDv4 for this commit.
-        #[arg(long)]
-        request_id: String,
+        /// Idempotency UUIDv4 for this commit (optional with --dry-run).
+        #[arg(long, required_unless_present = "dry_run")]
+        request_id: Option<String>,
         /// Optional actor label (defaults to `agent`).
         #[arg(long)]
         actor: Option<String>,
         /// Commit zero changes as an explicit checkpoint without reading stdin.
         #[arg(long)]
         empty: bool,
+        /// Validate CAS, changes, pins, DAG, and leases inside a rolled-back transaction without mutating HEAD.
+        #[arg(long)]
+        dry_run: bool,
         /// Story ID of active lease to atomically release on commit.
         #[arg(long)]
         release_story: Option<String>,
@@ -378,6 +381,73 @@ pub(super) enum Command {
         verify_evidence: bool,
         #[arg(long, default_value = "default")]
         view: CliInspectView,
+    },
+    /// Read latest open or specific structured session handoffs.
+    Handoff {
+        /// Specific handoff ID to inspect across epochs.
+        #[arg(long)]
+        id: Option<String>,
+        /// Filter to handoffs for one story or epic ID.
+        #[arg(long)]
+        story: Option<String>,
+        /// Include already-resolved or superseded handoffs.
+        #[arg(long)]
+        include_resolved: bool,
+        /// Maximum handoffs per page (1..=100, default 5).
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Opaque continuation cursor from a prior page.
+        #[arg(long)]
+        cursor: Option<String>,
+    },
+    /// Save a bounded structured session handoff for clean-session resume (flags or --stdin JSON).
+    #[command(name = "handoff-save", alias = "handoff_save")]
+    HandoffSave {
+        /// Read full handoff JSON object from stdin instead of flags.
+        #[arg(long)]
+        stdin: bool,
+        /// Idempotency UUIDv4 for this handoff.
+        #[arg(long, required_unless_present = "stdin")]
+        request_id: Option<String>,
+        /// Concise current-state summary (<= 512 bytes).
+        #[arg(long, required_unless_present = "stdin")]
+        summary: Option<String>,
+        /// Optional story or epic ID linked to this handoff.
+        #[arg(long)]
+        story: Option<String>,
+        /// Optional Git branch name.
+        #[arg(long)]
+        branch: Option<String>,
+        /// Optional harness session identifier.
+        #[arg(long)]
+        session: Option<String>,
+        /// Optional harness name.
+        #[arg(long)]
+        harness: Option<String>,
+        /// Optional model name.
+        #[arg(long)]
+        model: Option<String>,
+        /// Optional approximate context token count at handoff time (e.g. 250000).
+        #[arg(long)]
+        token_count: Option<u64>,
+        /// Completed milestone bullet (repeatable, max 8).
+        #[arg(long = "completed")]
+        completed: Vec<String>,
+        /// Concrete next step (repeatable, max 8).
+        #[arg(long = "next-step")]
+        next_step: Vec<String>,
+        /// Root-relative touched file path (repeatable, max 16).
+        #[arg(long = "file")]
+        file: Vec<String>,
+        /// Open question or decision needed (repeatable, max 6).
+        #[arg(long = "open-question")]
+        open_question: Vec<String>,
+        /// Verification / test gate status line (<= 256 bytes).
+        #[arg(long)]
+        verification: Option<String>,
+        /// Prior handoff ID superseded by this checkpoint.
+        #[arg(long)]
+        supersedes_id: Option<String>,
     },
     // --- Operator-only CLI commands (never exposed as MCP tools) ---
     /// Initialize project ledger and register trusted worktree root.

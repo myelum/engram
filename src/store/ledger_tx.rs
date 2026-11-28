@@ -13,6 +13,7 @@ use crate::core::ledger::{SnapshotPreimage, hash_changes, hash_snapshot};
 use crate::store::activity_store::{
     delete_claim_head_tx, load_claim_head_tx, revoke_ineligible_claims_tx,
 };
+use crate::store::handoff_store::resolve_completed_story_handoffs_tx;
 use crate::store::ledger::{
     SnapshotHeader, load_current_epoch_tx, load_head_snapshot_tx, load_snapshot_by_hash_tx,
 };
@@ -56,7 +57,9 @@ pub(crate) fn execute_commit_tx(
     now_secs: i64,
     budget: EffectiveBudget,
 ) -> Result<String, DomainError> {
-    if let Some(replayed) = lookup_request_receipt(tx, &args.request_id, req_digest)? {
+    if !args.dry_run
+        && let Some(replayed) = lookup_request_receipt(tx, &args.request_id, req_digest)?
+    {
         return verify_receipt_fits(&replayed, budget);
     }
     enforce_storage_cap(tx, ledger_path)?;
@@ -70,7 +73,7 @@ pub(crate) fn execute_commit_tx(
         validate_fenced_release(live.as_ref(), claim_id, &rc.run, now_secs)?;
     }
 
-    let applied = apply_commit_changes(tx, &head, &args.changes, now_secs)?;
+    let mut applied = apply_commit_changes(tx, &head, &args.changes, now_secs)?;
     let changes_digest = hash_changes(&args.changes);
     let next_seq = head.seq.saturating_add(1);
     let snap_hash = hash_snapshot(&SnapshotPreimage {
@@ -104,6 +107,42 @@ pub(crate) fn execute_commit_tx(
         ),
         &changes_digest,
     )?;
+    let released_event_id =
+        finalize_commit_side_effects_tx(tx, args, epoch, &snap_hash, now_secs, &mut applied)?;
+
+    let receipt_data = CommitData {
+        snapshot: hex::encode(snap_hash),
+        parent: head_hex,
+        released_event_id: (!args.dry_run)
+            .then(|| released_event_id.map(|id| id.to_string()))
+            .flatten(),
+        dry_run: args.dry_run,
+        applied: applied.applied,
+    };
+    let encoded = preflight_envelope(&receipt_data, budget)?;
+    if !args.dry_run {
+        save_request_receipt(
+            tx,
+            &args.request_id,
+            req_digest,
+            "commit",
+            Some(&snap_hash),
+            released_event_id,
+            &encoded,
+            now_secs,
+        )?;
+    }
+    Ok(encoded)
+}
+
+fn finalize_commit_side_effects_tx(
+    tx: &Transaction<'_>,
+    args: &CommitArgs,
+    epoch: i64,
+    snap_hash: &[u8; 32],
+    now_secs: i64,
+    applied: &mut crate::store::ledger_commit::AppliedCommit,
+) -> Result<Option<i64>, DomainError> {
     tx.execute(
         "INSERT INTO activity_events (kind, at, snapshot, epoch) VALUES ('snapshot', ?1, ?2, ?3)",
         params![now_secs, snap_hash.as_slice(), epoch],
@@ -111,35 +150,23 @@ pub(crate) fn execute_commit_tx(
     .map_err(|e| crate::store::map_sqlite_stmt_err(&e, "failed appending snapshot event"))?;
 
     let released_event_id = match &args.release_claim {
-        Some(rc) => release_claim_in_commit_tx(tx, rc, epoch, &snap_hash, now_secs)?,
+        Some(rc) => release_claim_in_commit_tx(tx, rc, epoch, snap_hash, now_secs)?,
         None => None,
     };
-    revoke_ineligible_claims_tx(
+    if released_event_id.is_some() {
+        applied.applied.claims_released = 1;
+    }
+    applied.applied.claims_revoked = revoke_ineligible_claims_tx(
         tx,
         epoch,
-        &snap_hash,
+        snap_hash,
         now_secs,
         &applied.tickets,
         &applied.blocked_stories,
     )?;
-
-    let receipt_data = CommitData {
-        snapshot: hex::encode(snap_hash),
-        parent: head_hex,
-        released_event_id: released_event_id.map(|id| id.to_string()),
-    };
-    let encoded = preflight_envelope(&receipt_data, budget)?;
-    save_request_receipt(
-        tx,
-        &args.request_id,
-        req_digest,
-        "commit",
-        Some(&snap_hash),
-        released_event_id,
-        &encoded,
-        now_secs,
-    )?;
-    Ok(encoded)
+    applied.applied.handoffs_resolved =
+        resolve_completed_story_handoffs_tx(tx, epoch, now_secs, &applied.tickets)?;
+    Ok(released_event_id)
 }
 
 /// Runs the atomic `rollback` transaction: appends a child copying `target`'s 4 set roots,
@@ -251,8 +278,8 @@ fn release_claim_in_commit_tx(
     };
     tx.execute(
         "INSERT INTO activity_events (
-            kind, at, snapshot, story, epoch, claim_id, run, turn, session, harness, model, worktree
-         ) VALUES ('released', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            kind, at, snapshot, story, epoch, claim_id, run, turn, session, harness, model, worktree, last_heartbeat_at, beat_count
+         ) VALUES ('released', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             now_secs,
             snap_hash.as_slice(),
@@ -265,6 +292,8 @@ fn release_claim_in_commit_tx(
             row.harness,
             row.model,
             row.worktree,
+            row.last_heartbeat_at,
+            i64::try_from(row.beat_seq).unwrap_or(i64::MAX),
         ],
     )
     .map_err(|_| DomainError::new(ErrorCode::IoError, "failed appending released event"))?;

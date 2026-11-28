@@ -587,7 +587,11 @@ fn build_cached_rows(
     let symbols: Vec<CachedSymbolRow> = extracted
         .into_iter()
         .map(|s| {
-            payload_bytes += (s.name.len() + s.signature.len() + 64) as i64;
+            payload_bytes += if s.is_call {
+                (s.name.len() + 24) as i64
+            } else {
+                (s.name.len() + s.signature.len() + 64) as i64
+            };
             CachedSymbolRow {
                 rowid: 0,
                 path_key: read.path_key.clone(),

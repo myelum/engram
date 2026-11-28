@@ -36,6 +36,19 @@ pub struct BootFocus {
     pub title: String,
 }
 
+/// Compact pointer to the latest open session handoff included in `boot.data.latestHandoff`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootHandoffHint {
+    pub id: String,
+    pub at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub story: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub summary: String,
+}
+
 /// Response payload for `boot` (field order fixed for pin prefix split).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +59,8 @@ pub struct BootData {
     pub ready: Vec<BootReadyItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub focus: Option<BootFocus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_handoff: Option<BootHandoffHint>,
 }
 
 /// Item in `memory_search` response.
@@ -204,6 +219,46 @@ pub struct IndexData {
     pub next_cursor: Option<String>,
 }
 
+/// One ticket mutation entry reported inside `commit.data.applied`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketAppliedSummary {
+    pub id: String,
+    pub action: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<StoryStatus>,
+}
+
+/// Structured mutation summary emitted by both real `commit` and `commit --dry-run`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitAppliedSummary {
+    #[serde(skip_serializing_if = "is_zero")]
+    pub memories_put: u32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub memories_touched: u32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub memories_archived: u32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub memories_restored: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tickets: Vec<TicketAppliedSummary>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub edges_added: u32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub edges_removed: u32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub claims_released: u32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub claims_revoked: u32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub handoffs_resolved: u32,
+}
+
+const fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// Response payload for `commit`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -212,6 +267,9 @@ pub struct CommitData {
     pub parent: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub released_event_id: Option<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub dry_run: bool,
+    pub applied: CommitAppliedSummary,
 }
 
 /// Response payload for `rollback`.
@@ -340,6 +398,10 @@ pub struct ActivityEventItem {
     pub worktree: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_heartbeat_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub beat_count: Option<u64>,
 }
 
 /// Response payload for `activity`.
@@ -439,6 +501,66 @@ pub struct InspectData {
     pub item: InspectedItem,
 }
 
+/// Response payload for `handoff_save`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffSaveData {
+    pub handoff_id: String,
+    pub snapshot: String,
+    pub epoch: String,
+    pub created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub superseded_id: Option<String>,
+}
+
+/// One structured session handoff record returned by `handoff`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffItem {
+    pub handoff_id: String,
+    pub created_at: String,
+    pub snapshot: String,
+    pub snapshot_drifted: bool,
+    pub epoch: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub story: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_count: Option<u64>,
+    pub summary: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub completed: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub next_steps: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub touched_files: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub open_questions: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supersedes_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<String>,
+}
+
+/// Response payload for `handoff`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffData {
+    pub head: String,
+    pub epoch: String,
+    pub items: Vec<HandoffItem>,
+    pub next_cursor: Option<String>,
+}
+
 /// Operator `status` response payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -453,6 +575,7 @@ pub struct StatusData {
     pub tickets: u64,
     pub edges: u64,
     pub active_claims: u64,
+    pub open_handoffs: u64,
     pub registered_roots: u64,
     pub ledger_bytes: u64,
     pub ledger_wal_bytes: u64,

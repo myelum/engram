@@ -9,6 +9,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, pa
 use uuid::Uuid;
 
 use crate::contract::{DomainError, ErrorCode};
+use crate::store::cache_rows::{CACHE_SCHEMA_SQL, decode_call_for_file, decode_decl_for_file};
 use crate::store::{
     ensure_private_dir, open_private_file_create, verify_db_and_sidecars, verify_private_path,
 };
@@ -17,87 +18,13 @@ use crate::store::{
 pub const CACHE_APPLICATION_ID: i32 = 0x4543_4143;
 
 /// Current cache schema format version; mismatch triggers a clean rebuild.
-pub const CACHE_FORMAT_VERSION: i32 = 2;
+pub const CACHE_FORMAT_VERSION: i32 = 3;
 
 /// Maximum outline payload budget per worktree cache (256 MiB, `ARCHITECTURE.md:163`).
 pub const MAX_CACHE_PAYLOAD_BYTES: i64 = 256 * 1024 * 1024;
 
 /// Maximum total DB + WAL file bytes before skipping cache writes under disk pressure.
 pub const MAX_CACHE_DISK_BYTES: u64 = 384 * 1024 * 1024;
-
-const CACHE_SCHEMA_SQL: &str = r#"
-CREATE TABLE cache_meta (
-    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-    project_id TEXT NOT NULL,
-    root_id TEXT NOT NULL,
-    format_version INTEGER NOT NULL,
-    incarnation TEXT NOT NULL,
-    generation INTEGER NOT NULL,
-    next_file_gen INTEGER NOT NULL,
-    discovery_phase TEXT NOT NULL,
-    discovery_cursor TEXT NOT NULL,
-    baseline_id TEXT NOT NULL
-) STRICT;
-
-CREATE TABLE files (
-    path_key TEXT PRIMARY KEY,
-    display_path TEXT NOT NULL,
-    handle_identity TEXT NOT NULL,
-    size INTEGER NOT NULL,
-    mtime_ns INTEGER NOT NULL,
-    index_oid TEXT,
-    blob_id TEXT NOT NULL,
-    parser_version INTEGER NOT NULL,
-    state TEXT NOT NULL,
-    file_gen INTEGER NOT NULL,
-    indexed_at INTEGER NOT NULL,
-    payload_bytes INTEGER NOT NULL
-) STRICT;
-
-CREATE INDEX idx_files_lru ON files(indexed_at ASC, path_key ASC);
-
-CREATE TABLE symbols (
-    rowid INTEGER PRIMARY KEY,
-    path_key TEXT NOT NULL REFERENCES files(path_key) ON DELETE CASCADE,
-    blob_id TEXT NOT NULL,
-    parser_version INTEGER NOT NULL,
-    kind TEXT NOT NULL,
-    is_call INTEGER NOT NULL CHECK (is_call IN (0, 1)),
-    name TEXT NOT NULL,
-    enclosing_symbol TEXT,
-    signature TEXT NOT NULL,
-    first_line INTEGER NOT NULL,
-    last_line INTEGER NOT NULL,
-    ordinal INTEGER NOT NULL,
-    UNIQUE (path_key, blob_id, kind, name, first_line, ordinal)
-) STRICT;
-
-CREATE INDEX idx_symbols_path ON symbols(path_key, blob_id, parser_version, first_line, ordinal);
-CREATE INDEX idx_symbols_name ON symbols(name, is_call, path_key, first_line);
-
-CREATE VIRTUAL TABLE symbol_fts USING fts5(
-    name,
-    signature,
-    content='symbols',
-    content_rowid='rowid',
-    tokenize="unicode61 tokenchars '_'"
-);
-
-CREATE TRIGGER symbols_ai AFTER INSERT ON symbols BEGIN
-    INSERT INTO symbol_fts(rowid, name, signature) VALUES (new.rowid, new.name, new.signature);
-END;
-
-CREATE TRIGGER symbols_ad AFTER DELETE ON symbols BEGIN
-    INSERT INTO symbol_fts(symbol_fts, rowid, name, signature)
-    VALUES ('delete', old.rowid, old.name, old.signature);
-END;
-
-CREATE TRIGGER symbols_au AFTER UPDATE ON symbols BEGIN
-    INSERT INTO symbol_fts(symbol_fts, rowid, name, signature)
-    VALUES ('delete', old.rowid, old.name, old.signature);
-    INSERT INTO symbol_fts(rowid, name, signature) VALUES (new.rowid, new.name, new.signature);
-END;
-"#;
 
 /// Metadata snapshot of a worktree `cache.db`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -369,37 +296,56 @@ impl WorktreeCache {
             .conn
             .transaction_with_behavior(TransactionBehavior::Deferred)
             .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed starting cache read tx"))?;
-        let matched: Option<i64> = tx
+        let file_id: Option<i64> = tx
             .query_row(
-                "SELECT 1 FROM files WHERE path_key = ?1 AND blob_id = ?2 AND parser_version = ?3",
+                "SELECT file_id FROM files WHERE path_key = ?1 AND blob_id = ?2 AND parser_version = ?3",
                 params![path_key, blob_id, parser_version],
                 |r| r.get(0),
             )
             .optional()
             .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed verifying cached file"))?;
-        if matched.is_none() {
+        let Some(fid) = file_id else {
             return Ok(None);
-        }
-        let sql = if include_calls {
-            "SELECT rowid, path_key, blob_id, parser_version, kind, is_call, name, enclosing_symbol, signature, first_line, last_line, ordinal
-             FROM symbols WHERE path_key = ?1 AND blob_id = ?2 AND parser_version = ?3
-             ORDER BY first_line ASC, ordinal ASC, rowid ASC"
-        } else {
-            "SELECT rowid, path_key, blob_id, parser_version, kind, is_call, name, enclosing_symbol, signature, first_line, last_line, ordinal
-             FROM symbols WHERE path_key = ?1 AND blob_id = ?2 AND parser_version = ?3 AND is_call = 0
-             ORDER BY first_line ASC, ordinal ASC, rowid ASC"
         };
-        let mut stmt = tx
-            .prepare(sql)
-            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed preparing symbol list"))?;
-        let rows = stmt
-            .query_map(
-                params![path_key, blob_id, parser_version],
-                decode_symbol_row,
-            )
+        let mut rows: Vec<CachedSymbolRow> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT rowid, kind, name, enclosing_symbol, signature, first_line, last_line, ordinal
+                     FROM symbols WHERE file_id = ?1
+                     ORDER BY first_line ASC, ordinal ASC, rowid ASC",
+                )
+                .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed preparing symbol list"))?;
+            stmt.query_map(params![fid], |r| {
+                decode_decl_for_file(r, path_key, blob_id, parser_version)
+            })
             .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed querying symbols"))?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed decoding symbols"))?;
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed decoding symbols"))?
+        };
+        if include_calls {
+            let mut cstmt = tx
+                .prepare(
+                    "SELECT rowid, name, enclosing_symbol, first_line, last_line, ordinal
+                     FROM call_sites WHERE file_id = ?1
+                     ORDER BY first_line ASC, ordinal ASC, rowid ASC",
+                )
+                .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed preparing call list"))?;
+            let calls = cstmt
+                .query_map(params![fid], |r| {
+                    decode_call_for_file(r, path_key, blob_id, parser_version)
+                })
+                .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed querying call sites"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed decoding call sites"))?;
+            rows.extend(calls);
+            rows.sort_by(|a, b| {
+                a.first_line
+                    .cmp(&b.first_line)
+                    .then_with(|| a.ordinal.cmp(&b.ordinal))
+                    .then_with(|| a.is_call.cmp(&b.is_call))
+                    .then_with(|| a.rowid.cmp(&b.rowid))
+            });
+        }
         Ok(Some(rows))
     }
 
@@ -517,13 +463,18 @@ fn verify_cache_tables_healthy(conn: &Connection) -> bool {
     let sym_ok = conn
         .query_row("SELECT COUNT(*) FROM symbols", [], |r| r.get::<_, i64>(0))
         .is_ok();
+    let call_ok = conn
+        .query_row("SELECT COUNT(*) FROM call_sites", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .is_ok();
     let fts_ok = conn
         .execute(
             "INSERT INTO symbol_fts(symbol_fts, rank) VALUES('integrity-check', 1)",
             [],
         )
         .is_ok();
-    sym_ok && fts_ok
+    sym_ok && call_ok && fts_ok
 }
 
 fn open_and_check_handle(
@@ -632,27 +583,6 @@ pub(super) fn read_meta_conn(conn: &Connection) -> Result<CacheMeta, DomainError
         },
     )
     .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed reading cache_meta"))
-}
-
-pub(super) fn decode_symbol_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CachedSymbolRow> {
-    let is_call_int: i32 = r.get(5)?;
-    let first: i64 = r.get(9)?;
-    let last: i64 = r.get(10)?;
-    let ord: i64 = r.get(11)?;
-    Ok(CachedSymbolRow {
-        rowid: r.get(0)?,
-        path_key: r.get(1)?,
-        blob_id: r.get(2)?,
-        parser_version: r.get(3)?,
-        kind: r.get(4)?,
-        is_call: is_call_int != 0,
-        name: r.get(6)?,
-        enclosing_symbol: r.get(7)?,
-        signature: r.get(8)?,
-        first_line: u32::try_from(first).unwrap_or(1),
-        last_line: u32::try_from(last).unwrap_or(1),
-        ordinal: u32::try_from(ord).unwrap_or(0),
-    })
 }
 
 pub use crate::store::cache_ops::build_escaped_fts_query;

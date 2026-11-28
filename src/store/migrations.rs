@@ -14,7 +14,7 @@ pub use crate::store::backup_restore::{
 pub const LEDGER_APPLICATION_ID: i32 = 0x454E_4752;
 
 /// Current supported ledger schema `PRAGMA user_version`.
-pub const LEDGER_USER_VERSION: i32 = 1;
+pub const LEDGER_USER_VERSION: i32 = 2;
 
 /// One embedded SQL schema migration.
 pub struct Migration {
@@ -23,10 +23,16 @@ pub struct Migration {
 }
 
 /// Ordered embedded migrations for `engram.db`.
-pub const LEDGER_MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    sql: MIGRATION_V1_SQL,
-}];
+pub const LEDGER_MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        sql: MIGRATION_V1_SQL,
+    },
+    Migration {
+        version: 2,
+        sql: MIGRATION_V2_SQL,
+    },
+];
 
 const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE schema_migrations (
@@ -250,6 +256,39 @@ CREATE TABLE requests (
     receipt_json TEXT NOT NULL,
     created_at INTEGER NOT NULL
 ) STRICT;
+"#;
+
+const MIGRATION_V2_SQL: &str = r#"
+ALTER TABLE activity_events ADD COLUMN last_heartbeat_at INTEGER;
+ALTER TABLE activity_events ADD COLUMN beat_count INTEGER;
+
+CREATE TABLE handoffs (
+    handoff_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at INTEGER NOT NULL,
+    snapshot BLOB NOT NULL REFERENCES snapshots(hash),
+    epoch INTEGER NOT NULL,
+    story TEXT,
+    branch TEXT,
+    session TEXT,
+    model TEXT,
+    harness TEXT,
+    token_count INTEGER,
+    summary TEXT NOT NULL,
+    completed_json TEXT NOT NULL,
+    next_steps_json TEXT NOT NULL,
+    touched_files_json TEXT NOT NULL,
+    open_questions_json TEXT NOT NULL,
+    verification TEXT,
+    supersedes_id INTEGER REFERENCES handoffs(handoff_id),
+    resolved_at INTEGER,
+    request_id TEXT,
+    request_digest BLOB
+) STRICT;
+
+CREATE INDEX idx_handoffs_epoch_id ON handoffs(epoch, handoff_id DESC);
+CREATE INDEX idx_handoffs_epoch_story ON handoffs(epoch, story, handoff_id DESC);
+CREATE UNIQUE INDEX idx_handoffs_request_id
+    ON handoffs(request_id) WHERE request_id IS NOT NULL;
 "#;
 
 /// Computes SHA-256 checksum for an embedded SQL migration script.

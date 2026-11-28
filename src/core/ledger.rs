@@ -3,8 +3,9 @@
 use sha2::{Digest, Sha256};
 
 use crate::contract::{
-    CanonicalValue, ChangeOp, CommitArgs, EvidenceRef, MemoryKind, ReleaseClaimSpec, RollbackArgs,
-    StoryStatus, TicketKind, VerificationStatus, canonical_obj, to_canonical_json,
+    CanonicalValue, ChangeOp, CommitArgs, EvidenceRef, HandoffSaveArgs, MemoryKind,
+    ReleaseClaimSpec, RollbackArgs, StoryStatus, TicketKind, VerificationStatus, canonical_obj,
+    to_canonical_json,
 };
 
 /// Number of radix buckets in every sealed set (`ARCHITECTURE.md:90`).
@@ -271,6 +272,44 @@ pub fn hash_rollback_request(args: &RollbackArgs, actor: &str) -> [u8; 32] {
     hash_domain("engram.v1.request", &val)
 }
 
+/// Computes canonical semantic request digest for `handoff_save`.
+#[must_use]
+pub fn hash_handoff_save_request(args: &HandoffSaveArgs) -> [u8; 32] {
+    let opt_s = |v: &Option<String>| {
+        v.as_ref()
+            .map_or(CanonicalValue::Null, |s| CanonicalValue::String(s.clone()))
+    };
+    let arr = |xs: &[String]| {
+        CanonicalValue::Array(
+            xs.iter()
+                .map(|s| CanonicalValue::String(s.clone()))
+                .collect(),
+        )
+    };
+    let val = canonical_obj([
+        ("branch", opt_s(&args.branch)),
+        ("completed", arr(&args.completed)),
+        ("harness", opt_s(&args.harness)),
+        ("model", opt_s(&args.model)),
+        ("nextSteps", arr(&args.next_steps)),
+        ("op", CanonicalValue::String("handoff_save".to_owned())),
+        ("openQuestions", arr(&args.open_questions)),
+        ("session", opt_s(&args.session)),
+        ("story", opt_s(&args.story)),
+        ("summary", CanonicalValue::String(args.summary.clone())),
+        ("supersedesId", opt_s(&args.supersedes_id)),
+        (
+            "tokenCount",
+            args.token_count.map_or(CanonicalValue::Null, |n| {
+                CanonicalValue::Int(i64::try_from(n).unwrap_or(i64::MAX))
+            }),
+        ),
+        ("touchedFiles", arr(&args.touched_files)),
+        ("verification", opt_s(&args.verification)),
+    ]);
+    hash_domain("engram.v1.request.handoff_save", &val)
+}
+
 /// Snapshot preimage fields (`ARCHITECTURE.md:101`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotPreimage {
@@ -358,6 +397,7 @@ fn change_to_canonical(c: &ChangeOp) -> CanonicalValue {
             ("type", CanonicalValue::String("memory.restore".to_owned())),
         ]),
         ChangeOp::TicketPut { .. } => ticket_put_canonical(c),
+        ChangeOp::TicketPatch { .. } => ticket_patch_canonical(c),
         ChangeOp::TicketArchive { id } => canonical_obj([
             ("id", CanonicalValue::String(id.clone())),
             ("type", CanonicalValue::String("ticket.archive".to_owned())),
@@ -488,6 +528,52 @@ fn ticket_put_canonical(c: &ChangeOp) -> CanonicalValue {
         ),
         ("title", CanonicalValue::String(title.clone())),
         ("type", CanonicalValue::String("ticket.put".to_owned())),
+    ])
+}
+
+fn ticket_patch_canonical(c: &ChangeOp) -> CanonicalValue {
+    let ChangeOp::TicketPatch {
+        id,
+        title,
+        status,
+        priority,
+        owner,
+        acceptance,
+    } = c
+    else {
+        return CanonicalValue::Null;
+    };
+    canonical_obj([
+        (
+            "acceptance",
+            acceptance
+                .as_ref()
+                .map_or(CanonicalValue::Null, |s| CanonicalValue::String(s.clone())),
+        ),
+        ("id", CanonicalValue::String(id.clone())),
+        (
+            "owner",
+            owner
+                .as_ref()
+                .map_or(CanonicalValue::Null, |s| CanonicalValue::String(s.clone())),
+        ),
+        (
+            "priority",
+            priority.map_or(CanonicalValue::Null, |p| CanonicalValue::Int(i64::from(p))),
+        ),
+        (
+            "status",
+            status.map_or(CanonicalValue::Null, |s| {
+                CanonicalValue::String(s.as_str().to_owned())
+            }),
+        ),
+        (
+            "title",
+            title
+                .as_ref()
+                .map_or(CanonicalValue::Null, |s| CanonicalValue::String(s.clone())),
+        ),
+        ("type", CanonicalValue::String("ticket.patch".to_owned())),
     ])
 }
 

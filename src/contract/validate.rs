@@ -7,15 +7,19 @@ use crate::contract::json::{
 };
 use crate::contract::requests::{
     ActivityArgs, BootArgs, ChangeOp, ClaimArgs, ClaimsArgs, CommitArgs, DecayArgs, DiffArgs,
-    HeartbeatArgs, HistoryArgs, IndexArgs, InspectArgs, MemorySearchArgs, OperationV1, OutlineArgs,
-    ReadyArgs, RecallArgs, ReleaseArgs, ReleaseClaimSpec, RequestBudget, RequestV1, RollbackArgs,
+    HandoffArgs, HandoffSaveArgs, HeartbeatArgs, HistoryArgs, IndexArgs, InspectArgs,
+    MemorySearchArgs, OperationV1, OutlineArgs, ReadyArgs, RecallArgs, ReleaseArgs,
+    ReleaseClaimSpec, RequestBudget, RequestV1, RollbackArgs,
 };
 use crate::contract::types::{
-    DomainError, ErrorCode, EvidenceRef, InspectKind, InspectView, MAX_CHANGES_PER_COMMIT,
-    MAX_MEMORY_LINKS, MemoryKind, StoryStatus, TicketKind, WIRE_VERSION, limits,
+    DEFAULT_OUTLINE_LIMIT, DomainError, ErrorCode, EvidenceRef, InspectKind, InspectView,
+    MAX_CHANGES_PER_COMMIT, MAX_MEMORY_LINKS, MemoryKind, WIRE_VERSION, limits,
     parse_nonneg_decimal_id, parse_positive_decimal_id, parse_utc_timestamp, validate_limit,
-    validate_logical_id, validate_relative_path, validate_sha256_hex, validate_tagged_blob,
-    validate_text, validate_uuid,
+    validate_limit_with_default, validate_logical_id, validate_relative_path, validate_sha256_hex,
+    validate_tagged_blob, validate_text, validate_uuid,
+};
+use crate::contract::validate_v11::{
+    validate_handoff, validate_handoff_save, validate_ticket_patch, validate_ticket_put,
 };
 
 /// Decodes raw UTF-8 JSON bytes into a strictly validated `RequestV1`.
@@ -184,6 +188,13 @@ fn decode_operation(op_name: &str, args_val: CanonicalValue) -> Result<Operation
         "inspect" => Ok(OperationV1::Inspect(parse_args::<InspectArgs>(
             sv, "inspect",
         )?)),
+        "handoff" => Ok(OperationV1::Handoff(parse_args::<HandoffArgs>(
+            sv, "handoff",
+        )?)),
+        "handoff_save" => Ok(OperationV1::HandoffSave(parse_args::<HandoffSaveArgs>(
+            sv,
+            "handoff_save",
+        )?)),
         _ => Err(DomainError::new(
             ErrorCode::InvalidInput,
             "unknown operation name",
@@ -270,6 +281,8 @@ pub fn validate_request(mut req: RequestV1) -> Result<RequestV1, DomainError> {
         OperationV1::Claims(a) => validate_claims(a)?,
         OperationV1::Activity(a) => validate_activity(a)?,
         OperationV1::Inspect(a) => validate_inspect(a)?,
+        OperationV1::Handoff(a) => validate_handoff(a)?,
+        OperationV1::HandoffSave(a) => validate_handoff_save(a)?,
     }
     Ok(req)
 }
@@ -352,7 +365,7 @@ fn validate_recall(a: &RecallArgs) -> Result<(), DomainError> {
 
 fn validate_outline(a: &OutlineArgs) -> Result<(), DomainError> {
     validate_relative_path(&a.path, "path")?;
-    validate_limit(a.limit)?;
+    validate_limit_with_default(a.limit, DEFAULT_OUTLINE_LIMIT)?;
     Ok(())
 }
 
@@ -365,7 +378,9 @@ fn validate_index(a: &IndexArgs) -> Result<(), DomainError> {
 
 fn validate_commit(a: &mut CommitArgs) -> Result<(), DomainError> {
     validate_sha256_hex(&a.expect_head, "expectHead")?;
-    a.request_id = validate_uuid(&a.request_id, "requestId")?;
+    if !a.dry_run || !a.request_id.is_empty() {
+        a.request_id = validate_uuid(&a.request_id, "requestId")?;
+    }
     validate_text(&a.message, "message", limits::TEXT_OR_MESSAGE, false, true)?;
     if let Some(actor) = &a.actor {
         validate_text(actor, "actor", limits::SHORT_LABEL, false, true)?;
@@ -400,6 +415,7 @@ fn validate_change_op(change: &ChangeOp) -> Result<(), DomainError> {
         | ChangeOp::MemoryRestore { id }
         | ChangeOp::TicketArchive { id } => validate_logical_id(id, "id"),
         ChangeOp::TicketPut { .. } => validate_ticket_put(change),
+        ChangeOp::TicketPatch { .. } => validate_ticket_patch(change),
         ChangeOp::EdgeAdd { story, requires } | ChangeOp::EdgeRemove { story, requires } => {
             validate_logical_id(story, "edge.story")?;
             validate_logical_id(requires, "edge.requires")?;
@@ -455,76 +471,6 @@ fn validate_memory_put(change: &ChangeOp) -> Result<(), DomainError> {
     }
     for rev in contradicts {
         validate_sha256_hex(rev, "memory.contradicts")?;
-    }
-    Ok(())
-}
-
-fn validate_ticket_put(change: &ChangeOp) -> Result<(), DomainError> {
-    let ChangeOp::TicketPut {
-        id,
-        kind,
-        title,
-        epic,
-        status,
-        priority,
-        owner,
-        acceptance,
-    } = change
-    else {
-        return Ok(());
-    };
-    validate_logical_id(id, "ticket.id")?;
-    validate_text(title, "ticket.title", limits::TITLE, false, true)?;
-    match kind {
-        TicketKind::Epic => {
-            if epic.is_some()
-                || status.is_some()
-                || priority.is_some()
-                || owner.is_some()
-                || acceptance.is_some()
-            {
-                return Err(DomainError::new(
-                    ErrorCode::InvalidInput,
-                    "epics cannot carry epic, status, priority, owner, or acceptance",
-                ));
-            }
-        }
-        TicketKind::Story => {
-            let epic_id = epic
-                .as_deref()
-                .ok_or_else(|| DomainError::new(ErrorCode::InvalidInput, "story requires epic"))?;
-            validate_logical_id(epic_id, "ticket.epic")?;
-            let st = status.ok_or_else(|| {
-                DomainError::new(ErrorCode::InvalidInput, "story requires status")
-            })?;
-            let prio = priority.ok_or_else(|| {
-                DomainError::new(ErrorCode::InvalidInput, "story requires priority")
-            })?;
-            if prio > 3 {
-                return Err(DomainError::new(
-                    ErrorCode::InvalidInput,
-                    "story priority must be in 0..=3",
-                ));
-            }
-            if let Some(own) = owner {
-                validate_text(own, "ticket.owner", limits::SHORT_LABEL, false, true)?;
-            }
-            if let Some(acc) = acceptance {
-                validate_text(acc, "ticket.acceptance", limits::ACCEPTANCE, true, true)?;
-            }
-            if st == StoryStatus::Doing && owner.is_none() {
-                return Err(DomainError::new(
-                    ErrorCode::InvalidTransition,
-                    "doing story requires owner",
-                ));
-            }
-            if st == StoryStatus::Done && acceptance.is_none() {
-                return Err(DomainError::new(
-                    ErrorCode::InvalidTransition,
-                    "done story requires acceptance notes",
-                ));
-            }
-        }
     }
     Ok(())
 }

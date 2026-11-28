@@ -11,7 +11,7 @@ use serde_json::json;
 
 use crate::app::{AppDispatcher, Capabilities, Clock, SystemClock};
 use crate::contract::{
-    ChangeOp, DomainError, EnvelopeOk, ErrorCode, MAX_INPUT_BYTES, WIRE_VERSION,
+    ChangeOp, DomainError, EnvelopeOk, ErrorCode, HandoffSaveArgs, MAX_INPUT_BYTES, WIRE_VERSION,
     canonical_to_serde_value, encode_envelope_with_lf, format_error_envelope,
     parse_positive_decimal_id, parse_strict_json,
 };
@@ -109,6 +109,24 @@ pub fn read_commit_changes_stdin(empty_flag: bool) -> Result<Vec<ChangeOp>, Doma
         DomainError::new(
             ErrorCode::InvalidInput,
             "stdin changes must be a JSON array of valid change objects",
+        )
+    })
+}
+
+/// Reads a full `HandoffSaveArgs` JSON object from stdin for `engram handoff-save --stdin`.
+pub fn read_handoff_save_stdin() -> Result<HandoffSaveArgs, DomainError> {
+    let bytes = read_bounded_stdin()?;
+    let ast = parse_strict_json(&bytes).map_err(|_| {
+        DomainError::new(
+            ErrorCode::InvalidInput,
+            "stdin handoff must be valid strict JSON (no duplicate keys, depth <= 12)",
+        )
+    })?;
+    let val = canonical_to_serde_value(&ast);
+    serde_json::from_value::<HandoffSaveArgs>(val).map_err(|_| {
+        DomainError::new(
+            ErrorCode::InvalidInput,
+            "stdin handoff must be a valid handoff_save JSON object",
         )
     })
 }

@@ -223,10 +223,10 @@ fn load_activity_events_tx(
     fetch_limit: i64,
 ) -> Result<Vec<ActivityEventItem>, DomainError> {
     let sql = if story_filter.is_some() {
-        "SELECT event_id, kind, at, snapshot, story, epoch, claim_id, run, turn, session, harness, model, worktree, expires_at
+        "SELECT event_id, kind, at, snapshot, story, epoch, claim_id, run, turn, session, harness, model, worktree, expires_at, last_heartbeat_at, beat_count
          FROM activity_events WHERE event_id > ?1 AND story = ?2 ORDER BY event_id ASC LIMIT ?3"
     } else {
-        "SELECT event_id, kind, at, snapshot, story, epoch, claim_id, run, turn, session, harness, model, worktree, expires_at
+        "SELECT event_id, kind, at, snapshot, story, epoch, claim_id, run, turn, session, harness, model, worktree, expires_at, last_heartbeat_at, beat_count
          FROM activity_events WHERE event_id > ?1 ORDER BY event_id ASC LIMIT ?2"
     };
     let mut stmt = conn
@@ -263,6 +263,8 @@ fn decode_activity_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ActivityEventI
     let model: Option<String> = r.get(11)?;
     let worktree: Option<String> = r.get(12)?;
     let expires_at: Option<i64> = r.get(13)?;
+    let last_heartbeat_at: Option<i64> = r.get(14)?;
+    let beat_count: Option<i64> = r.get(15)?;
     Ok(ActivityEventItem {
         event_id: event_id.to_string(),
         kind,
@@ -278,5 +280,7 @@ fn decode_activity_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ActivityEventI
         model,
         worktree,
         expires_at: expires_at.map(format_utc_timestamp),
+        last_heartbeat_at: last_heartbeat_at.map(format_utc_timestamp),
+        beat_count: beat_count.and_then(|v| u64::try_from(v).ok()),
     })
 }
