@@ -17,18 +17,23 @@ pub const DEFAULT_HANDOFF_LIMIT: usize = 5;
 /// Maximum page limit allowed on the wire.
 pub const MAX_LIST_LIMIT: usize = 100;
 /// Maximum changes per atomic commit.
-pub const MAX_CHANGES_PER_COMMIT: usize = 64;
+pub const MAX_CHANGES_PER_COMMIT: usize = 256;
 /// Maximum `supersedes` + `contradicts` links per memory revision.
 pub const MAX_MEMORY_LINKS: usize = 4;
 
-/// Wire and storage UTF-8 byte limits (`ARCHITECTURE.md:57`).
+/// Wire and storage UTF-8 byte limits (`ARCHITECTURE.md:57` & v1.2 amendments).
 pub mod limits {
     pub const LOGICAL_ID: usize = 64;
     pub const SHORT_LABEL: usize = 64;
     pub const SESSION_FIELD: usize = 128;
     pub const TITLE: usize = 160;
-    pub const TEXT_OR_MESSAGE: usize = 512;
-    pub const ACCEPTANCE: usize = 1_024;
+    pub const COMMIT_MESSAGE: usize = 512;
+    pub const MEMORY_TEXT: usize = 4_096;
+    pub const ACCEPTANCE: usize = 4_096;
+    pub const HANDOFF_SUMMARY: usize = 4_096;
+    pub const HANDOFF_VERIFICATION: usize = 2_048;
+    pub const HANDOFF_NOTES: usize = 16_384;
+    pub const HANDOFF_ITEM: usize = 512;
     pub const PATH: usize = 1_024;
     pub const SYMBOL_NAME: usize = 256;
     pub const SIGNATURE: usize = 512;

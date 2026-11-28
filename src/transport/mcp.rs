@@ -1,7 +1,7 @@
 //! Stdio MCP `2025-06-18` server bound to one registered root (`ARCHITECTURE.md:61, 67`).
 //!
 //! Handles `initialize`, `notifications/initialized`, `ping`, paged `tools/list`, and `tools/call`.
-//! Enforces 64 KiB frame cap (including trailing LF), strict newline framing, 64-byte non-null RPC
+//! Enforces 2 MiB frame cap (including trailing LF), strict newline framing, 64-byte non-null RPC
 //! ID cap, duplicate-key rejection, session initialization handshake, one in-flight call, and
 //! returns the exact CLI envelope without LF as a single `text` item.
 
@@ -20,8 +20,8 @@ use crate::transport::mcp_schemas::{enabled_tool_specs, resolve_enabled_tool_op}
 /// MCP protocol version negotiated with clients.
 pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 
-/// Maximum serialized stdio JSON-RPC frame size including trailing LF (64 KiB).
-pub const MAX_MCP_FRAME_BYTES: usize = 65_536;
+/// Maximum serialized stdio JSON-RPC frame size including trailing LF (2 MiB).
+pub const MAX_MCP_FRAME_BYTES: usize = 2_097_152;
 
 /// Maximum serialized JSON-RPC `id` length (64 bytes).
 pub const MAX_RPC_ID_BYTES: usize = 64;
@@ -58,11 +58,11 @@ pub fn run_stdio_loop<R: BufRead, W: Write>(
         if n == 0 {
             break;
         }
-        // Reject frames exceeding 64 KiB (including trailing LF) or unterminated EOF framing loss.
+        // Reject frames exceeding 2 MiB (including trailing LF) or unterminated EOF framing loss.
         if n > MAX_MCP_FRAME_BYTES {
             write_rpc_frame(
                 &mut writer,
-                &rpc_error(Value::Null, -32600, "Frame exceeds 64 KiB limit"),
+                &rpc_error(Value::Null, -32600, "Frame exceeds 2 MiB limit"),
             )?;
             break;
         }
@@ -92,7 +92,7 @@ pub fn handle_mcp_frame_with_state(
     raw: &[u8],
 ) -> Option<Value> {
     if raw.len() > MAX_INPUT_BYTES {
-        return Some(rpc_error(Value::Null, -32600, "Frame exceeds 64 KiB limit"));
+        return Some(rpc_error(Value::Null, -32600, "Frame exceeds 2 MiB limit"));
     }
     let ast = match parse_strict_json(raw) {
         Ok(v) => v,
@@ -361,7 +361,7 @@ fn write_rpc_frame<W: Write>(writer: &mut W, payload: &Value) -> Result<(), std:
     });
     bytes.push(b'\n');
     if bytes.len() > MAX_MCP_FRAME_BYTES {
-        let fallback = b"{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,\"message\":\"Response frame exceeds 64 KiB cap\"}}\n";
+        let fallback = b"{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,\"message\":\"Response frame exceeds 2 MiB cap\"}}\n";
         writer.write_all(fallback)?;
         return writer.flush();
     }
