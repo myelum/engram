@@ -8,7 +8,7 @@ use crate::contract::{
     decode_cursor, encode_envelope_with_lf, fits, format_utc_timestamp, parse_nonneg_decimal_id,
     validate_limit,
 };
-use crate::core::activity::compute_claim_state;
+use crate::core::activity::{ClaimActivityCounts, compute_claim_state};
 use crate::store::activity_store::decode_claim_row;
 use crate::store::ledger::{LedgerStore, load_current_epoch_tx};
 use crate::store::ledger_read::{digest_filter, pack_paged_list};
@@ -283,4 +283,36 @@ fn decode_activity_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ActivityEventI
         last_heartbeat_at: last_heartbeat_at.map(format_utc_timestamp),
         beat_count: beat_count.and_then(|v| u64::try_from(v).ok()),
     })
+}
+
+/// Aggregates lifetime claim transition counts from `activity_events` for `engram status`.
+pub fn load_claim_activity_counts_tx(
+    conn: &Connection,
+) -> Result<ClaimActivityCounts, DomainError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT kind, COUNT(*) FROM activity_events
+             WHERE kind IN ('claimed', 'released', 'revoked', 'expired')
+             GROUP BY kind",
+        )
+        .map_err(|e| {
+            crate::store::map_sqlite_read_err(&e, "failed preparing claim health query")
+        })?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+        .map_err(|e| crate::store::map_sqlite_read_err(&e, "failed running claim health query"))?;
+    let mut counts = ClaimActivityCounts::default();
+    for row in rows {
+        let (kind, n) =
+            row.map_err(|e| crate::store::map_sqlite_read_err(&e, "claim health decode failed"))?;
+        let count = u64::try_from(n).unwrap_or(0);
+        match kind.as_str() {
+            "claimed" => counts.claimed = count,
+            "released" => counts.released = count,
+            "revoked" => counts.revoked = count,
+            "expired" => counts.expired = count,
+            _ => {}
+        }
+    }
+    Ok(counts)
 }

@@ -306,6 +306,12 @@ pub fn count_open_handoffs_tx(conn: &Connection, epoch: i64) -> Result<u64, Doma
     Ok(u64::try_from(n).unwrap_or(0))
 }
 
+/// Returns the UTC unix timestamp of the most recent handoff record for `engram status`.
+pub fn latest_handoff_at_tx(conn: &Connection) -> Result<Option<i64>, DomainError> {
+    conn.query_row("SELECT MAX(created_at) FROM handoffs", [], |r| r.get(0))
+        .map_err(|e| map_sqlite_read_err(&e, "failed querying latest handoff timestamp"))
+}
+
 fn verify_handoff_links_tx(
     tx: &Transaction<'_>,
     ticket_set: &[u8; 32],

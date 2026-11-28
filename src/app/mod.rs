@@ -125,6 +125,17 @@ impl AppDispatcher {
         })
     }
 
+    /// Shared access to the bound worktree `SourceEngine` for CLI source helpers.
+    #[must_use]
+    pub fn source(&self) -> &SourceEngine {
+        &self.source
+    }
+
+    /// Reads the live HEAD snapshot lowercase SHA-256 hex digest from the ledger.
+    pub fn head_hash(&self) -> Result<String, DomainError> {
+        self.ledger()?.head_hash()
+    }
+
     /// Dispatches one validated `RequestV1` through the single canonical execution path.
     pub fn dispatch(&mut self, req: RequestV1) -> DispatchResult {
         if req.op.requires_write() && !self.caps.allow_write {

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::contract::{
     Coverage, DEFAULT_OUTLINE_LIMIT, DomainError, EffectiveBudget, ErrorCode, EvidenceFreshness,
-    OutlineArgs, SkippedCounts, validate_limit_with_default,
+    EvidenceRef, OutlineArgs, SkippedCounts, validate_limit_with_default, validate_relative_path,
 };
 use crate::source::cursors::{
     empty_partial_recall, read_live_with_retry, validate_blob_cursor, verify_live_blob,
@@ -98,6 +98,43 @@ impl SourceEngine {
             Err(FileSkipReason::Missing) => EvidenceFreshness::Missing,
             Err(_) => EvidenceFreshness::Unknown,
         }
+    }
+
+    /// Resolves and verifies a live source evidence reference (`rel_path`, 1-based inclusive
+    /// `start_line..=end_line`) under root confinement and ignore policy, returning the exact
+    /// OS path spelling, line-span symbol label, and live Git working blob hash.
+    pub fn resolve_evidence(
+        &self,
+        rel_path: &str,
+        start_line: u32,
+        end_line: u32,
+    ) -> Result<EvidenceRef, DomainError> {
+        validate_relative_path(rel_path, "evidence.path")?;
+        if start_line == 0 || end_line < start_line {
+            return Err(DomainError::new(
+                ErrorCode::InvalidInput,
+                "evidence line range must be 1-based with start <= end",
+            ));
+        }
+        let policy = Some(self.git.common_dir.as_deref());
+        let read = read_confined_file(&self.root, rel_path, true, policy)
+            .map_err(map_evidence_skip_reason)?;
+        let total_lines = count_text_lines(&read.bytes);
+        if total_lines == 0 || usize::try_from(end_line).unwrap_or(usize::MAX) > total_lines {
+            return Err(DomainError::new(
+                ErrorCode::InvalidInput,
+                format!(
+                    "evidence line range {start_line}-{end_line} is out of bounds for {} ({total_lines} lines)",
+                    read.path_key
+                ),
+            ));
+        }
+        let blob = hash_working_blob(self.git.blob_alg, &read.bytes);
+        Ok(EvidenceRef {
+            path: read.path_key,
+            symbol: Some(format!("L{start_line}-L{end_line}")),
+            blob,
+        })
     }
 
     /// Executes `outline`: verified symbol outline for one file in source order.
@@ -428,6 +465,41 @@ impl SourceEngine {
                 )
             }
             CacheOpenResult::NeedsRebuild => Ok(CacheOpenResult::NeedsRebuild),
+        }
+    }
+}
+
+fn count_text_lines(bytes: &[u8]) -> usize {
+    if bytes.is_empty() {
+        return 0;
+    }
+    let newlines = bytes.iter().filter(|&&b| b == b'\n').count();
+    if bytes.last() == Some(&b'\n') {
+        newlines
+    } else {
+        newlines.saturating_add(1)
+    }
+}
+
+fn map_evidence_skip_reason(reason: FileSkipReason) -> DomainError {
+    match reason {
+        FileSkipReason::Missing => DomainError::new(ErrorCode::NotFound, "evidence file not found"),
+        FileSkipReason::TooLarge => {
+            DomainError::new(ErrorCode::InvalidInput, "evidence file exceeds 1 MiB limit")
+        }
+        FileSkipReason::NonUtf8 => {
+            DomainError::new(ErrorCode::InvalidInput, "evidence file must be valid UTF-8")
+        }
+        FileSkipReason::Denied => DomainError::new(
+            ErrorCode::PermissionDenied,
+            "evidence path is denied by root confinement or ignore policy",
+        ),
+        FileSkipReason::Raced => DomainError::new(
+            ErrorCode::Busy,
+            "evidence file changed during verification; retry",
+        ),
+        FileSkipReason::Secret | FileSkipReason::ParseError | FileSkipReason::Unsupported => {
+            DomainError::new(ErrorCode::InvalidInput, "evidence file cannot be verified")
         }
     }
 }
