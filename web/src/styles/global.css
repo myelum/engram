@@ -88,6 +88,8 @@ button {
   inset: 0;
   z-index: var(--z-stage);
   pointer-events: none;
+  contain: strict;
+  will-change: transform;
   background-color: var(--bg-void);
   overflow: hidden;
 }
@@ -119,15 +121,15 @@ button {
   background: radial-gradient(circle at 58% 48%, transparent 34%, var(--vignette) 100%);
 }
 
-/* Floating Glass Top Navigation */
+/* Floating Top Navigation (matte obsidian / warm mineral, zero backdrop-filter) */
 .top-nav {
   position: fixed;
   top: 0;
   inset-inline: 0;
   z-index: var(--z-nav);
   background: var(--bg-nav);
-  backdrop-filter: blur(20px) saturate(140%);
   border-bottom: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-chip);
   padding-inline: max(var(--gutter), env(safe-area-inset-left));
 }
 
@@ -220,7 +222,7 @@ button {
 }
 
 .nav-status-dot--live {
-  background: var(--accent);
+  background: var(--status-ok);
   animation: gentlePulse 3s ease-in-out infinite;
 }
 
@@ -243,11 +245,10 @@ button {
   border-color: var(--border-default);
 }
 
-/* Shared Glass Panel & Button Primitives */
+/* Shared Panel & Button Primitives */
 .glass-panel {
   background: var(--bg-glass);
-  backdrop-filter: blur(22px) saturate(135%);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-default);
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-glass);
 }

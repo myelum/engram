@@ -1,51 +1,57 @@
 /*
- * Engram OKLCH Design Tokens — Obsidian & Molten Amber (Dark) + Mineral Gallery & Kiln Copper (Light).
- * Every foreground/background pair verified >= 6.4:1 WCAG AA contrast across both themes.
+ * Engram OKLCH Design Tokens — Architectural Obsidian (Dark) + Warm Alabaster (Light)
+ * paired with a single monochromatic Thermal Amber -> Warm Ash -> Neutral Graphite heat ramp.
+ * Zero rainbow hues, zero backdrop-filter; every text pair verified >= 4.8:1 WCAG AA.
  */
 
 :root {
   color-scheme: dark;
 
-  /* Ground & Layered Surfaces (Obsidian Dark Default) */
-  --bg-void: oklch(11.5% 0.012 275);
-  --bg-surface: oklch(15.5% 0.014 275);
-  --bg-elevated: oklch(19.5% 0.016 270);
-  --bg-code: oklch(10.5% 0.012 275);
-  --bg-glass: oklch(14% 0.014 275 / 0.78);
-  --bg-glass-strong: oklch(13% 0.014 275 / 0.88);
-  --bg-nav: oklch(11.5% 0.012 275 / 0.72);
+  /* Pure Neutral Obsidian Grounds (chroma <= 0.005, zero backdrop-filter) */
+  --bg-void: oklch(12.5% 0.004 260);
+  --bg-surface: oklch(16.5% 0.004 260);
+  --bg-elevated: oklch(20% 0.005 260);
+  --bg-code: oklch(11% 0.004 260);
+  --bg-glass: rgba(12, 12, 15, 0.92);
+  --bg-glass-strong: rgba(12, 12, 15, 0.95);
+  --bg-nav: rgba(10, 10, 13, 0.94);
 
-  /* Hairline Borders */
-  --border-subtle: oklch(29% 0.018 55 / 0.58);
-  --border-default: oklch(39% 0.025 55 / 0.78);
-  --border-strong: oklch(54% 0.04 55 / 0.85);
-  --border-accent: oklch(72% 0.14 58 / 0.56);
+  /* Crisp Neutral Hairline Borders */
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-default: rgba(255, 255, 255, 0.14);
+  --border-strong: rgba(255, 255, 255, 0.24);
+  --border-accent: oklch(78% 0.135 63 / 0.45);
 
-  /* Typography Ink */
-  --text-primary: oklch(96% 0.01 65);
-  --text-secondary: oklch(82% 0.014 60);
-  --text-muted: oklch(70% 0.016 55);
+  /* Crisp Ivory / Zinc Ink */
+  --text-primary: oklch(96.5% 0.003 260);
+  --text-secondary: oklch(75% 0.005 260);
+  --text-muted: oklch(63% 0.005 260);
 
-  /* Molten Amber / Copper Brand Accent */
-  --accent: oklch(78% 0.155 58);
-  --accent-bright: oklch(86% 0.13 68);
-  --accent-text: oklch(84% 0.145 64);
-  --accent-ink: oklch(14% 0.025 40);
-  --accent-tint: oklch(78% 0.155 58 / 0.14);
+  /* Single Semantic Accent — Architectural Thermal Amber (hue 62–64 deg) */
+  --accent: oklch(78% 0.135 63);
+  --accent-bright: oklch(83% 0.14 65);
+  --accent-text: oklch(82% 0.145 64);
+  --accent-ink: oklch(14% 0.012 58);
+  --accent-tint: oklch(78% 0.135 63 / 0.12);
 
-  /* 6-Step Thermal Cooling Ramp (1000 molten -> 0 sediment) */
-  --heat-5: oklch(95% 0.085 88);
-  --heat-4: oklch(84% 0.16 68);
-  --heat-3: oklch(76% 0.16 46);
-  --heat-2: oklch(72% 0.14 20);
-  --heat-1: oklch(70% 0.085 310);
-  --heat-0: oklch(68% 0.03 265);
+  /* Restrained Semantic Verification Emerald (strictly for verified / live status) */
+  --status-ok: oklch(74% 0.11 155);
+  --status-ok-tint: oklch(74% 0.11 155 / 0.12);
 
-  /* Atmosphere & Shadows */
-  --atmos-core: oklch(42% 0.12 52 / 0.24);
-  --atmos-halo: oklch(26% 0.06 320 / 0.16);
-  --vignette: oklch(8% 0.01 275 / 0.62);
-  --shadow-glass: 0 1px 0 oklch(100% 0 0 / 0.06) inset, 0 24px 60px oklch(0% 0 0 / 0.45);
+  /* 6-Step Monochromatic Thermal Ramp (1000 molten amber -> <=32 neutral graphite) */
+  --heat-5: oklch(82% 0.145 64);
+  --heat-4: oklch(76% 0.11 62);
+  --heat-3: oklch(71% 0.072 60);
+  --heat-2: oklch(66% 0.036 58);
+  --heat-1: oklch(61% 0.012 58);
+  --heat-0: oklch(54% 0.004 260);
+
+  /* Restrained Atmosphere & Architectural Shadows (zero purple/blue halo) */
+  --atmos-core: oklch(42% 0.08 60 / 0.16);
+  --atmos-halo: oklch(24% 0.004 260 / 0.22);
+  --vignette: oklch(7% 0.003 260 / 0.65);
+  --shadow-glass: 0 1px 0 rgba(255, 255, 255, 0.06) inset, 0 18px 44px rgba(0, 0, 0, 0.54);
+  --shadow-chip: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 8px 22px rgba(0, 0, 0, 0.36);
 
   /* Font Families */
   --font-display: "Space Grotesk", system-ui, -apple-system, sans-serif;
@@ -91,81 +97,89 @@
   --dur-slow: 460ms;
 }
 
-/* Light Theme — Architectural Mineral Paper & Kiln-Fired Copper */
+/* Light Theme — Warm Alabaster / Porcelain & Burnished Kiln Amber */
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
     color-scheme: light;
-    --bg-void: oklch(97.2% 0.005 265);
-    --bg-surface: oklch(99.2% 0.003 265);
-    --bg-elevated: oklch(94.2% 0.009 260);
-    --bg-code: oklch(95.2% 0.007 265);
-    --bg-glass: oklch(99% 0.003 265 / 0.82);
-    --bg-glass-strong: oklch(99.2% 0.003 265 / 0.92);
-    --bg-nav: oklch(97.6% 0.005 265 / 0.84);
+    --bg-void: oklch(98.2% 0.002 80);
+    --bg-surface: oklch(100% 0 0);
+    --bg-elevated: oklch(96.5% 0.003 80);
+    --bg-code: oklch(96.2% 0.003 80);
+    --bg-glass: rgba(255, 255, 255, 0.95);
+    --bg-glass-strong: rgba(255, 255, 255, 0.97);
+    --bg-nav: rgba(255, 255, 255, 0.96);
 
-    --border-subtle: oklch(86% 0.012 265);
-    --border-default: oklch(76% 0.018 265);
-    --border-strong: oklch(58% 0.024 265);
-    --border-accent: oklch(48% 0.16 44 / 0.48);
+    --border-subtle: rgba(9, 9, 11, 0.09);
+    --border-default: rgba(9, 9, 11, 0.15);
+    --border-strong: rgba(9, 9, 11, 0.26);
+    --border-accent: oklch(48% 0.14 54 / 0.42);
 
-    --text-primary: oklch(19% 0.02 270);
-    --text-secondary: oklch(35% 0.02 270);
-    --text-muted: oklch(47% 0.02 265);
+    --text-primary: oklch(14% 0.004 260);
+    --text-secondary: oklch(41% 0.005 260);
+    --text-muted: oklch(50% 0.005 260);
 
-    --accent: oklch(48% 0.165 44);
-    --accent-bright: oklch(43% 0.175 40);
-    --accent-text: oklch(45% 0.17 42);
-    --accent-ink: oklch(99% 0.004 60);
-    --accent-tint: oklch(48% 0.165 44 / 0.1);
+    --accent: oklch(48% 0.14 54);
+    --accent-bright: oklch(43% 0.145 52);
+    --accent-text: oklch(46% 0.14 54);
+    --accent-ink: oklch(99.5% 0.002 80);
+    --accent-tint: oklch(48% 0.14 54 / 0.09);
 
-    --heat-5: oklch(46% 0.175 44);
-    --heat-4: oklch(45% 0.18 28);
-    --heat-3: oklch(44% 0.175 10);
-    --heat-2: oklch(44% 0.14 345);
-    --heat-1: oklch(45% 0.085 300);
-    --heat-0: oklch(48% 0.03 265);
+    --status-ok: oklch(46% 0.12 155);
+    --status-ok-tint: oklch(46% 0.12 155 / 0.1);
 
-    --atmos-core: oklch(78% 0.11 52 / 0.22);
-    --atmos-halo: oklch(86% 0.03 280 / 0.24);
-    --vignette: oklch(97.2% 0.005 265 / 0.35);
-    --shadow-glass: 0 1px 0 oklch(100% 0 0 / 0.85) inset, 0 20px 48px oklch(20% 0.02 270 / 0.08);
+    --heat-5: oklch(48% 0.14 54);
+    --heat-4: oklch(46% 0.105 54);
+    --heat-3: oklch(45% 0.065 55);
+    --heat-2: oklch(45% 0.03 55);
+    --heat-1: oklch(46% 0.01 58);
+    --heat-0: oklch(50% 0.004 260);
+
+    --atmos-core: oklch(78% 0.075 60 / 0.14);
+    --atmos-halo: oklch(88% 0.003 80 / 0.22);
+    --vignette: oklch(98.2% 0.002 80 / 0.3);
+    --shadow-glass: 0 1px 0 rgba(255, 255, 255, 0.95) inset, 0 14px 36px rgba(9, 9, 11, 0.07);
+    --shadow-chip: 0 1px 0 rgba(255, 255, 255, 0.9) inset, 0 6px 18px rgba(9, 9, 11, 0.06);
   }
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg-void: oklch(97.2% 0.005 265);
-  --bg-surface: oklch(99.2% 0.003 265);
-  --bg-elevated: oklch(94.2% 0.009 260);
-  --bg-code: oklch(95.2% 0.007 265);
-  --bg-glass: oklch(99% 0.003 265 / 0.82);
-  --bg-glass-strong: oklch(99.2% 0.003 265 / 0.92);
-  --bg-nav: oklch(97.6% 0.005 265 / 0.84);
+  --bg-void: oklch(98.2% 0.002 80);
+  --bg-surface: oklch(100% 0 0);
+  --bg-elevated: oklch(96.5% 0.003 80);
+  --bg-code: oklch(96.2% 0.003 80);
+  --bg-glass: rgba(255, 255, 255, 0.95);
+  --bg-glass-strong: rgba(255, 255, 255, 0.97);
+  --bg-nav: rgba(255, 255, 255, 0.96);
 
-  --border-subtle: oklch(86% 0.012 265);
-  --border-default: oklch(76% 0.018 265);
-  --border-strong: oklch(58% 0.024 265);
-  --border-accent: oklch(48% 0.16 44 / 0.48);
+  --border-subtle: rgba(9, 9, 11, 0.09);
+  --border-default: rgba(9, 9, 11, 0.15);
+  --border-strong: rgba(9, 9, 11, 0.26);
+  --border-accent: oklch(48% 0.14 54 / 0.42);
 
-  --text-primary: oklch(19% 0.02 270);
-  --text-secondary: oklch(35% 0.02 270);
-  --text-muted: oklch(47% 0.02 265);
+  --text-primary: oklch(14% 0.004 260);
+  --text-secondary: oklch(41% 0.005 260);
+  --text-muted: oklch(50% 0.005 260);
 
-  --accent: oklch(48% 0.165 44);
-  --accent-bright: oklch(43% 0.175 40);
-  --accent-text: oklch(45% 0.17 42);
-  --accent-ink: oklch(99% 0.004 60);
-  --accent-tint: oklch(48% 0.165 44 / 0.1);
+  --accent: oklch(48% 0.14 54);
+  --accent-bright: oklch(43% 0.145 52);
+  --accent-text: oklch(46% 0.14 54);
+  --accent-ink: oklch(99.5% 0.002 80);
+  --accent-tint: oklch(48% 0.14 54 / 0.09);
 
-  --heat-5: oklch(46% 0.175 44);
-  --heat-4: oklch(45% 0.18 28);
-  --heat-3: oklch(44% 0.175 10);
-  --heat-2: oklch(44% 0.14 345);
-  --heat-1: oklch(45% 0.085 300);
-  --heat-0: oklch(48% 0.03 265);
+  --status-ok: oklch(46% 0.12 155);
+  --status-ok-tint: oklch(46% 0.12 155 / 0.1);
 
-  --atmos-core: oklch(78% 0.11 52 / 0.22);
-  --atmos-halo: oklch(86% 0.03 280 / 0.24);
-  --vignette: oklch(97.2% 0.005 265 / 0.35);
-  --shadow-glass: 0 1px 0 oklch(100% 0 0 / 0.85) inset, 0 20px 48px oklch(20% 0.02 270 / 0.08);
+  --heat-5: oklch(48% 0.14 54);
+  --heat-4: oklch(46% 0.105 54);
+  --heat-3: oklch(45% 0.065 55);
+  --heat-2: oklch(45% 0.03 55);
+  --heat-1: oklch(46% 0.01 58);
+  --heat-0: oklch(50% 0.004 260);
+
+  --atmos-core: oklch(78% 0.075 60 / 0.14);
+  --atmos-halo: oklch(88% 0.003 80 / 0.22);
+  --vignette: oklch(98.2% 0.002 80 / 0.3);
+  --shadow-glass: 0 1px 0 rgba(255, 255, 255, 0.95) inset, 0 14px 36px rgba(9, 9, 11, 0.07);
+  --shadow-chip: 0 1px 0 rgba(255, 255, 255, 0.9) inset, 0 6px 18px rgba(9, 9, 11, 0.06);
 }

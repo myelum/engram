@@ -1,103 +1,35 @@
 /**
  * Act II — The Evolution (5-Stage Scroll-Driven Particle Choreography).
- * Pins cleanly on desktop viewports while scrolling morphs the 3D WebGL Engram Cortex across
- * `00 No Memory` -> `04 Engram v1.2`. Clickable stage pills `00`–`04` jump smoothly without
- * fighting scroll, and reduced-motion / mobile viewports switch seamlessly on click.
+ * Pins smoothly across `260vh` on desktop while scrolling morphs the GPU Engram Cortex across
+ * `00 No Memory` -> `04 Engram v1.2`. Features instant clickable stage pills `00`–`04` and a
+ * labeled step-tick progress footer integrating the active 3D geometry readout.
  */
 
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { type RefObject, useEffect, useRef, useState } from "react";
-import type { SceneDirector } from "../lib/cortex-engine.ts";
+import { Fragment, type RefObject } from "react";
 import { EVOLUTION_STAGES } from "../lib/showcase-data.ts";
 import { InlineCodeText } from "./InlineCodeText.tsx";
 
 type EvolutionActProps = {
-  readonly directorRef: RefObject<SceneDirector>;
+  readonly activeIndex: number;
+  readonly meterRef: RefObject<HTMLDivElement | null>;
   readonly reducedMotion: boolean;
-  readonly onStaticSceneChange: () => void;
+  readonly onSelectStage: (index: number) => void;
 };
 
 const MAX_STAGE = EVOLUTION_STAGES.length - 1;
 
 /** Renders the 5-stage pinned scroll-choreographed Evolution chamber. */
 export function EvolutionAct({
-  directorRef,
+  activeIndex,
+  meterRef,
   reducedMotion,
-  onStaticSceneChange,
+  onSelectStage,
 }: EvolutionActProps) {
-  const sectionRef = useRef<HTMLElement | null>(null);
-  const meterRef = useRef<HTMLDivElement | null>(null);
-  const [activeIndex, setActiveIndex] = useState(0);
-  const pinnedRef = useRef(false);
-
   const stage = EVOLUTION_STAGES[activeIndex] ?? EVOLUTION_STAGES[0];
-
-  useEffect(() => {
-    const el = sectionRef.current;
-    if (!el) return;
-
-    const mq = window.matchMedia("(min-width: 60rem) and (min-height: 40rem)");
-    const updatePinned = () => {
-      pinnedRef.current = !reducedMotion && mq.matches;
-    };
-    updatePinned();
-
-    let queued = false;
-    const syncFromScroll = () => {
-      queued = false;
-      if (!pinnedRef.current) return;
-      const rect = el.getBoundingClientRect();
-      const travel = Math.max(1, el.offsetHeight - window.innerHeight);
-      const raw = -rect.top / travel;
-      if (raw < -0.25 || raw > 1.25) return;
-      const clamped = Math.max(0, Math.min(1, raw));
-      const phase = clamped * MAX_STAGE;
-      directorRef.current.evolutionPhase = phase;
-      const nextIdx = Math.round(phase);
-      setActiveIndex((prev) => (prev === nextIdx ? prev : nextIdx));
-      meterRef.current?.style.setProperty("--evo-fill", clamped.toFixed(4));
-    };
-
-    const onScroll = () => {
-      if (!queued) {
-        queued = true;
-        window.requestAnimationFrame(syncFromScroll);
-      }
-    };
-
-    mq.addEventListener("change", updatePinned);
-    window.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("resize", updatePinned, { passive: true });
-    syncFromScroll();
-
-    return () => {
-      mq.removeEventListener("change", updatePinned);
-      window.removeEventListener("scroll", onScroll);
-      window.removeEventListener("resize", updatePinned);
-    };
-  }, [directorRef, reducedMotion]);
-
-  function jumpToStage(index: number) {
-    const clamped = Math.max(0, Math.min(MAX_STAGE, index));
-    const el = sectionRef.current;
-    directorRef.current.evolutionPhase = clamped;
-    setActiveIndex(clamped);
-    meterRef.current?.style.setProperty("--evo-fill", (clamped / MAX_STAGE).toFixed(4));
-
-    if (el && pinnedRef.current) {
-      const top = el.getBoundingClientRect().top + window.scrollY;
-      const travel = Math.max(1, el.offsetHeight - window.innerHeight);
-      const targetY = top + (clamped / MAX_STAGE) * travel;
-      window.scrollTo({ top: targetY, behavior: "smooth" });
-    } else if (reducedMotion) {
-      directorRef.current.act = "evolution";
-      onStaticSceneChange();
-    }
-  }
 
   return (
     <section
-      ref={sectionRef}
       id="evolution"
       className={`act-evolution ${reducedMotion ? "act-evolution--static" : ""}`}
       aria-labelledby="evolution-heading"
@@ -124,7 +56,7 @@ export function EvolutionAct({
                     aria-selected={isSelected}
                     aria-controls={`evo-panel-${item.id}`}
                     className={`stage-pill ${isSelected ? "stage-pill--active" : ""}`}
-                    onClick={() => jumpToStage(item.index)}
+                    onClick={() => onSelectStage(item.index)}
                   >
                     <span className="stage-pill__code mono">{item.code}</span>
                     <span className="stage-pill__label">{item.shortLabel}</span>
@@ -171,7 +103,7 @@ export function EvolutionAct({
                     type="button"
                     className="btn btn--ghost btn--sm"
                     disabled={activeIndex === 0}
-                    onClick={() => jumpToStage(activeIndex - 1)}
+                    onClick={() => onSelectStage(activeIndex - 1)}
                   >
                     <ChevronLeft size={14} aria-hidden="true" />
                     <span>Previous</span>
@@ -180,7 +112,7 @@ export function EvolutionAct({
                     type="button"
                     className="btn btn--ghost btn--sm"
                     disabled={activeIndex === MAX_STAGE}
-                    onClick={() => jumpToStage(activeIndex + 1)}
+                    onClick={() => onSelectStage(activeIndex + 1)}
                   >
                     <span>Next</span>
                     <ChevronRight size={14} aria-hidden="true" />
@@ -189,17 +121,49 @@ export function EvolutionAct({
                 </div>
               </article>
 
-              <div className="evolution-viewport-caption" aria-live="polite">
-                <div className="geometry-readout mono">
-                  <span className="geometry-readout__index">{stage.code}</span>
-                  <span>{stage.geometryLabel}</span>
-                </div>
-              </div>
+              <div aria-hidden="true" />
             </div>
           ) : null}
 
-          <div ref={meterRef} className="evolution-progress" aria-hidden="true">
-            <span className="evolution-progress__bar" />
+          <div className="evolution-footer">
+            <div className="evolution-footer__top">
+              <nav className="evolution-ticks" aria-label="Evolution progress ticks">
+                {EVOLUTION_STAGES.map((item, idx) => {
+                  const isCurrent = item.index === activeIndex;
+                  const isPassed = item.index < activeIndex;
+                  return (
+                    <Fragment key={item.id}>
+                      {idx > 0 ? (
+                        <span className="evolution-tick__sep mono" aria-hidden="true">
+                          ·
+                        </span>
+                      ) : null}
+                      <button
+                        type="button"
+                        className={`evolution-tick mono ${isCurrent ? "evolution-tick--active" : ""} ${isPassed ? "evolution-tick--passed" : ""}`}
+                        aria-current={isCurrent ? "step" : undefined}
+                        onClick={() => onSelectStage(item.index)}
+                      >
+                        <span>{item.code}</span>
+                        <span className="evolution-tick__label">{item.shortLabel}</span>
+                      </button>
+                    </Fragment>
+                  );
+                })}
+              </nav>
+
+              {stage ? (
+                <div className="geometry-readout mono" aria-live="polite">
+                  <span className="geometry-readout__dot" aria-hidden="true" />
+                  <span className="geometry-readout__index">{stage.code}</span>
+                  <span>{stage.geometryLabel}</span>
+                </div>
+              ) : null}
+            </div>
+
+            <div ref={meterRef} className="evolution-progress" aria-hidden="true">
+              <span className="evolution-progress__bar" />
+            </div>
           </div>
         </div>
       </div>

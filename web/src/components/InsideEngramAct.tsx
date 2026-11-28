@@ -61,7 +61,6 @@ export function InsideEngramAct({
   function enterChamber(id: ChamberId) {
     setEnteredChamber(id);
     directorRef.current.activeChamber = id;
-    directorRef.current.act = "inside";
     if (reducedMotion) onStaticSceneChange();
   }
 
