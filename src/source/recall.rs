@@ -310,8 +310,9 @@ impl SourceEngine {
             }
         }
 
+        let verify_start = Instant::now();
         let (pairs, last_examined_key, stopped_early) =
-            self.emit_verified_candidates(snap.candidates, start, skipped);
+            self.emit_verified_candidates(snap.candidates, verify_start, skipped);
         Ok(VerifiedRecallOutcome {
             pairs,
             last_examined_key,
@@ -378,7 +379,7 @@ impl SourceEngine {
     fn emit_verified_candidates(
         &self,
         candidates: Vec<SearchCandidate>,
-        start: Instant,
+        verify_start: Instant,
         skipped: &mut SkippedCounts,
     ) -> (Vec<(String, SymbolHit)>, Option<String>, bool) {
         let mut verified_blobs: BTreeMap<String, Result<String, FileSkipReason>> = BTreeMap::new();
@@ -389,7 +390,7 @@ impl SourceEngine {
             let path = &cand.symbol.path_key;
             let unverified = !verified_blobs.contains_key(path);
             let over_cap = verified_blobs.len() >= MAX_FILE_VALIDATIONS_PER_PAGE
-                || start.elapsed() >= L2_SERVICE_DEADLINE;
+                || (!verified_blobs.is_empty() && verify_start.elapsed() >= L2_SERVICE_DEADLINE);
             if unverified && over_cap {
                 skipped.discovery_limit += 1;
                 stopped_early = true;
@@ -590,4 +591,61 @@ pub(super) fn pack_blob_paged_recall(
             next_cursor,
         },
     )
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "unit test setup")]
+mod tests {
+    use std::fs;
+    use std::time::{Duration, Instant};
+
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::store::path_fs_identity;
+
+    #[test]
+    fn emit_verified_candidates_verifies_first_file_even_if_deadline_elapsed() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("repo");
+        fs::create_dir_all(root.join("src")).unwrap();
+        let file_path = root.join("src/lib.rs");
+        fs::write(&file_path, "pub fn demo() {}\n").unwrap();
+        let canon = fs::canonicalize(&root).unwrap();
+        let fs_id = path_fs_identity(&canon).unwrap();
+        let engine = SourceEngine::new(
+            canon,
+            tmp.path().join("cache.db"),
+            "p1".to_owned(),
+            "r1".to_owned(),
+            fs_id,
+        )
+        .unwrap();
+        let live_blob = verify_live_blob(&engine.root, &engine.git, "src/lib.rs").unwrap();
+        let cand = SearchCandidate {
+            exact_match: true,
+            bm25_score: f64::NEG_INFINITY,
+            symbol: CachedSymbolRow {
+                rowid: 1,
+                path_key: "src/lib.rs".to_owned(),
+                blob_id: live_blob,
+                parser_version: PARSER_VERSION,
+                kind: "fn".to_owned(),
+                is_call: false,
+                name: "demo".to_owned(),
+                enclosing_symbol: None,
+                signature: "pub fn demo()".to_owned(),
+                first_line: 1,
+                last_line: 1,
+                ordinal: 0,
+            },
+        };
+        let expired = Instant::now()
+            .checked_sub(Duration::from_secs(5))
+            .unwrap_or_else(Instant::now);
+        let mut skipped = SkippedCounts::default();
+        let (pairs, _, _) = engine.emit_verified_candidates(vec![cand], expired, &mut skipped);
+        assert_eq!(pairs.len(), 1, "first verified file must not be starved");
+        assert_eq!(pairs[0].1.name, "demo");
+    }
 }
