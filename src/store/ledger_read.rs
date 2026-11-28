@@ -8,10 +8,10 @@ use sha2::{Digest, Sha256};
 
 use crate::contract::{
     CursorPayload, DecayArgs, DecayData, DecayItem, DomainError, EffectiveBudget,
-    EnvelopeMeasurement, EnvelopeOk, ErrorCode, ErrorDetails, MemoryKind, MemorySearchArgs,
-    MemorySearchData, MemorySearchItem, MemorySetStatus, WIRE_VERSION, decode_cursor,
-    encode_cursor, encode_envelope_with_lf, fits, format_utc_timestamp, parse_utc_timestamp,
-    validate_limit,
+    EnvelopeMeasurement, EnvelopeOk, ErrorCode, ErrorDetails, MIN_BUDGET_BYTES, MIN_BUDGET_TOKENS,
+    MemoryKind, MemorySearchArgs, MemorySearchData, MemorySearchItem, MemorySetStatus,
+    WIRE_VERSION, decode_cursor, encode_cursor, encode_envelope_with_lf, fits,
+    format_utc_timestamp, parse_utc_timestamp, validate_limit,
 };
 use crate::core::heat::{compute_heat, floor_to_minute_secs};
 use crate::store::ledger::{
@@ -546,11 +546,11 @@ fn largest_fitting_prefix(
     Ok(best)
 }
 
-/// Builds a `BudgetTooSmall` error carrying exact token/byte retry hints.
+/// Builds a `BudgetTooSmall` error carrying retry hints clamped to wire budget floors.
 fn budget_too_small(meas: EnvelopeMeasurement, message: &str) -> DomainError {
     DomainError::new(ErrorCode::BudgetTooSmall, message).with_details(ErrorDetails {
-        needed_tokens: Some(meas.tokens),
-        needed_bytes: Some(meas.bytes),
+        needed_tokens: Some(meas.tokens.max(MIN_BUDGET_TOKENS)),
+        needed_bytes: Some(meas.bytes.max(MIN_BUDGET_BYTES)),
         ..ErrorDetails::default()
     })
 }

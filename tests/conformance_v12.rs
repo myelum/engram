@@ -1732,3 +1732,70 @@ fn v12_paged_list_exact_byte_boundaries_clipped_and_final_pages() {
     );
     assert_eq!(rc, 0, "neededBytes retry must converge: {retry}");
 }
+
+#[test]
+fn v12_paged_list_retry_hints_respect_wire_floors_through_dispatcher() {
+    // Byte-only overflow: token-cheap repetitive summary overflows the 512-byte floor cap.
+    let (_tmp, _p, _c, mut disp, _) = open_fixture(1_795_800_200);
+    let (r, rc) = send(
+        &mut disp,
+        json!({"v": 1, "op": "handoff_save", "args": {
+            "requestId": "12000000-0000-4000-8000-000000003001",
+            "summary": "a".repeat(360)
+        }}),
+    );
+    assert_eq!(rc, 0, "{r}");
+    let (err, rc) = send(
+        &mut disp,
+        json!({"v": 1, "op": "handoff", "args": {}, "budget": {"tokens": 32768, "bytes": 512}}),
+    );
+    assert_eq!(rc, 2, "{err}");
+    assert_eq!(err["error"]["code"], "budget_too_small");
+    let need_tok = err["error"]["details"]["neededTokens"].as_u64().unwrap();
+    let need_bytes = err["error"]["details"]["neededBytes"].as_u64().unwrap();
+    assert!(
+        need_tok >= MIN_BUDGET_TOKENS as u64,
+        "paged-list byte-only overflow suggested sub-floor neededTokens={need_tok}: {err}"
+    );
+    assert!(need_bytes > 512);
+    let retry = json!({"v": 1, "op": "handoff", "args": {}, "budget": {"tokens": need_tok, "bytes": need_bytes}});
+    let req = decode_and_validate_request(&serde_json::to_vec(&retry).unwrap()).unwrap();
+    let res = disp.dispatch(req);
+    assert_eq!(
+        res.exit_code, 0,
+        "paged-list retry hint rejected: {}",
+        res.json_with_lf
+    );
+
+    // Token-only overflow: dense punctuation summary overflows the 128-token floor cap.
+    let (_tmp2, _p2, _c2, mut disp2, _) = open_fixture(1_795_800_300);
+    let (r2, rc) = send(
+        &mut disp2,
+        json!({"v": 1, "op": "handoff_save", "args": {
+            "requestId": "12000000-0000-4000-8000-000000003002",
+            "summary": "!@#$%^&*()".repeat(16)
+        }}),
+    );
+    assert_eq!(rc, 0, "{r2}");
+    let (err2, rc) = send(
+        &mut disp2,
+        json!({"v": 1, "op": "handoff", "args": {}, "budget": {"tokens": 128, "bytes": 4096}}),
+    );
+    assert_eq!(rc, 2, "{err2}");
+    assert_eq!(err2["error"]["code"], "budget_too_small");
+    let need_tok2 = err2["error"]["details"]["neededTokens"].as_u64().unwrap();
+    let need_bytes2 = err2["error"]["details"]["neededBytes"].as_u64().unwrap();
+    assert!(need_tok2 > 128);
+    assert!(
+        need_bytes2 >= MIN_BUDGET_BYTES as u64,
+        "paged-list token-only overflow suggested sub-floor neededBytes={need_bytes2}: {err2}"
+    );
+    let retry2 = json!({"v": 1, "op": "handoff", "args": {}, "budget": {"tokens": need_tok2, "bytes": need_bytes2}});
+    let req2 = decode_and_validate_request(&serde_json::to_vec(&retry2).unwrap()).unwrap();
+    let res2 = disp2.dispatch(req2);
+    assert_eq!(
+        res2.exit_code, 0,
+        "paged-list token-only retry hint rejected: {}",
+        res2.json_with_lf
+    );
+}
