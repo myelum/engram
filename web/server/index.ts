@@ -1,33 +1,19 @@
 /**
- * Read-only Bun HTTP + SSE server for Engram Showcase & Agent Mission Control.
- * Serves the static Vite bundle alongside live GET/SSE telemetry from local Engram ledgers.
+ * Read-only Bun HTTP server for Engram's public product showcase (`engram.erzago.duckdns.org`).
+ * Serves the static Vite bundle alongside strictly safe aggregate telemetry (`/api/overview`,
+ * `/api/health`). Private Mission Control lives in Cockpit (`cockpit.erzago.duckdns.org/#engram`).
  */
 
 import { existsSync, statSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
-import { buildOverview, checkDataDirHealth, readAllProjects } from "./engram-reader.ts";
-import { isValidProjectSlug } from "./sanitize.ts";
-import type { ProjectDetailPayload, StreamSnapshotEvent } from "./types.ts";
+import { checkDataDirHealth, readPublicOverview } from "./engram-reader.ts";
 
 export type ServerConfig = {
   readonly host: string;
   readonly port: number;
   readonly dataDir: string;
   readonly distDir: string;
-  readonly pollIntervalMs?: number;
 };
-
-type SseSubscriber = {
-  readonly id: number;
-  readonly projectSlug: string | null;
-  readonly controller: ReadableStreamDefaultController<Uint8Array>;
-  lastSignature: string;
-  lastHeartbeatMs: number;
-};
-
-const MAX_SSE_CLIENTS = 100;
-const HEARTBEAT_MS = 15_000;
-const encoder = new TextEncoder();
 
 const MIME_TYPES: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",
@@ -63,27 +49,6 @@ function jsonResponse(payload: unknown, status = 200): Response {
   });
 }
 
-function encodeSseEvent(event: string, data: unknown): Uint8Array {
-  return encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}
-
-function selectDetail(
-  details: readonly ProjectDetailPayload[],
-  requestedSlug: string | null,
-): ProjectDetailPayload | null {
-  if (details.length === 0) return null;
-  if (!requestedSlug) return details[0] ?? null;
-  return details.find((d) => d.project.slug === requestedSlug) ?? details[0] ?? null;
-}
-
-function computeStreamSignature(event: StreamSnapshotEvent): string {
-  const overviewSig = event.overview.projects.map((p) => `${p.slug}:${p.versionHash}`).join("|");
-  const detailSig = event.detail
-    ? `${event.detail.project.slug}:${event.detail.versionHash}:${event.detail.activeClaims.length}`
-    : "none";
-  return `${overviewSig}#${detailSig}`;
-}
-
 function resolveStaticAsset(distRoot: string, pathname: string): string | null {
   if (pathname.includes("\0")) return null;
   const decoded = decodeURIComponent(pathname);
@@ -97,114 +62,9 @@ function resolveStaticAsset(distRoot: string, pathname: string): string | null {
   return null;
 }
 
-/** Creates and starts the read-only Engram HTTP & SSE server with clean teardown support. */
+/** Creates and starts the read-only public Engram showcase HTTP server. */
 export function createEngramServer(config: ServerConfig) {
   const distRoot = resolve(config.distDir);
-  const pollIntervalMs = config.pollIntervalMs ?? 1500;
-  const subscribers = new Map<number, SseSubscriber>();
-  let nextSubId = 1;
-  let pollTimer: ReturnType<typeof setInterval> | null = null;
-
-  function broadcastTick(): void {
-    if (subscribers.size === 0) return;
-    const nowSecs = Math.floor(Date.now() / 1000);
-    const nowMs = Date.now();
-    const details = readAllProjects(config.dataDir, nowSecs);
-    const overview = buildOverview(details, nowSecs);
-
-    for (const [id, sub] of subscribers) {
-      const detail = selectDetail(details, sub.projectSlug);
-      const payload: StreamSnapshotEvent = { serverTime: nowSecs, overview, detail };
-      const sig = computeStreamSignature(payload);
-      try {
-        if (sig !== sub.lastSignature) {
-          sub.lastSignature = sig;
-          sub.lastHeartbeatMs = nowMs;
-          sub.controller.enqueue(encodeSseEvent("snapshot", payload));
-        } else if (nowMs - sub.lastHeartbeatMs >= HEARTBEAT_MS) {
-          sub.lastHeartbeatMs = nowMs;
-          sub.controller.enqueue(encodeSseEvent("heartbeat", { serverTime: nowSecs }));
-        }
-      } catch {
-        subscribers.delete(id);
-      }
-    }
-    if (subscribers.size === 0 && pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
-  }
-
-  function ensurePoller(): void {
-    if (!pollTimer) {
-      pollTimer = setInterval(broadcastTick, pollIntervalMs);
-    }
-  }
-
-  function handleStream(url: URL, signal: AbortSignal): Response {
-    if (subscribers.size >= MAX_SSE_CLIENTS) {
-      return jsonResponse({ error: "Too many active stream subscribers." }, 503);
-    }
-    const rawProject = url.searchParams.get("project");
-    if (rawProject !== null && rawProject !== "" && !isValidProjectSlug(rawProject)) {
-      return jsonResponse({ error: "Invalid project slug." }, 400);
-    }
-    const projectSlug = rawProject && rawProject.length > 0 ? rawProject : null;
-    const subId = nextSubId;
-    nextSubId += 1;
-
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        const nowSecs = Math.floor(Date.now() / 1000);
-        const details = readAllProjects(config.dataDir, nowSecs);
-        const overview = buildOverview(details, nowSecs);
-        const detail = selectDetail(details, projectSlug);
-        const initial: StreamSnapshotEvent = { serverTime: nowSecs, overview, detail };
-        const sub: SseSubscriber = {
-          id: subId,
-          projectSlug,
-          controller,
-          lastSignature: computeStreamSignature(initial),
-          lastHeartbeatMs: Date.now(),
-        };
-        subscribers.set(subId, sub);
-        ensurePoller();
-        controller.enqueue(encoder.encode("retry: 2500\n\n"));
-        controller.enqueue(encodeSseEvent("snapshot", initial));
-
-        signal.addEventListener("abort", () => {
-          subscribers.delete(subId);
-          if (subscribers.size === 0 && pollTimer) {
-            clearInterval(pollTimer);
-            pollTimer = null;
-          }
-          try {
-            controller.close();
-          } catch {
-            // Stream already closed.
-          }
-        });
-      },
-      cancel() {
-        subscribers.delete(subId);
-        if (subscribers.size === 0 && pollTimer) {
-          clearInterval(pollTimer);
-          pollTimer = null;
-        }
-      },
-    });
-
-    return new Response(stream, {
-      status: 200,
-      headers: {
-        ...SECURITY_HEADERS,
-        "Content-Type": "text/event-stream; charset=utf-8",
-        "Cache-Control": "no-cache, no-transform",
-        Connection: "keep-alive",
-        "X-Accel-Buffering": "no",
-      },
-    });
-  }
 
   function serveStaticOrSpa(pathname: string, method: string): Response {
     let assetPath: string | null = null;
@@ -254,7 +114,7 @@ export function createEngramServer(config: ServerConfig) {
     hostname: config.host,
     port: config.port,
     maxRequestBodySize: 16 * 1024,
-    idleTimeout: 120,
+    idleTimeout: 60,
     fetch(request) {
       if (request.method !== "GET" && request.method !== "HEAD") {
         return new Response("Method Not Allowed", {
@@ -280,41 +140,7 @@ export function createEngramServer(config: ServerConfig) {
 
       if (pathname === "/api/overview") {
         const nowSecs = Math.floor(Date.now() / 1000);
-        const details = readAllProjects(config.dataDir, nowSecs);
-        return jsonResponse(buildOverview(details, nowSecs));
-      }
-
-      if (pathname === "/api/projects") {
-        const nowSecs = Math.floor(Date.now() / 1000);
-        const details = readAllProjects(config.dataDir, nowSecs);
-        return jsonResponse({
-          serverTime: nowSecs,
-          projects: details.map((d) => d.project),
-        });
-      }
-
-      if (pathname.startsWith("/api/projects/")) {
-        const slug = pathname.slice("/api/projects/".length);
-        if (!isValidProjectSlug(slug)) {
-          return jsonResponse({ error: "Invalid project slug." }, 400);
-        }
-        const nowSecs = Math.floor(Date.now() / 1000);
-        const details = readAllProjects(config.dataDir, nowSecs);
-        const found = details.find((d) => d.project.slug === slug);
-        if (!found) {
-          return jsonResponse({ error: "Project not found." }, 404);
-        }
-        return jsonResponse(found);
-      }
-
-      if (pathname === "/api/stream") {
-        if (request.method === "HEAD") {
-          return new Response(null, {
-            status: 200,
-            headers: { ...SECURITY_HEADERS, "Content-Type": "text/event-stream; charset=utf-8" },
-          });
-        }
-        return handleStream(url, request.signal);
+        return jsonResponse(readPublicOverview(config.dataDir, nowSecs));
       }
 
       if (pathname.startsWith("/api/")) {
@@ -326,18 +152,6 @@ export function createEngramServer(config: ServerConfig) {
   });
 
   function shutdown(): void {
-    if (pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
-    for (const [, sub] of subscribers) {
-      try {
-        sub.controller.close();
-      } catch {
-        // Ignore already-closed stream.
-      }
-    }
-    subscribers.clear();
     void server.stop(true);
   }
 

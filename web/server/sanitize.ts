@@ -3,7 +3,7 @@
  * Zero I/O; guarantees raw host paths, emails, and token strings never leave the server.
  */
 
-import type { MemoryKind, PriorityLabel, PriorityScore } from "./types.ts";
+import type { MemoryKind } from "./types.ts";
 
 const PIN_HEAT = 1_000;
 
@@ -51,27 +51,6 @@ export function computeHeat(
   return Math.floor((weight * factor) / denominator);
 }
 
-/** Maps Engram's descending numeric priority (`3..0`) to `P0..P3` display labels. */
-export function priorityToLabel(priority: PriorityScore): PriorityLabel {
-  switch (priority) {
-    case 3:
-      return "P0";
-    case 2:
-      return "P1";
-    case 1:
-      return "P2";
-    case 0:
-      return "P3";
-  }
-}
-
-/** Clamps arbitrary DB priority integers into Engram's valid `0..3` scale. */
-export function normalizePriority(raw: number | null | undefined): PriorityScore {
-  if (raw === 3 || raw === 2 || raw === 1 || raw === 0) return raw;
-  if (typeof raw === "number" && raw > 3) return 3;
-  return 0;
-}
-
 /** Extracts a safe repository basename label without exposing parent host directories. */
 export function deriveProjectLabel(rootPaths: readonly string[], dirHash: string): string {
   for (const rawPath of rootPaths) {
@@ -86,15 +65,6 @@ export function deriveProjectLabel(rootPaths: readonly string[], dirHash: string
     }
   }
   return `project-${dirHash.slice(0, 8)}`;
-}
-
-/** Converts a project label into a URL-safe slug (`[a-z0-9._-]`). */
-export function toProjectSlug(label: string, dirHash: string): string {
-  const base = label
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return base.length > 0 ? base.slice(0, 48) : `p-${dirHash.slice(0, 8)}`;
 }
 
 /** Derives a non-sensitive worktree badge (`main` or `wt-<shortHash>`). */
@@ -140,19 +110,6 @@ export function sanitizeRepoPath(raw: string | null | undefined): string | null 
     return leaf ? sanitizeText(leaf) : null;
   }
   return sanitizeText(trimmed);
-}
-
-/** Sanitizes an optional short metadata string (actor, owner, harness, model, branch). */
-export function sanitizeMeta(raw: string | null | undefined, maxLen = 96): string | null {
-  if (!raw) return null;
-  const clean = sanitizeText(raw.trim());
-  if (!clean) return null;
-  return clean.length > maxLen ? `${clean.slice(0, maxLen)}…` : clean;
-}
-
-/** Validates a URL project slug parameter against a strict allowlist. */
-export function isValidProjectSlug(slug: string): boolean {
-  return /^[a-z0-9][a-z0-9._-]{0,63}$/.test(slug);
 }
 
 /** Converts a SQLite BLOB (`Uint8Array`) to lowercase hex. */

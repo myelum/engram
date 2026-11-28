@@ -1,78 +1,81 @@
 /**
- * Root SPA application managing client-side navigation (`/` and `/tickets`) and the
- * persistent live SSE stream shared across pages.
+ * Root SPA shell routing `/` (public 4-act showcase) and `/tickets` (Cockpit redirect gateway),
+ * mounting the persistent full-bleed Three.js Engram Cortex behind both views.
  */
 
-import { useEffect, useState } from "react";
-import { type AppRoute, TopNav } from "./components/TopNav.tsx";
-import { useEngramStream } from "./hooks/useEngramStream.ts";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { EngramCortexCanvas } from "./components/EngramCortexCanvas.tsx";
+import { TicketsGateway } from "./components/TicketsGateway.tsx";
+import { TopNav } from "./components/TopNav.tsx";
+import { useOverview } from "./hooks/useOverview.ts";
+import { useReducedMotion } from "./hooks/useReducedMotion.ts";
+import { useTheme } from "./hooks/useTheme.ts";
+import { createSceneDirector, type SceneDirector } from "./lib/cortex-engine.ts";
 import { LandingPage } from "./pages/LandingPage.tsx";
-import { MissionControlPage } from "./pages/MissionControlPage.tsx";
 
-function resolveRoute(pathname: string): AppRoute {
-  return pathname.startsWith("/tickets") ? "tickets" : "landing";
+type PublicRoute = "showcase" | "tickets-gateway";
+
+function resolveRoute(pathname: string): PublicRoute {
+  return pathname.startsWith("/tickets") ? "tickets-gateway" : "showcase";
 }
 
-function readInitialProjectSlug(): string | null {
-  const params = new URLSearchParams(window.location.search);
-  const raw = params.get("project");
-  return raw && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(raw) ? raw : null;
-}
-
+/** Root Engram public showcase application. */
 export function App() {
-  const [route, setRoute] = useState<AppRoute>(() => resolveRoute(window.location.pathname));
-  const [selectedProject, setSelectedProject] = useState<string | null>(readInitialProjectSlug);
-  const stream = useEngramStream(selectedProject);
+  const [route, setRoute] = useState<PublicRoute>(() => resolveRoute(window.location.pathname));
+  const [staticRenderTick, setStaticRenderTick] = useState(0);
+  const directorRef = useRef<SceneDirector>(createSceneDirector());
+  const reducedMotion = useReducedMotion();
+  const { theme, toggleTheme } = useTheme();
+  const { overview, isLive } = useOverview();
+
+  const triggerStaticRender = useCallback(() => {
+    setStaticRenderTick((tick) => tick + 1);
+  }, []);
 
   useEffect(() => {
     const onPopState = () => {
       setRoute(resolveRoute(window.location.pathname));
-      setSelectedProject(readInitialProjectSlug());
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
-  function navigateTo(next: AppRoute) {
-    const targetPath =
-      next === "tickets"
-        ? selectedProject
-          ? `/tickets?project=${encodeURIComponent(selectedProject)}`
-          : "/tickets"
-        : "/";
-    window.history.pushState(null, "", targetPath);
-    setRoute(next);
-    window.scrollTo({ top: 0, behavior: "instant" });
-  }
+  useEffect(() => {
+    directorRef.current.act = route === "tickets-gateway" ? "gateway" : "hero";
+    if (reducedMotion) triggerStaticRender();
+  }, [route, reducedMotion, triggerStaticRender]);
 
-  function handleSelectProject(slug: string) {
-    setSelectedProject(slug);
-    if (route === "tickets") {
-      window.history.replaceState(null, "", `/tickets?project=${encodeURIComponent(slug)}`);
-    }
+  function returnHome() {
+    window.history.pushState(null, "", "/");
+    setRoute("showcase");
+    window.scrollTo({ top: 0, behavior: "instant" });
   }
 
   return (
     <>
-      <TopNav
-        route={route}
-        onNavigate={navigateTo}
-        connectionState={stream.status}
-        lastSyncAt={stream.lastSyncAt}
-        activeAgentsCount={stream.overview?.totals.activeClaims ?? 0}
+      <EngramCortexCanvas
+        directorRef={directorRef}
+        reducedMotion={reducedMotion}
+        staticRenderTick={staticRenderTick}
       />
-      {route === "landing" ? (
-        <LandingPage
-          overview={stream.overview}
-          onOpenMissionControl={() => navigateTo("tickets")}
-        />
+
+      <TopNav
+        isGateway={route === "tickets-gateway"}
+        isLive={isLive}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onReturnHome={returnHome}
+      />
+
+      {route === "tickets-gateway" ? (
+        <TicketsGateway onReturnHome={returnHome} />
       ) : (
-        <MissionControlPage
-          overview={stream.overview}
-          detail={stream.detail}
-          nowSecs={stream.nowSecs}
-          error={stream.error}
-          onSelectProject={handleSelectProject}
+        <LandingPage
+          overview={overview}
+          isLive={isLive}
+          directorRef={directorRef}
+          reducedMotion={reducedMotion}
+          onStaticSceneChange={triggerStaticRender}
         />
       )}
     </>

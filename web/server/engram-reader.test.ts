@@ -1,5 +1,6 @@
 /**
- * Integration and unit tests for the read-only Engram SQLite reader, sanitizer, and HTTP/SSE API.
+ * Integration and unit tests for the read-only public Engram aggregate reader, sanitizer,
+ * deterministic heat math, and hardened HTTP API (`/api/overview`, `/api/health`).
  */
 
 import { Database } from "bun:sqlite";
@@ -8,7 +9,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildOverview, readAllProjects } from "./engram-reader.ts";
+import { readPublicOverview } from "./engram-reader.ts";
 import { createEngramServer } from "./index.ts";
 import {
   computeHeat,
@@ -17,7 +18,7 @@ import {
   sanitizeRepoPath,
   sanitizeText,
 } from "./sanitize.ts";
-import type { OverviewPayload, ProjectDetailPayload } from "./types.ts";
+import type { OverviewPayload } from "./types.ts";
 
 const tempDirs: string[] = [];
 
@@ -78,7 +79,6 @@ function seedFixtureLedger(nowSecs: number): {
     CREATE TABLE blocked_stories (ticket_set BLOB NOT NULL, edge_set BLOB NOT NULL, story TEXT NOT NULL, PRIMARY KEY (ticket_set, edge_set, story)) STRICT;
     CREATE TABLE snapshots (hash BLOB PRIMARY KEY, seq INTEGER NOT NULL UNIQUE, parent BLOB, restored_from BLOB, at INTEGER NOT NULL, actor TEXT NOT NULL, message TEXT NOT NULL, active_memory_set BLOB NOT NULL, archived_memory_set BLOB NOT NULL, ticket_set BLOB NOT NULL, edge_set BLOB NOT NULL, changes_digest BLOB NOT NULL) STRICT;
     CREATE TABLE lease_state (singleton INTEGER PRIMARY KEY, current_epoch INTEGER NOT NULL) STRICT;
-    CREATE TABLE activity_events (event_id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, at INTEGER NOT NULL, snapshot BLOB NOT NULL, story TEXT, epoch INTEGER NOT NULL, claim_id INTEGER, run TEXT, turn TEXT, session TEXT, harness TEXT, model TEXT, worktree TEXT, expires_at INTEGER, request_id TEXT, request_digest BLOB, last_heartbeat_at INTEGER, beat_count INTEGER) STRICT;
     CREATE TABLE claim_heads (epoch INTEGER NOT NULL, story TEXT NOT NULL, claim_id INTEGER NOT NULL, run TEXT NOT NULL, turn TEXT NOT NULL, session TEXT NOT NULL, harness TEXT NOT NULL, model TEXT NOT NULL, worktree TEXT NOT NULL, lease_mode TEXT NOT NULL, last_heartbeat_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, beat_seq INTEGER NOT NULL, last_beat_model TEXT, PRIMARY KEY (epoch, story)) STRICT;
     CREATE TABLE handoffs (handoff_id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL, snapshot BLOB NOT NULL, epoch INTEGER NOT NULL, story TEXT, branch TEXT, session TEXT, model TEXT, harness TEXT, token_count INTEGER, summary TEXT NOT NULL, completed_json TEXT NOT NULL, next_steps_json TEXT NOT NULL, touched_files_json TEXT NOT NULL, open_questions_json TEXT NOT NULL, verification TEXT, supersedes_id INTEGER, resolved_at INTEGER, request_id TEXT, request_digest BLOB) STRICT;
   `);
@@ -94,15 +94,15 @@ function seedFixtureLedger(nowSecs: number): {
   db.query("INSERT INTO project VALUES (1, ?, ?, 536870912)").run("proj-uuid-1", nowSecs - 3600);
   db.query("INSERT INTO roots VALUES (?, ?, 'fs1', ?)").run(
     "wt-e7586f078ba33df8",
-    "/mnt/Sabrent/homelab/navo",
+    "/mnt/Sabrent/homelab/secret-repo",
     nowSecs - 3600,
   );
   db.query("INSERT INTO roots VALUES (?, ?, 'fs2', ?)").run(
     "wt-9988776655443322",
-    "/home/claud/.crew/navo-work",
+    "/home/claud/.crew/private-work",
     nowSecs - 1800,
   );
-  db.query("INSERT INTO lease_state VALUES (1, 2)").run();
+  db.query("INSERT INTO lease_state VALUES (1, 3)").run();
 
   db.query("INSERT INTO ticket_set_roots VALUES (?, ?)").run(tRoot, makeBucketBlob(tBucket));
   db.query("INSERT INTO ticket_buckets VALUES (?, 0)").run(tBucket);
@@ -115,10 +115,10 @@ function seedFixtureLedger(nowSecs: number): {
   const s1Rev = hash32("s1");
   const s2Rev = hash32("s2");
   db.query(
-    "INSERT INTO ticket_rev VALUES (?, 'E-FR', 'epic', NULL, 'Find Results', NULL, NULL, NULL, NULL)",
+    "INSERT INTO ticket_rev VALUES (?, 'E-FR', 'epic', NULL, 'Confidential Epic Name', NULL, NULL, NULL, NULL)",
   ).run(epicRev);
   db.query(
-    "INSERT INTO ticket_rev VALUES (?, 'FR6', 'story', 'E-FR', 'Wire name filter', 3, 'claude', NULL, 'doing')",
+    "INSERT INTO ticket_rev VALUES (?, 'FR6', 'story', 'E-FR', 'Secret Story Title user@example.com', 3, 'claude', NULL, 'doing')",
   ).run(s1Rev);
   db.query(
     "INSERT INTO ticket_rev VALUES (?, 'FR9', 'story', 'E-FR', 'Inverted match', 2, NULL, NULL, 'todo')",
@@ -131,18 +131,18 @@ function seedFixtureLedger(nowSecs: number): {
 
   db.query("INSERT INTO memory_text VALUES (1, ?, ?)").run(
     hash32("mem1"),
-    "Never block UI thread; source at /mnt/Sabrent/homelab/navo/crates/navo-ui/lib.rs",
+    "Never block UI thread; source at /mnt/Sabrent/homelab/secret-repo/lib.rs",
   );
   const memRev = hash32("mrev1");
   db.query(
-    "INSERT INTO memory_rev VALUES (?, 'INV-UI', 'invariant', 1, 'FR6', 0, 1, ?, 'agent', 'verified', 'crates/navo-ui/src/lib.rs', 'RenderLoop', NULL, '[]', '[]')",
+    "INSERT INTO memory_rev VALUES (?, 'INV-UI', 'invariant', 1, 'FR6', 0, 1, ?, 'agent', 'verified', 'crates/ui/src/lib.rs', 'RenderLoop', NULL, '[]', '[]')",
   ).run(memRev, nowSecs - 60);
   db.query("INSERT INTO active_memory_bucket_members VALUES (?, 'INV-UI', ?)").run(mBucket, memRev);
 
-  db.query("INSERT INTO snapshots VALUES (?, 1, NULL, NULL, ?, 'agent', ?, ?, ?, ?, ?, ?)").run(
+  db.query("INSERT INTO snapshots VALUES (?, 7, NULL, NULL, ?, 'agent', ?, ?, ?, ?, ?, ?)").run(
     snapHash,
     nowSecs - 30,
-    "Seed fixture from /home/claud/repo",
+    "Private commit message from /home/claud/repo",
     mRoot,
     mRoot,
     tRoot,
@@ -151,15 +151,11 @@ function seedFixtureLedger(nowSecs: number): {
   );
 
   db.query(
-    "INSERT INTO activity_events (kind, at, snapshot, story, epoch, claim_id, run, turn, session, harness, model, worktree, expires_at, beat_count) VALUES ('claimed', ?, ?, 'FR6', 2, 1, 'run-42', 'turn-3', 'sess-1', 'claude', 'claude-opus-4-6', 'wt-9988776655443322', ?, 4)",
-  ).run(nowSecs - 20, snapHash, nowSecs + 280);
-
-  db.query(
-    "INSERT INTO claim_heads VALUES (2, 'FR6', 1, 'run-42', 'turn-3', 'sess-1', 'claude', 'claude-opus-4-6', 'wt-9988776655443322', 'event', ?, ?, 4, 'claude-opus-4-6')",
+    "INSERT INTO claim_heads VALUES (3, 'FR6', 1, 'run-42', 'turn-3', 'sess-1', 'claude', 'claude-opus-4-6', 'wt-9988776655443322', 'event', ?, ?, 4, 'claude-opus-4-6')",
   ).run(nowSecs - 10, nowSecs + 280);
 
   db.query(
-    "INSERT INTO handoffs (created_at, snapshot, epoch, story, branch, harness, model, token_count, summary, completed_json, next_steps_json, touched_files_json, open_questions_json, verification) VALUES (?, ?, 2, 'FR6', 'feat/fr6', 'claude', 'claude-opus-4-6', 14200, 'Clean checkpoint', '[\"Built matcher\"]', '[\"Finish walk\"]', '[\"crates/navo-fs/src/find/walk.rs\",\"/home/claud/secret.txt\"]', '[]', 'nextest green')",
+    "INSERT INTO handoffs (created_at, snapshot, epoch, story, branch, harness, model, token_count, summary, completed_json, next_steps_json, touched_files_json, open_questions_json, verification) VALUES (?, ?, 3, 'FR6', 'feat/private', 'claude', 'claude-opus-4-6', 14200, 'Private checkpoint summary', '[\"Built matcher\"]', '[\"Finish walk\"]', '[\"/home/claud/secret.txt\"]', '[]', 'nextest green')",
   ).run(nowSecs - 15, snapHash);
 
   db.close();
@@ -194,94 +190,84 @@ describe("sanitize & heat decay", () => {
   it("matches Engram heat scores for pinned and decayed memories", () => {
     expect(computeHeat("invariant", true, 0, 999_999_999)).toBe(1000);
     expect(computeHeat("decision", false, 1_000_000, 1_000_000)).toBe(950);
-    // After exactly 1 half-life (14 days = 20160 min) for finding (initial 800) => 400
     expect(computeHeat("finding", false, 0, 14 * 86_400)).toBe(400);
   });
 });
 
-describe("engram-reader and read-only HTTP/SSE server", () => {
-  it("reads HEAD tickets, active claims, cache stats, and leaks zero raw host paths", async () => {
+describe("public aggregate overview reader and hardened HTTP server", () => {
+  it("returns strictly safe aggregate telemetry with zero paths, emails, or private text", async () => {
     const nowSecs = 1_800_000_000;
-    const { dataDir, distDir, dbPath } = seedFixtureLedger(nowSecs);
+    const { dataDir, distDir } = seedFixtureLedger(nowSecs);
 
-    const projects = readAllProjects(dataDir, nowSecs);
-    expect(projects.length).toBe(1);
-    const navo = projects[0];
-    expect(navo?.project.slug).toBe("navo");
-    expect(navo?.project.counts.doing).toBe(1);
-    expect(navo?.project.counts.blocked).toBe(1);
-    expect(navo?.activeClaims.length).toBe(1);
-    expect(navo?.activeClaims[0]?.worktree).toBe("wt-99887766");
-    expect(navo?.project.cacheStats?.files).toBe(3);
-    expect(navo?.project.cacheStats?.symbols).toBe(5);
-    expect(navo?.handoffs[0]?.notes).toBeNull();
+    const overview = readPublicOverview(dataDir, nowSecs);
+    expect(overview.totals.projects).toBe(1);
+    expect(overview.totals.worktrees).toBe(2);
+    expect(overview.totals.epics).toBe(1);
+    expect(overview.totals.stories).toBe(2);
+    expect(overview.totals.doing).toBe(1);
+    expect(overview.totals.blocked).toBe(1);
+    expect(overview.totals.activeClaims).toBe(1);
+    expect(overview.totals.openHandoffs).toBe(1);
+    expect(overview.totals.memories).toBe(1);
+    expect(overview.totals.pinnedMemories).toBe(1);
+    expect(overview.totals.indexedFiles).toBe(3);
+    expect(overview.totals.indexedSymbols).toBe(5);
+    expect(overview.totals.indexedCallSites).toBe(2);
+    expect(overview.totals.cacheFormatVersion).toBe(3);
+    expect(overview.latestEpoch).toBe(3);
+    expect(overview.latestSnapshotSeq).toBe(7);
+    expect(overview.latestSnapshotShort).toMatch(/^[a-f0-9]{8}$/);
 
-    const serialized = JSON.stringify(navo);
-    expect(serialized).not.toContain("/mnt/Sabrent");
-    expect(serialized).not.toContain("/home/claud");
+    const serialized = JSON.stringify(overview);
+    expect(serialized).not.toContain("/mnt/");
+    expect(serialized).not.toContain("/home/");
+    expect(serialized).not.toContain("user@example.com");
+    expect(serialized).not.toContain("Confidential Epic");
+    expect(serialized).not.toContain("Private commit");
+    expect(serialized).not.toContain("secret-repo");
 
-    // Forward-compatibility test for Engram v1.2 (v3 schema) optional `handoffs.notes` column
-    const v3Writer = new Database(dbPath);
-    v3Writer.exec(`ALTER TABLE handoffs ADD COLUMN notes TEXT;`);
-    v3Writer
-      .query("UPDATE handoffs SET notes = ? WHERE handoff_id = 1")
-      .run("Follow up with /home/claud/notes.md and admin@example.com");
-    const afterV3 = readAllProjects(dataDir, nowSecs);
-    expect(afterV3[0]?.handoffs[0]?.notes).toBe("Follow up with [local-path] and [redacted-email]");
-    v3Writer.close();
-
-    // Live WAL visibility test: write via separate writer connection without closing
-    const writer = new Database(dbPath);
-    writer.exec(`UPDATE claim_heads SET beat_seq = 9 WHERE story = 'FR6' AND epoch = 2;`);
-    const afterWal = readAllProjects(dataDir, nowSecs);
-    expect(afterWal[0]?.activeClaims[0]?.beatSeq).toBe(9);
-    writer.close();
-
-    // HTTP & SSE server verification
     const { server, shutdown } = createEngramServer({
       host: "127.0.0.1",
       port: 0,
       dataDir,
       distDir,
-      pollIntervalMs: 100,
     });
     try {
       const base = `http://127.0.0.1:${server.port}`;
+
+      const healthRes = await fetch(`${base}/api/health`);
+      expect(healthRes.status).toBe(200);
+
       const overviewRes = await fetch(`${base}/api/overview`);
       expect(overviewRes.status).toBe(200);
-      const overview = (await overviewRes.json()) as OverviewPayload;
-      expect(overview.totals.projects).toBe(1);
-      expect(overview.totals.indexedSymbols).toBe(5);
+      const body = (await overviewRes.json()) as OverviewPayload;
+      expect(body.totals.indexedSymbols).toBe(5);
+      expect(body.totals.stories).toBe(2);
 
-      const detailRes = await fetch(`${base}/api/projects/navo`);
-      expect(detailRes.status).toBe(200);
-      const detail = (await detailRes.json()) as ProjectDetailPayload;
-      expect(detail.stories.length).toBe(2);
-
+      // Writes refused with 405
       const postRes = await fetch(`${base}/api/overview`, { method: "POST" });
       expect(postRes.status).toBe(405);
 
-      const badSlug = await fetch(`${base}/api/projects/..%2Fetc`);
-      expect(badSlug.status).toBe(400);
+      // Private Mission Control API routes are retired from the public host
+      const projectsRes = await fetch(`${base}/api/projects`);
+      expect(projectsRes.status).toBe(404);
+      const streamRes = await fetch(`${base}/api/stream`);
+      expect(streamRes.status).toBe(404);
 
-      // Verify initial SSE snapshot arrives cleanly
-      const controller = new AbortController();
-      const sseRes = await fetch(`${base}/api/stream?project=navo`, {
-        signal: controller.signal,
-      });
-      expect(sseRes.status).toBe(200);
-      expect(sseRes.headers.get("content-type")).toContain("text/event-stream");
-      const reader = sseRes.body?.getReader();
-      expect(reader).toBeDefined();
-      const chunk = await reader?.read();
-      const text = new TextDecoder().decode(chunk?.value);
-      expect(text).toContain("event: snapshot");
-      controller.abort();
+      // SPA routes (`/` and `/tickets`) both serve index.html cleanly
+      const ticketsRes = await fetch(`${base}/tickets`);
+      expect(ticketsRes.status).toBe(200);
     } finally {
       shutdown();
     }
+  });
 
-    const summary = buildOverview(projects, nowSecs);
-    expect(summary.totals.stories).toBe(2);
+  it("handles an empty data directory gracefully with zero counts", () => {
+    const emptyRoot = mkdtempSync(join(tmpdir(), "engram-empty-"));
+    tempDirs.push(emptyRoot);
+    const overview = readPublicOverview(emptyRoot, 1_800_000_000);
+    expect(overview.totals.projects).toBe(0);
+    expect(overview.totals.indexedSymbols).toBe(0);
+    expect(overview.latestSnapshotShort).toBeNull();
   });
 });

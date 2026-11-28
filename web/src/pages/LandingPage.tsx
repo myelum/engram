@@ -1,94 +1,115 @@
-/** Engram overview pairs a memory-trace study with live ledger measurements. */
-import { ArrowDown, ArrowUpRight, Fingerprint } from "lucide-react";
-import type { OverviewPayload } from "../../server/types.ts";
-import { ArchitectureShowcase } from "../components/ArchitectureShowcase.tsx";
-import { MemoryJourney } from "../components/MemoryJourney.tsx";
-import { MerkleLatticeCanvas } from "../components/MerkleLatticeCanvas.tsx";
-import { WirePreview } from "../components/WirePreview.tsx";
-import { formatNumber } from "../lib/format.ts";
+/**
+ * Four-act public product showcase page coordinating scroll-driven 3D camera kinematics
+ * across Act I (Orbital Approach), Act II (Evolution), Act III (Inside & Cooling), and Act IV (Finale).
+ */
 
-type Props = {
+import { type RefObject, useEffect } from "react";
+import type { OverviewPayload } from "../../server/types.ts";
+import { CoolingSimulator } from "../components/CoolingSimulator.tsx";
+import { EvolutionAct } from "../components/EvolutionAct.tsx";
+import { HeroAct } from "../components/HeroAct.tsx";
+import { InsideEngramAct } from "../components/InsideEngramAct.tsx";
+import { WireFinaleAct } from "../components/WireFinaleAct.tsx";
+import type { SceneDirector } from "../lib/cortex-engine.ts";
+
+type LandingPageProps = {
   readonly overview: OverviewPayload | null;
-  readonly onOpenMissionControl: () => void;
+  readonly isLive: boolean;
+  readonly directorRef: RefObject<SceneDirector>;
+  readonly reducedMotion: boolean;
+  readonly onStaticSceneChange: () => void;
 };
 
-/** Renders the public overview and links into the selected project's console. */
-export function LandingPage({ overview, onOpenMissionControl }: Props) {
-  const totals = overview?.totals;
-  const readings = [
-    ["Project ledgers", totals?.projects],
-    ["Indexed symbols", totals?.indexedSymbols],
-    ["Tracked stories", totals?.stories],
-    ["Active claims", totals?.activeClaims],
-  ] as const;
+/** Orchestrates scroll position -> 3D SceneDirector transitions across all 4 acts. */
+export function LandingPage({
+  overview,
+  isLive,
+  directorRef,
+  reducedMotion,
+  onStaticSceneChange,
+}: LandingPageProps) {
+  useEffect(() => {
+    let queued = false;
+
+    const updateDirector = () => {
+      queued = false;
+      const heroEl = document.getElementById("orbital-approach");
+      const evoEl = document.getElementById("evolution");
+      const insideEl = document.getElementById("inside");
+      const coolingEl = document.getElementById("cooling");
+      const wireEl = document.getElementById("wire");
+      if (!heroEl || !evoEl || !insideEl || !coolingEl || !wireEl) return;
+
+      const vh = Math.max(1, window.innerHeight);
+      const mid = vh * 0.48;
+      const heroRect = heroEl.getBoundingClientRect();
+      const evoRect = evoEl.getBoundingClientRect();
+      const insideRect = insideEl.getBoundingClientRect();
+      const coolingRect = coolingEl.getBoundingClientRect();
+      const wireRect = wireEl.getBoundingClientRect();
+
+      // Smooth zoom-in dive progress across the lower half of Act I into Act II
+      const diveRaw = -heroRect.top / Math.max(1, heroRect.height * 0.85);
+      directorRef.current.heroDive = Math.max(0, Math.min(1, diveRaw));
+
+      // Smooth pullback progress as Act IV enters view
+      const pullRaw = (vh - wireRect.top) / Math.max(1, vh * 1.05);
+      directorRef.current.finalePullback = Math.max(0, Math.min(1, pullRaw));
+
+      if (wireRect.top <= mid) {
+        directorRef.current.act = "finale";
+      } else if (coolingRect.top <= mid) {
+        directorRef.current.act = "cooling";
+      } else if (insideRect.top <= mid) {
+        directorRef.current.act = "inside";
+      } else if (evoRect.top <= mid) {
+        directorRef.current.act = "evolution";
+      } else {
+        directorRef.current.act = "hero";
+      }
+    };
+
+    const onScroll = () => {
+      if (!queued) {
+        queued = true;
+        window.requestAnimationFrame(updateDirector);
+      }
+    };
+
+    updateDirector();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+    };
+  }, [directorRef]);
+
+  function enterEngram() {
+    const target = document.getElementById("evolution");
+    target?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth" });
+  }
+
   return (
-    <main className="landing">
-      <section className="atlas-hero">
-        <div className="atlas-copy">
-          <p className="section__kicker">
-            <Fingerprint size={17} /> Local-first project memory
-          </p>
-          <h1>
-            Engram<span className="matrix-period">.</span>
-          </h1>
-          <p className="atlas-lead">
-            A shared memory for coding agents. Pick up the decisions, dependencies and code
-            references your last session left behind.
-          </p>
-          <div className="atlas-actions">
-            <a
-              href="/tickets"
-              className="btn btn--primary"
-              onClick={(e) => {
-                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-                e.preventDefault();
-                onOpenMissionControl();
-              }}
-            >
-              Mission control <ArrowUpRight size={18} />
-            </a>
-            <a href="#memory-journey" className="atlas-link">
-              Follow a memory <ArrowDown size={15} />
-            </a>
-          </div>
-        </div>
-        <figure className="memory-plate">
-          <div className="plate-field">
-            <MerkleLatticeCanvas
-              ready={totals?.ready ?? 0}
-              doing={totals?.doing ?? 0}
-              blocked={totals?.blocked ?? 0}
-              done={totals?.done ?? 0}
-            />
-          </div>
-          <figcaption>
-            <span>Story matrix</span>
-            <span>{totals ? `${formatNumber(totals.stories)} stories` : "Awaiting ledger"}</span>
-            {totals && (
-              <a href="/tickets?stage=blocked">
-                {formatNumber(totals.blocked)} blocked <ArrowUpRight size={13} />
-              </a>
-            )}
-          </figcaption>
-        </figure>
-      </section>
-      <dl className="ledger-readings" aria-label="Ledger telemetry">
-        {readings.map(([label, value]) => (
-          <div key={label}>
-            <dt>{label}</dt>
-            <dd>{value == null ? "—" : formatNumber(value)}</dd>
-          </div>
-        ))}
-      </dl>
-      <MemoryJourney />
-      <ArchitectureShowcase overview={overview} />
-      <WirePreview overview={overview} />
-      <footer className="atlas-footer">
-        <span>Engram</span>
-        <a href="/tickets">
-          Explore mission control <ArrowUpRight size={16} />
-        </a>
-      </footer>
+    <main className="showcase-main">
+      <HeroAct overview={overview} isLive={isLive} onEnterEngram={enterEngram} />
+      <EvolutionAct
+        directorRef={directorRef}
+        reducedMotion={reducedMotion}
+        onStaticSceneChange={onStaticSceneChange}
+      />
+      <InsideEngramAct
+        overview={overview}
+        directorRef={directorRef}
+        reducedMotion={reducedMotion}
+        onStaticSceneChange={onStaticSceneChange}
+      />
+      <CoolingSimulator
+        directorRef={directorRef}
+        reducedMotion={reducedMotion}
+        onStaticSceneChange={onStaticSceneChange}
+      />
+      <WireFinaleAct overview={overview} />
     </main>
   );
 }
