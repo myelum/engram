@@ -7,7 +7,8 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::contract::{
     BootHotItem, ChangeOp, CommitAppliedSummary, DomainError, ErrorCode, ErrorDetails, MemoryKind,
-    StoryStatus, TicketAppliedSummary, check_pin_admission,
+    PIN_ADMISSION_MAX_BYTES, PIN_ADMISSION_MAX_TOKENS, StoryStatus, TicketAppliedSummary,
+    check_pin_admission,
 };
 use crate::core::heat::PIN_HEAT;
 use crate::core::ledger::{
@@ -530,7 +531,9 @@ fn validate_pins_on_commit(
     check_pin_admission(&pins).map_err(|needed| {
         DomainError::new(
             ErrorCode::PinLimit,
-            "active pins exceed commit-time admission limit (350 tokens / 1536 bytes)",
+            format!(
+                "active pins exceed commit-time admission limit ({PIN_ADMISSION_MAX_TOKENS} tokens / {PIN_ADMISSION_MAX_BYTES} bytes)"
+            ),
         )
         .with_details(ErrorDetails {
             needed_tokens: Some(needed.tokens),

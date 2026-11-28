@@ -1,0 +1,1194 @@
+//! Engram v1.2 conformance tests: rich budgets (4k/8k/32k), independent dimension clamps,
+//! over-16 KiB outlines & MCP escaped frames, 5-ready-story boot ordering, rich `latestHandoff`
+//! with graceful degradation, 1,536-token pin admission & read-time retry hints, expanded write
+//! limits & 256-change commits, `handoff.notes` + end-of-field secret screening + unreadable-row
+//! guard, and real SQLite v2 -> v3 migration with rollback and pre-migration receipt replay.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    reason = "end-to-end v1.2 conformance tests run multi-step workflows and may panic on failure"
+)]
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use engram::app::{AppDispatcher, Capabilities, Clock};
+use engram::contract::budget::{
+    BudgetProfile, DEFAULT_BOOT_BYTES, DEFAULT_BOOT_TOKENS, DEFAULT_OP_BYTES, DEFAULT_OP_TOKENS,
+    DEFAULT_OUTLINE_BYTES, DEFAULT_OUTLINE_TOKENS, EffectiveBudget, MAX_BUDGET_BYTES,
+    MAX_BUDGET_TOKENS, MIN_BUDGET_BYTES, MIN_BUDGET_TOKENS, PIN_ADMISSION_MAX_BYTES,
+    PIN_ADMISSION_MAX_TOKENS, count_tokens, resolve_budget,
+};
+use engram::contract::{ErrorCode, decode_and_validate_request};
+use engram::store::ledger::LedgerStore;
+use engram::store::migrations::{
+    LEDGER_APPLICATION_ID, LEDGER_MIGRATIONS, LEDGER_USER_VERSION, migration_checksum,
+};
+use engram::store::{build_project_paths, compute_project_key, compute_root_id};
+
+struct ManualClock(AtomicI64);
+
+impl ManualClock {
+    fn new(secs: i64) -> Self {
+        Self(AtomicI64::new(secs))
+    }
+}
+
+impl Clock for ManualClock {
+    fn now_utc_secs(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+fn engram_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_engram")
+}
+
+fn run_cli(root: &Path, data: &Path, args: &[&str], stdin_bytes: Option<&[u8]>) -> (Value, i32) {
+    let mut cmd = Command::new(engram_bin());
+    cmd.env("ENGRAM_DATA_DIR", data)
+        .args(["--root", root.to_str().unwrap()])
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if stdin_bytes.is_some() {
+        cmd.stdin(Stdio::piped());
+    }
+    let mut child = cmd.spawn().unwrap();
+    if let Some(bytes) = stdin_bytes {
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    let code = out.status.code().unwrap_or(-1);
+    let parsed: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "CLI non-JSON ({e}): stdout={:?} stderr={:?}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    (parsed, code)
+}
+
+fn open_fixture(
+    clock_start: i64,
+) -> (
+    TempDir,
+    engram::store::ProjectPaths,
+    Arc<ManualClock>,
+    AppDispatcher,
+    String,
+) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("proj");
+    let data = tmp.path().join("data");
+    fs::create_dir_all(root.join("src")).unwrap();
+    let canon = fs::canonicalize(&root).unwrap();
+    let paths = build_project_paths(
+        data,
+        compute_project_key(None, &canon),
+        compute_root_id(&canon),
+        canon,
+    );
+    let (_, genesis, created) = LedgerStore::init_or_register_root(&paths, clock_start).unwrap();
+    assert!(created);
+    let clock = Arc::new(ManualClock::new(clock_start));
+    let disp = AppDispatcher::open(paths.clone(), Capabilities::full(), clock.clone()).unwrap();
+    (tmp, paths, clock, disp, genesis)
+}
+
+fn send_raw(disp: &mut AppDispatcher, body: Value) -> (String, Value, u8) {
+    let bytes = serde_json::to_vec(&body).unwrap();
+    let req = decode_and_validate_request(&bytes).unwrap();
+    let res = disp.dispatch(req);
+    let parsed = serde_json::from_str(&res.json_with_lf).unwrap();
+    (res.json_with_lf, parsed, res.exit_code)
+}
+
+fn send(disp: &mut AppDispatcher, body: Value) -> (Value, u8) {
+    let (_, val, rc) = send_raw(disp, body);
+    (val, rc)
+}
+
+fn send_mcp(
+    stdin: &mut std::process::ChildStdin,
+    stdout: &mut BufReader<std::process::ChildStdout>,
+    msg: Value,
+) -> Value {
+    let mut line = serde_json::to_string(&msg).unwrap();
+    line.push('\n');
+    stdin.write_all(line.as_bytes()).unwrap();
+    stdin.flush().unwrap();
+    let mut resp = String::new();
+    stdout.read_line(&mut resp).unwrap();
+    serde_json::from_str(&resp).unwrap()
+}
+
+#[test]
+fn v12_budget_defaults_independent_clamps_and_floor() {
+    assert_eq!(DEFAULT_BOOT_TOKENS, 4_096);
+    assert_eq!(DEFAULT_BOOT_BYTES, 32_768);
+    assert_eq!(PIN_ADMISSION_MAX_TOKENS, 1_536);
+    assert_eq!(PIN_ADMISSION_MAX_BYTES, 12_288);
+    assert_eq!(DEFAULT_OP_TOKENS, 4_096);
+    assert_eq!(DEFAULT_OP_BYTES, 32_768);
+    assert_eq!(DEFAULT_OUTLINE_TOKENS, 8_192);
+    assert_eq!(DEFAULT_OUTLINE_BYTES, 65_536);
+    assert_eq!(MAX_BUDGET_TOKENS, 32_768);
+    assert_eq!(MAX_BUDGET_BYTES, 262_144);
+    assert_eq!(MIN_BUDGET_TOKENS, 128);
+    assert_eq!(MIN_BUDGET_BYTES, 512);
+
+    assert_eq!(
+        resolve_budget(None, None, BudgetProfile::BootOrDecay).unwrap(),
+        EffectiveBudget {
+            tokens: 4_096,
+            bytes: 32_768
+        }
+    );
+    assert_eq!(
+        resolve_budget(None, None, BudgetProfile::Standard).unwrap(),
+        EffectiveBudget {
+            tokens: 4_096,
+            bytes: 32_768
+        }
+    );
+    assert_eq!(
+        resolve_budget(None, None, BudgetProfile::Outline).unwrap(),
+        EffectiveBudget {
+            tokens: 8_192,
+            bytes: 65_536
+        }
+    );
+
+    // Independent dimensions: raising only tokens keeps the operation's default byte cap!
+    assert_eq!(
+        resolve_budget(Some(12_000), None, BudgetProfile::BootOrDecay).unwrap(),
+        EffectiveBudget {
+            tokens: 12_000,
+            bytes: 32_768
+        }
+    );
+    assert_eq!(
+        resolve_budget(Some(99_999), None, BudgetProfile::Standard).unwrap(),
+        EffectiveBudget {
+            tokens: 32_768,
+            bytes: 32_768
+        }
+    );
+    assert_eq!(
+        resolve_budget(None, Some(999_999), BudgetProfile::BootOrDecay).unwrap(),
+        EffectiveBudget {
+            tokens: 4_096,
+            bytes: 262_144
+        }
+    );
+    assert_eq!(
+        resolve_budget(Some(99_999), Some(999_999), BudgetProfile::Outline).unwrap(),
+        EffectiveBudget {
+            tokens: 32_768,
+            bytes: 262_144
+        }
+    );
+
+    // Below-floor rejected independently even when the other dimension is huge.
+    assert!(resolve_budget(Some(127), Some(262_144), BudgetProfile::Standard).is_err());
+    assert!(resolve_budget(Some(32_768), Some(511), BudgetProfile::Standard).is_err());
+    assert_eq!(
+        resolve_budget(Some(128), Some(512), BudgetProfile::BootOrDecay).unwrap(),
+        EffectiveBudget {
+            tokens: 128,
+            bytes: 512
+        }
+    );
+}
+
+#[test]
+fn v12_outline_over_16kib_payload_and_mcp_escaped_outer_frame() {
+    let (_tmp, paths, _clock, mut disp, _genesis) = open_fixture(1_795_700_000);
+
+    // Generate a 60-function Rust file whose single-page outline exceeds 18 KiB (> v1.1 16 KiB max)
+    // and fits comfortably inside the v1.2 default outline budget (8,192 tokens / 65,536 bytes).
+    let mut src = String::from("//! Large module for v1.2 outline budget check.\n\n");
+    for i in 0..60 {
+        src.push_str(&format!(
+            "pub fn transform_pipeline_stage_record_entry_{i:03}(\n\
+                 primary_payload_buffer: &[u8],\n\
+                 secondary_context_label: &str,\n\
+                 checkpoint_generation_index: u64,\n\
+             ) -> Result<Vec<String>, std::io::Error> {{\n\
+                 let _ = (primary_payload_buffer, secondary_context_label, checkpoint_generation_index);\n\
+                 Ok(Vec::new())\n\
+             }}\n\n"
+        ));
+    }
+    fs::write(paths.root_path.join("src/big_outline.rs"), &src).unwrap();
+
+    let (raw, out, rc) = send_raw(
+        &mut disp,
+        json!({"v": 1, "op": "outline", "args": {"path": "src/big_outline.rs"}}),
+    );
+    assert_eq!(rc, 0, "{out}");
+    assert_eq!(
+        out["truncated"], false,
+        "60-symbol >16 KiB outline must not truncate under v1.2 default outline budget"
+    );
+    assert_eq!(out["data"]["items"].as_array().unwrap().len(), 60);
+    assert!(
+        raw.len() > 16_384,
+        "expected >16 KiB payload, got {} bytes",
+        raw.len()
+    );
+    assert!(raw.len() <= 65_536);
+
+    // Exercise real stdio MCP with the same >16 KiB payload (and fully escaped JSON-RPC outer frame).
+    drop(disp);
+    let mut child = Command::new(engram_bin())
+        .env("ENGRAM_DATA_DIR", &paths.data_dir)
+        .args(["--root", paths.root_path.to_str().unwrap(), "mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    let init_r = send_mcp(
+        &mut stdin,
+        &mut stdout,
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"v12-test","version":"1"}}}),
+    );
+    assert_eq!(init_r["result"]["serverInfo"]["version"], "1.2.0");
+    stdin
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+        .unwrap();
+    stdin.flush().unwrap();
+
+    let mcp_out = send_mcp(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":"engram_outline","arguments":{"args":{"path":"src/big_outline.rs"}}}
+        }),
+    );
+    assert!(
+        mcp_out["error"].is_null(),
+        "MCP frame must carry >16 KiB escaped outline cleanly: {mcp_out}"
+    );
+    assert_eq!(mcp_out["result"]["isError"], false);
+    assert_eq!(
+        mcp_out["result"]["content"][0]["text"].as_str().unwrap(),
+        raw.trim_end_matches('\n')
+    );
+
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn v12_boot_five_ready_stories_ordering_packing_priority_and_snapshot_purity() {
+    let (_tmp, _paths, _clock, mut disp, genesis) = open_fixture(1_795_700_000);
+
+    let (seed, rc) = send(
+        &mut disp,
+        json!({
+            "v": 1, "op": "commit",
+            "args": {
+                "expectHead": genesis,
+                "requestId": "12000000-0000-4000-8000-000000000001",
+                "message": "seed 7 ready stories across 2 epics",
+                "changes": [
+                    {"type": "ticket.put", "id": "E1", "kind": "epic", "title": "Epic One"},
+                    {"type": "ticket.put", "id": "E2", "kind": "epic", "title": "Epic Two"},
+                    {"type": "ticket.put", "id": "S_P3_B", "kind": "story", "epic": "E1", "title": "P3 B story", "status": "todo", "priority": 3},
+                    {"type": "ticket.put", "id": "S_P3_A", "kind": "story", "epic": "E1", "title": "P3 A story", "status": "todo", "priority": 3},
+                    {"type": "ticket.put", "id": "S_P2_A", "kind": "story", "epic": "E2", "title": "P2 A story", "status": "todo", "priority": 2},
+                    {"type": "ticket.put", "id": "S_P1_B", "kind": "story", "epic": "E1", "title": "P1 B story", "status": "todo", "priority": 1},
+                    {"type": "ticket.put", "id": "S_P1_A", "kind": "story", "epic": "E2", "title": "P1 A story", "status": "todo", "priority": 1},
+                    {"type": "ticket.put", "id": "S_P0_A", "kind": "story", "epic": "E1", "title": "P0 A story", "status": "todo", "priority": 0},
+                    {"type": "ticket.put", "id": "S_P0_B", "kind": "story", "epic": "E2", "title": "P0 B story", "status": "todo", "priority": 0},
+                    {"type": "ticket.put", "id": "S_BLK", "kind": "story", "epic": "E1", "title": "Blocked story", "status": "todo", "priority": 3},
+                    {"type": "edge.add", "story": "S_BLK", "requires": "S_P3_A"},
+                    {"type": "memory.put", "id": "M_HOT_1", "kind": "decision", "text": "Hot decision alpha for packing priority checks."}
+                ]
+            }
+        }),
+    );
+    assert_eq!(rc, 0, "{seed}");
+    let head1 = seed["data"]["snapshot"].as_str().unwrap().to_owned();
+
+    // Acquire live claim on S_P3_A -> must NOT hide S_P3_A from snapshot-pure ready queue in boot!
+    let (cl, rc) = send(
+        &mut disp,
+        json!({
+            "v": 1, "op": "claim",
+            "args": {
+                "story": "S_P3_A",
+                "requestId": "12000000-0000-4000-8000-000000000002",
+                "run": "12000000-0000-4000-8000-100000000001",
+                "turn": "t1", "session": "s1", "harness": "codex", "model": "gpt-6.2-astra"
+            }
+        }),
+    );
+    assert_eq!(rc, 0, "{cl}");
+
+    // Save an open handoff so we verify live vs explicit snapshot purity and packing order.
+    let (hs, rc) = send(
+        &mut disp,
+        json!({
+            "v": 1, "op": "handoff_save",
+            "args": {
+                "requestId": "12000000-0000-4000-8000-000000000003",
+                "story": "S_P3_A",
+                "summary": "Live handoff for priority ordering test",
+                "nextSteps": ["Step one"]
+            }
+        }),
+    );
+    assert_eq!(rc, 0, "{hs}");
+
+    // Global live boot: offers 5 ready stories ordered priority DESC, id ASC + latestHandoff.
+    let (boot_g, rc) = send(&mut disp, json!({"v": 1, "op": "boot", "args": {}}));
+    assert_eq!(rc, 0, "{boot_g}");
+    let ready_ids: Vec<&str> = boot_g["data"]["ready"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ready_ids,
+        vec!["S_P3_A", "S_P3_B", "S_P2_A", "S_P1_A", "S_P1_B"]
+    );
+    assert_eq!(boot_g["data"]["latestHandoff"]["id"], "1");
+    assert_eq!(boot_g["truncated"], false);
+
+    // Epic E1 scope: only E1's ready stories in order.
+    let (boot_e1, rc) = send(
+        &mut disp,
+        json!({"v": 1, "op": "boot", "args": {"epic": "E1"}}),
+    );
+    assert_eq!(rc, 0, "{boot_e1}");
+    let e1_ids: Vec<&str> = boot_e1["data"]["ready"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(e1_ids, vec!["S_P3_A", "S_P3_B", "S_P1_B", "S_P0_A"]);
+    assert_eq!(boot_e1["data"]["focus"]["id"], "E1");
+    assert_eq!(boot_e1["data"]["latestHandoff"]["id"], "1");
+
+    // Story scope on ready S_P3_B: ONLY S_P3_B in ready (never siblings).
+    let (boot_s, rc) = send(
+        &mut disp,
+        json!({"v": 1, "op": "boot", "args": {"story": "S_P3_B"}}),
+    );
+    assert_eq!(rc, 0, "{boot_s}");
+    let s_ids: Vec<&str> = boot_s["data"]["ready"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(s_ids, vec!["S_P3_B"]);
+
+    // Explicit snapshot boot: NEVER includes live `latestHandoff`, still returns 5 ready stories!
+    let (boot_snap, rc) = send(
+        &mut disp,
+        json!({"v": 1, "op": "boot", "args": {"snapshot": head1}}),
+    );
+    assert_eq!(rc, 0, "{boot_snap}");
+    assert!(boot_snap["data"].get("latestHandoff").is_none());
+    assert_eq!(boot_snap["data"]["ready"].as_array().unwrap().len(), 5);
+
+    // Packing priority order: pins -> focus -> 1st ready story -> latestHandoff -> remaining ready -> hot.
+    // Pick a tight byte budget just large enough for envelope + 1st ready story + latestHandoff,
+    // not enough for all 5 ready stories + hot memory.
+    let (boot_tight, rc) = send(
+        &mut disp,
+        json!({"v": 1, "op": "boot", "args": {}, "budget": {"tokens": 4096, "bytes": 512}}),
+    );
+    assert_eq!(rc, 0, "{boot_tight}");
+    assert_eq!(boot_tight["truncated"], true);
+    let tight_ready: Vec<&str> = boot_tight["data"]["ready"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert!(
+        tight_ready.first() == Some(&"S_P3_A"),
+        "first ready story must pack ahead of remaining stories: {boot_tight}"
+    );
+    assert_eq!(
+        boot_tight["data"]["latestHandoff"]["id"], "1",
+        "latestHandoff must pack right after first ready story and ahead of remaining ready/hot: {boot_tight}"
+    );
+}
+
+#[test]
+fn v12_boot_rich_handoff_hint_and_graceful_degradation_500_512_600() {
+    let (_tmp, paths, _clock, mut disp, genesis) = open_fixture(1_795_700_000);
+
+    let (seed, rc) = send(
+        &mut disp,
+        json!({
+            "v": 1, "op": "commit",
+            "args": {
+                "expectHead": genesis,
+                "requestId": "12000000-0000-4000-8000-000000000010",
+                "message": "seed story",
+                "changes": [
+                    {"type": "ticket.put", "id": "E1", "kind": "epic", "title": "Rich Handoff"},
+                    {"type": "ticket.put", "id": "S1", "kind": "story", "epic": "E1", "title": "Checkpoint work", "status": "doing", "priority": 2, "owner": "dev"}
+                ]
+            }
+        }),
+    );
+    assert_eq!(rc, 0, "{seed}");
+
+    // Multibyte summary (~2,200 B) with UTF-8 emoji/CJK straddling 120 B and 1,024 B boundaries,
+    // 5 nextSteps, 800 B multiline verification with multibyte chars straddling 512 B, and 4 KiB notes.
+    let mut summary = "A".repeat(118);
+    summary.push_str("🚀日本語"); // crosses byte 120
+    summary.push_str(&"B".repeat(1024 - summary.len() - 2));
+    summary.push_str("🚀日本語"); // crosses byte 1024
+    summary.push_str(&"C".repeat(1_200));
+
+    let mut verification = "cargo nextest run\n".to_owned();
+    verification.push_str(&"V".repeat(510 - verification.len()));
+    verification.push_str("🚀日本語\nsecond verification line");
+    verification.push_str(&"W".repeat(300));
+
+    let notes = format!("# Debug Notes\n\n```text\n{}\n```", "N".repeat(3_500));
+
+    let (hs, rc) = send(
+        &mut disp,
+        json!({
+            "v": 1, "op": "handoff_save",
+            "args": {
+                "requestId": "12000000-0000-4000-8000-000000000011",
+                "story": "S1",
+                "branch": "feat/v1.2-rich-budgets",
+                "summary": summary,
+                "nextSteps": ["Step 1", "Step 2", "Step 3", "Step 4", "Step 5"],
+                "verification": verification,
+                "notes": notes
+            }
+        }),
+    );
+    assert_eq!(rc, 0, "{hs}");
+
+    // 1. Default live boot -> rich hint: full summary, first 3 nextSteps, <=512 B verification, NO notes.
+    let (boot_full, rc) = send(
+        &mut disp,
+        json!({"v": 1, "op": "boot", "args": {"story": "S1"}}),
+    );
+    assert_eq!(rc, 0, "{boot_full}");
+    assert_eq!(boot_full["truncated"], false);
+    let hint = &boot_full["data"]["latestHandoff"];
+    assert_eq!(hint["id"], "1");
+    assert_eq!(hint["summary"], summary);
+    assert_eq!(hint["nextSteps"], json!(["Step 1", "Step 2", "Step 3"]));
+    let hint_ver = hint["verification"].as_str().unwrap();
+    assert!(
+        hint_ver.len() <= 512 && hint_ver.len() >= 505,
+        "verification must be UTF-8 scalar-capped at <=512 bytes, got {}",
+        hint_ver.len()
+    );
+    assert!(verification.starts_with(hint_ver));
+    assert!(
+        hint.get("notes").is_none(),
+        "boot hint must never inline notes"
+    );
+
+    // 2. Tight caller budgets (500, 512, 600 tokens) degrade gracefully without failing boot!
+    for tok_cap in [600usize, 512, 500] {
+        let (raw, b_tight, rc) = send_raw(
+            &mut disp,
+            json!({"v": 1, "op": "boot", "args": {"story": "S1"}, "budget": {"tokens": tok_cap}}),
+        );
+        assert_eq!(rc, 0, "boot must succeed at {tok_cap} tokens: {b_tight}");
+        assert!(count_tokens(&raw) <= tok_cap);
+        assert_eq!(b_tight["truncated"], true);
+        let h = &b_tight["data"]["latestHandoff"];
+        assert!(
+            h.is_object(),
+            "degraded hint should still fit at {tok_cap} tokens: {b_tight}"
+        );
+        let s = h["summary"].as_str().unwrap();
+        assert!(
+            s.len() <= 1_024,
+            "degraded summary exceeded 1024 B: {}",
+            s.len()
+        );
+        assert!(summary.starts_with(s));
+        assert!(h.get("nextSteps").is_none());
+        assert!(h.get("verification").is_none());
+    }
+
+    // 3. Even tighter budget where 1,024 B summary doesn't fit -> degrades to <=120 B summary!
+    let (raw_120, b_120, rc) = send_raw(
+        &mut disp,
+        json!({"v": 1, "op": "boot", "args": {"story": "S1"}, "budget": {"tokens": 200, "bytes": 512}}),
+    );
+    assert_eq!(rc, 0, "{b_120}");
+    assert!(count_tokens(&raw_120) <= 200 && raw_120.len() <= 512);
+    assert_eq!(b_120["truncated"], true);
+    let h_120 = &b_120["data"]["latestHandoff"];
+    assert!(h_120.is_object(), "120 B hint should fit: {b_120}");
+    let s_120 = h_120["summary"].as_str().unwrap();
+    assert!(s_120.len() <= 120 && s_120.len() >= 115);
+    assert!(summary.starts_with(s_120));
+
+    // 4. Ultra-tight budget where even 120 B hint cannot fit -> omits hint with truncated:true, never errors!
+    let (seed_pin, rc) = send(
+        &mut disp,
+        json!({
+            "v": 1, "op": "commit",
+            "args": {
+                "expectHead": seed["data"]["snapshot"],
+                "requestId": "12000000-0000-4000-8000-000000000012",
+                "message": "pin filler",
+                "changes": [{
+                    "type": "memory.put", "id": "P_FILL", "kind": "invariant", "pinned": true,
+                    "text": "P".repeat(220)
+                }]
+            }
+        }),
+    );
+    assert_eq!(rc, 0, "{seed_pin}");
+    let (raw_omit, b_omit, rc) = send_raw(
+        &mut disp,
+        json!({"v": 1, "op": "boot", "args": {"story": "S1"}, "budget": {"tokens": 260, "bytes": 512}}),
+    );
+    assert_eq!(
+        rc, 0,
+        "optional handoff must omit rather than fail: {b_omit}"
+    );
+    assert!(count_tokens(&raw_omit) <= 260 && raw_omit.len() <= 512);
+    assert_eq!(b_omit["truncated"], true);
+    assert!(b_omit["data"].get("latestHandoff").is_none());
+
+    // 5. CLI `--max-tokens 500` alias works end-to-end!
+    drop(disp);
+    let (cli_b, rc) = run_cli(
+        &paths.root_path,
+        &paths.data_dir,
+        &["boot", "--story", "S1", "--max-tokens", "500"],
+        None,
+    );
+    assert_eq!(rc, 0, "{cli_b}");
+    assert_eq!(cli_b["ok"], true);
+}
+
+#[test]
+fn v12_pins_admission_1536_and_read_time_pins_over_budget_retry_hints() {
+    let (_tmp, _paths, _clock, mut disp, genesis) = open_fixture(1_795_700_000);
+
+    // Seed ~950 tokens of active pins (impossible in v1.1's 350-token limit, valid in v1.2's 1,536-token limit).
+    let mut changes = Vec::new();
+    for i in 0..8 {
+        let words: Vec<String> = (0..25).map(|j| format!("inv{i}rule{j:02}")).collect();
+        changes.push(json!({
+            "type": "memory.put",
+            "id": format!("INV_{i}"),
+            "kind": "invariant",
+            "pinned": true,
+            "text": words.join(" ")
+        }));
+    }
+    let (c_ok, rc) = send(
+        &mut disp,
+        json!({
+            "v": 1, "op": "commit",
+            "args": {
+                "expectHead": genesis,
+                "requestId": "12000000-0000-4000-8000-000000000020",
+                "message": "seed ~850-token pin set",
+                "changes": changes
+            }
+        }),
+    );
+    assert_eq!(rc, 0, "pins under 1,536 tokens must admit: {c_ok}");
+    let head1 = c_ok["data"]["snapshot"].as_str().unwrap().to_owned();
+
+    // Default boot (4,096 tokens) succeeds with all 8 pins!
+    let (b_def, rc) = send(&mut disp, json!({"v": 1, "op": "boot", "args": {}}));
+    assert_eq!(rc, 0, "{b_def}");
+    assert_eq!(b_def["data"]["hot"].as_array().unwrap().len(), 8);
+
+    // Requesting tight 500-token boot returns `pins_over_budget` with exact actual retry hints!
+    let (b_err, rc) = send(
+        &mut disp,
+        json!({"v": 1, "op": "boot", "args": {}, "budget": {"tokens": 500}}),
+    );
+    assert_eq!(rc, 2, "{b_err}");
+    assert_eq!(b_err["error"]["code"], "pins_over_budget");
+    let needed_tok = b_err["error"]["details"]["neededTokens"].as_u64().unwrap() as usize;
+    let needed_bytes = b_err["error"]["details"]["neededBytes"].as_u64().unwrap() as usize;
+    assert!(
+        needed_tok > 500 && needed_tok <= 1_536,
+        "needed_tok={needed_tok}"
+    );
+    assert!(
+        needed_bytes > 512 && needed_bytes <= 12_288,
+        "needed_bytes={needed_bytes}"
+    );
+
+    // Retrying with exact `(neededTokens, neededBytes)` succeeds!
+    let (b_retry, rc) = send(
+        &mut disp,
+        json!({"v": 1, "op": "boot", "args": {}, "budget": {"tokens": needed_tok, "bytes": needed_bytes}}),
+    );
+    assert_eq!(
+        rc, 0,
+        "retrying with neededTokens/neededBytes must succeed: {b_retry}"
+    );
+    assert_eq!(b_retry["data"]["hot"].as_array().unwrap().len(), 8);
+
+    // Pushing pins past 1,536 tokens / 12,288 bytes rejects entire commit with `pin_limit`!
+    let mut overflow_changes = Vec::new();
+    for i in 8..20 {
+        let words: Vec<String> = (0..60).map(|j| format!("ovf{i}rule{j:02}")).collect();
+        overflow_changes.push(json!({
+            "type": "memory.put",
+            "id": format!("INV_{i}"),
+            "kind": "invariant",
+            "pinned": true,
+            "text": words.join(" ")
+        }));
+    }
+    let (c_ovf, rc) = send(
+        &mut disp,
+        json!({
+            "v": 1, "op": "commit",
+            "args": {
+                "expectHead": head1,
+                "requestId": "12000000-0000-4000-8000-000000000021",
+                "message": "overflow pin admission",
+                "changes": overflow_changes
+            }
+        }),
+    );
+    assert_eq!(rc, 2, "{c_ovf}");
+    assert_eq!(c_ovf["error"]["code"], "pin_limit");
+    assert!(c_ovf["error"]["details"]["neededTokens"].as_u64().unwrap() > 1_536);
+}
+
+#[test]
+fn v12_write_limits_exact_boundaries_and_256_commit_changes() {
+    let (_tmp, _paths, _clock, mut disp, genesis) = open_fixture(1_795_700_000);
+
+    // 1. memory.text 4096 ok / 4097 rejected; acceptance (put + patch) 4096 ok / 4097 rejected;
+    //    message 512 ok / 513 rejected; title 160 ok / 161 rejected.
+    let (c1, rc) = send(
+        &mut disp,
+        json!({
+            "v": 1, "op": "commit",
+            "args": {
+                "expectHead": genesis,
+                "requestId": "12000000-0000-4000-8000-000000000030",
+                "message": "m".repeat(512),
+                "changes": [
+                    {"type": "memory.put", "id": "M4K", "kind": "finding", "text": "x".repeat(4_096)},
+                    {"type": "ticket.put", "id": "E1", "kind": "epic", "title": "t".repeat(160)},
+                    {"type": "ticket.put", "id": "S1", "kind": "story", "epic": "E1", "title": "s".repeat(160), "status": "doing", "priority": 1, "owner": "dev", "acceptance": "a".repeat(4_096)}
+                ]
+            }
+        }),
+    );
+    assert_eq!(rc, 0, "{c1}");
+    let head1 = c1["data"]["snapshot"].as_str().unwrap().to_owned();
+
+    // ticket.patch acceptance at 4096 B succeeds.
+    let (c2, rc) = send(
+        &mut disp,
+        json!({
+            "v": 1, "op": "commit",
+            "args": {
+                "expectHead": head1,
+                "requestId": "12000000-0000-4000-8000-000000000031",
+                "message": "patch 4k acceptance",
+                "changes": [
+                    {"type": "ticket.patch", "id": "S1", "status": "done", "acceptance": "b".repeat(4_096)}
+                ]
+            }
+        }),
+    );
+    assert_eq!(rc, 0, "{c2}");
+    let head2 = c2["data"]["snapshot"].as_str().unwrap().to_owned();
+
+    // Over-limit rejections at +1 byte:
+    for bad in [
+        json!({"v":1,"op":"commit","args":{"expectHead":head2,"requestId":"12000000-0000-4000-8000-000000000032","message":"m".repeat(513),"changes":[]}}),
+        json!({"v":1,"op":"commit","args":{"expectHead":head2,"requestId":"12000000-0000-4000-8000-000000000033","message":"ok","changes":[{"type":"memory.put","id":"X","kind":"finding","text":"x".repeat(4_097)}]}}),
+        json!({"v":1,"op":"commit","args":{"expectHead":head2,"requestId":"12000000-0000-4000-8000-000000000034","message":"ok","changes":[{"type":"ticket.put","id":"E2","kind":"epic","title":"t".repeat(161)}]}}),
+        json!({"v":1,"op":"commit","args":{"expectHead":head2,"requestId":"12000000-0000-4000-8000-000000000035","message":"ok","changes":[{"type":"ticket.put","id":"S2","kind":"story","epic":"E1","title":"ok","status":"todo","priority":1,"acceptance":"a".repeat(4_097)}]}}),
+        json!({"v":1,"op":"commit","args":{"expectHead":head2,"requestId":"12000000-0000-4000-8000-000000000036","message":"ok","changes":[{"type":"ticket.patch","id":"S1","acceptance":"a".repeat(4_097)}]}}),
+    ] {
+        let bytes = serde_json::to_vec(&bad).unwrap();
+        assert_eq!(
+            decode_and_validate_request(&bytes).unwrap_err().code,
+            ErrorCode::InvalidInput,
+            "expected InvalidInput for +1 byte over limit"
+        );
+    }
+
+    // 2. 256 full-size 4,096 B memories in ONE atomic commit succeeds; 257 changes rejected!
+    let changes_256: Vec<Value> = (0..256)
+        .map(|i| {
+            json!({
+                "type": "memory.put",
+                "id": format!("BATCH_{i:03}"),
+                "kind": "finding",
+                "text": format!("batch-{i:03}-{}", "q".repeat(4_096 - 10))
+            })
+        })
+        .collect();
+    let (c256, rc) = send(
+        &mut disp,
+        json!({
+            "v": 1, "op": "commit",
+            "args": {
+                "expectHead": head2,
+                "requestId": "12000000-0000-4000-8000-000000000037",
+                "message": "256 full-size memories",
+                "changes": changes_256
+            }
+        }),
+    );
+    assert_eq!(rc, 0, "{c256}");
+    assert_eq!(c256["data"]["applied"]["memoriesPut"], 256);
+
+    let changes_257: Vec<Value> = (0..257)
+        .map(|i| json!({"type": "memory.put", "id": format!("OVF_{i:03}"), "kind": "finding", "text": "x"}))
+        .collect();
+    let req_257 = serde_json::to_vec(&json!({
+        "v": 1, "op": "commit",
+        "args": {
+            "expectHead": c256["data"]["snapshot"],
+            "requestId": "12000000-0000-4000-8000-000000000038",
+            "message": "257 changes must fail",
+            "changes": changes_257
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        decode_and_validate_request(&req_257).unwrap_err().code,
+        ErrorCode::InvalidInput
+    );
+}
+
+#[test]
+fn v12_handoff_limits_notes_secret_at_end_and_unreadable_rejection() {
+    let (_tmp, paths, _clock, mut disp, _genesis) = open_fixture(1_795_700_000);
+
+    // 1. Exact boundary handoff_save (4096 summary, 2048 multiline verification, 16384 notes,
+    //    24 completed x 512, 24 nextSteps x 512, 12 openQuestions x 512, 64 files).
+    let ok_args = json!({
+        "requestId": "12000000-0000-4000-8000-000000000040",
+        "summary": "s".repeat(4_096),
+        "completed": (0..24).map(|i| format!("c{i:02}-{}", "c".repeat(508))).collect::<Vec<_>>(),
+        "nextSteps": (0..24).map(|i| format!("n{i:02}-{}", "n".repeat(508))).collect::<Vec<_>>(),
+        "openQuestions": (0..12).map(|i| format!("q{i:02}-{}", "q".repeat(508))).collect::<Vec<_>>(),
+        "touchedFiles": (0..64).map(|i| format!("src/mod_{i:02}.rs")).collect::<Vec<_>>(),
+        "verification": format!("line1\n{}", "v".repeat(2_042)),
+        "notes": format!("# Heading\n\n{}", "m".repeat(16_384 - 11))
+    });
+    let (hs_ok, rc) = send(
+        &mut disp,
+        json!({"v": 1, "op": "handoff_save", "args": ok_args}),
+    );
+    assert_eq!(rc, 0, "{hs_ok}");
+
+    // Read back via `handoff --id 1` with larger budget -> exact notes round-trip!
+    let (ho, rc) = send(
+        &mut disp,
+        json!({"v": 1, "op": "handoff", "args": {"id": "1"}, "budget": {"tokens": 32768, "bytes": 262144}}),
+    );
+    assert_eq!(rc, 0, "{ho}");
+    assert_eq!(
+        ho["data"]["items"][0]["notes"].as_str().unwrap().len(),
+        16_384
+    );
+    assert_eq!(
+        ho["data"]["items"][0]["completed"]
+            .as_array()
+            .unwrap()
+            .len(),
+        24
+    );
+    assert_eq!(
+        ho["data"]["items"][0]["nextSteps"]
+            .as_array()
+            .unwrap()
+            .len(),
+        24
+    );
+    assert_eq!(
+        ho["data"]["items"][0]["openQuestions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        12
+    );
+    assert_eq!(
+        ho["data"]["items"][0]["touchedFiles"]
+            .as_array()
+            .unwrap()
+            .len(),
+        64
+    );
+
+    // 2. +1 rejections across every handoff field:
+    for bad_args in [
+        json!({"requestId":"12000000-0000-4000-8000-000000000041","summary":"s".repeat(4_097)}),
+        json!({"requestId":"12000000-0000-4000-8000-000000000042","summary":"ok","verification":"v".repeat(2_049)}),
+        json!({"requestId":"12000000-0000-4000-8000-000000000043","summary":"ok","notes":"n".repeat(16_385)}),
+        json!({"requestId":"12000000-0000-4000-8000-000000000044","summary":"ok","completed":(0..25).map(|i| format!("c{i}")).collect::<Vec<_>>()}),
+        json!({"requestId":"12000000-0000-4000-8000-000000000045","summary":"ok","completed":["c".repeat(513)]}),
+        json!({"requestId":"12000000-0000-4000-8000-000000000046","summary":"ok","nextSteps":(0..25).map(|i| format!("n{i}")).collect::<Vec<_>>()}),
+        json!({"requestId":"12000000-0000-4000-8000-000000000047","summary":"ok","openQuestions":(0..13).map(|i| format!("q{i}")).collect::<Vec<_>>()}),
+        json!({"requestId":"12000000-0000-4000-8000-000000000048","summary":"ok","touchedFiles":(0..65).map(|i| format!("src/f{i}.rs")).collect::<Vec<_>>()}),
+    ] {
+        let raw = serde_json::to_vec(&json!({"v":1,"op":"handoff_save","args":bad_args})).unwrap();
+        assert_eq!(
+            decode_and_validate_request(&raw).unwrap_err().code,
+            ErrorCode::InvalidInput
+        );
+    }
+
+    // 3. Secret at the VERY END of a 16,384-byte `notes` field -> SecretBlocked!
+    let secret = "ghp_0123456789abcdef0123456789abcdef0123";
+    let mut notes_with_end_secret = "a".repeat(16_384 - secret.len() - 1);
+    notes_with_end_secret.push(' ');
+    notes_with_end_secret.push_str(secret);
+    assert_eq!(notes_with_end_secret.len(), 16_384);
+    let raw_end_sec = serde_json::to_vec(&json!({
+        "v": 1, "op": "handoff_save",
+        "args": {
+            "requestId": "12000000-0000-4000-8000-000000000049",
+            "summary": "clean summary",
+            "notes": notes_with_end_secret
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        decode_and_validate_request(&raw_end_sec).unwrap_err().code,
+        ErrorCode::SecretBlocked
+    );
+
+    // Size checked BEFORE secret screening: 16,385-byte notes containing a secret -> InvalidInput!
+    let raw_over_with_sec = serde_json::to_vec(&json!({
+        "v": 1, "op": "handoff_save",
+        "args": {
+            "requestId": "12000000-0000-4000-8000-000000000050",
+            "summary": "clean summary",
+            "notes": format!("{secret} {}", "x".repeat(16_385 - secret.len() - 1))
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        decode_and_validate_request(&raw_over_with_sec)
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidInput
+    );
+
+    // 4. Unreadable checkpoint rejected on save: every individual field is <= its byte limit,
+    //    but high-token paths + items exceed MAX_BUDGET_TOKENS (32,768) for a single-item read!
+    let dense_path = "a/b/".repeat(255) + "f.rs"; // 1,024 bytes (~513 tokens each x 64 = ~32,800+ tokens!)
+    assert_eq!(dense_path.len(), 1_024);
+    let dense_item = "x!y@".repeat(128); // 512 bytes
+    let (unreadable, rc) = send(
+        &mut disp,
+        json!({
+            "v": 1, "op": "handoff_save",
+            "args": {
+                "requestId": "12000000-0000-4000-8000-000000000051",
+                "summary": "x!y@".repeat(1_024),
+                "completed": vec![dense_item.clone(); 24],
+                "nextSteps": vec![dense_item.clone(); 24],
+                "openQuestions": vec![dense_item; 12],
+                "touchedFiles": vec![dense_path; 64],
+                "verification": "x!y@".repeat(512),
+                "notes": "x!y@".repeat(4_096)
+            }
+        }),
+    );
+    assert_eq!(
+        rc, 2,
+        "unreadable checkpoint exceeding server max must be rejected: {unreadable}"
+    );
+    assert!(
+        unreadable["error"]["code"] == "invalid_input"
+            || unreadable["error"]["code"] == "budget_too_small",
+        "unexpected error code: {unreadable}"
+    );
+
+    // Prove unreadable row was NOT persisted!
+    let (ho_list, rc) = send(
+        &mut disp,
+        json!({"v": 1, "op": "handoff", "args": {"limit": 10}, "budget": {"tokens": 32768, "bytes": 262144}}),
+    );
+    assert_eq!(rc, 0, "{ho_list}");
+    assert_eq!(ho_list["data"]["items"].as_array().unwrap().len(), 1);
+
+    // 5. CLI `--notes` and `--notes-file` round-trip!
+    drop(disp);
+    let notes_path = paths.root_path.join("notes.md");
+    fs::write(&notes_path, "## From file\n- check 1\n- check 2\n").unwrap();
+    let (cli_notes, rc) = run_cli(
+        &paths.root_path,
+        &paths.data_dir,
+        &[
+            "handoff-save",
+            "--request-id",
+            "12000000-0000-4000-8000-000000000052",
+            "--summary",
+            "CLI notes flag test",
+            "--notes",
+            "Inline markdown note",
+        ],
+        None,
+    );
+    assert_eq!(rc, 0, "{cli_notes}");
+    let (cli_file, rc) = run_cli(
+        &paths.root_path,
+        &paths.data_dir,
+        &[
+            "handoff-save",
+            "--request-id",
+            "12000000-0000-4000-8000-000000000053",
+            "--summary",
+            "CLI notes-file test",
+            "--notes-file",
+            notes_path.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(rc, 0, "{cli_file}");
+    let hid = cli_file["data"]["handoffId"].as_str().unwrap();
+    let (cli_get, rc) = run_cli(
+        &paths.root_path,
+        &paths.data_dir,
+        &["handoff", "--id", hid],
+        None,
+    );
+    assert_eq!(rc, 0, "{cli_get}");
+    assert_eq!(
+        cli_get["data"]["items"][0]["notes"],
+        "## From file\n- check 1\n- check 2\n"
+    );
+
+    // 6. MCP `engram_handoff_save` schema advertises `notes` and round-trips cleanly!
+    let specs = engram::transport::mcp_schemas::enabled_tool_specs(Capabilities {
+        allow_cache_refresh: false,
+        allow_write: true,
+    });
+    let hs_tool = specs
+        .iter()
+        .find(|t| t.name == "engram_handoff_save")
+        .expect("engram_handoff_save must be enabled under allow_write");
+    assert_eq!(
+        hs_tool.input_schema["properties"]["args"]["properties"]["notes"]["type"],
+        "string"
+    );
+}
+
+#[test]
+fn v12_real_v2_to_v3_migration_and_premigration_handoff_receipt_replay() {
+    assert_eq!(LEDGER_USER_VERSION, 3);
+    assert_eq!(LEDGER_MIGRATIONS.len(), 3);
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("v2proj");
+    let data = tmp.path().join("v2data");
+    let backup_dir = tmp.path().join("backups");
+    fs::create_dir_all(&root).unwrap();
+
+    let (init_v, rc) = run_cli(&root, &data, &["init"], None);
+    assert_eq!(rc, 0, "{init_v}");
+
+    // Save a handoff WITHOUT notes (exact v1.1 payload) so its receipt & digest are recorded!
+    let pre_req_id = "12000000-0000-4000-8000-000000000060";
+    let (hs_pre, rc) = run_cli(
+        &root,
+        &data,
+        &[
+            "handoff-save",
+            "--request-id",
+            pre_req_id,
+            "--summary",
+            "Pre-migration v1.1 checkpoint",
+            "--next-step",
+            "Migrate v2 to v3",
+            "--verification",
+            "cargo nextest green",
+        ],
+        None,
+    );
+    assert_eq!(rc, 0, "{hs_pre}");
+
+    // Downgrade DB to genuine v2 schema (drop `notes` column, remove v3 migration row, user_version=2).
+    let canon = fs::canonicalize(&root).unwrap();
+    let paths = build_project_paths(
+        data.clone(),
+        compute_project_key(None, &canon),
+        compute_root_id(&canon),
+        canon,
+    );
+    {
+        let conn = Connection::open(&paths.ledger_db).unwrap();
+        let v1_cs = migration_checksum(LEDGER_MIGRATIONS[0].sql);
+        let v2_cs = migration_checksum(LEDGER_MIGRATIONS[1].sql);
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             ALTER TABLE handoffs DROP COLUMN notes;
+             DELETE FROM schema_migrations WHERE version > 2;",
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE schema_migrations SET checksum = ?1 WHERE version = 1",
+            params![v1_cs.as_slice()],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE schema_migrations SET checksum = ?1 WHERE version = 2",
+            params![v2_cs.as_slice()],
+        )
+        .unwrap();
+        conn.pragma_update(None, "application_id", LEDGER_APPLICATION_ID)
+            .unwrap();
+        conn.pragma_update(None, "user_version", 2).unwrap();
+    }
+
+    // Opening a v2 ledger directly must fail with `migration_required` (exit 2).
+    let (need_mig, rc) = run_cli(&root, &data, &["status"], None);
+    assert_eq!(rc, 2, "{need_mig}");
+    assert_eq!(need_mig["error"]["code"], "migration_required");
+
+    // Run real `engram migrate --backup-dir <dir>`!
+    let (mig, rc) = run_cli(
+        &root,
+        &data,
+        &["migrate", "--backup-dir", backup_dir.to_str().unwrap()],
+        None,
+    );
+    assert_eq!(rc, 0, "{mig}");
+    assert_eq!(mig["data"]["appliedMigrations"], 1);
+    assert!(Path::new(mig["data"]["backupPath"].as_str().unwrap()).exists());
+
+    // Replay the exact pre-migration v1.1 `handoff_save` request -> exact receipt match!
+    let (hs_replay, rc) = run_cli(
+        &root,
+        &data,
+        &[
+            "handoff-save",
+            "--request-id",
+            pre_req_id,
+            "--summary",
+            "Pre-migration v1.1 checkpoint",
+            "--next-step",
+            "Migrate v2 to v3",
+            "--verification",
+            "cargo nextest green",
+        ],
+        None,
+    );
+    assert_eq!(rc, 0, "{hs_replay}");
+    assert_eq!(hs_replay, hs_pre);
+
+    // Same requestId WITH `notes` added -> must fail with `idempotency_mismatch`!
+    let (hs_mismatch, rc) = run_cli(
+        &root,
+        &data,
+        &[
+            "handoff-save",
+            "--request-id",
+            pre_req_id,
+            "--summary",
+            "Pre-migration v1.1 checkpoint",
+            "--next-step",
+            "Migrate v2 to v3",
+            "--verification",
+            "cargo nextest green",
+            "--notes",
+            "Sneaky post-migration notes",
+        ],
+        None,
+    );
+    assert_eq!(rc, 3, "{hs_mismatch}");
+    assert_eq!(hs_mismatch["error"]["code"], "idempotency_mismatch");
+
+    // Reading pre-migration handoff omits absent `notes` on the wire!
+    let (ho_pre, rc) = run_cli(&root, &data, &["handoff", "--id", "1"], None);
+    assert_eq!(rc, 0, "{ho_pre}");
+    assert!(ho_pre["data"]["items"][0].get("notes").is_none());
+
+    let (chk, rc) = run_cli(&root, &data, &["check"], None);
+    assert_eq!(rc, 0, "{chk}");
+    assert_eq!(chk["data"]["integrity"], "ok");
+
+    // Verify migration rollback leaves user_version=2 intact when a v2 DB fails mid-migration
+    // (e.g. pre-existing conflicting `notes` column causes MIGRATION_V3_SQL to error transactionally).
+    let rb_tmp = TempDir::new().unwrap();
+    let rb_root = rb_tmp.path().join("rbproj");
+    let rb_data = rb_tmp.path().join("rbdata");
+    let rb_backup = rb_tmp.path().join("rbbackups");
+    fs::create_dir_all(&rb_root).unwrap();
+    let (rb_init, rc) = run_cli(&rb_root, &rb_data, &["init"], None);
+    assert_eq!(rc, 0, "{rb_init}");
+    let rb_canon = fs::canonicalize(&rb_root).unwrap();
+    let rb_paths = build_project_paths(
+        rb_data.clone(),
+        compute_project_key(None, &rb_canon),
+        compute_root_id(&rb_canon),
+        rb_canon,
+    );
+    {
+        // Leave `notes` column present while rolling `user_version` back to 2 so V3 ALTER TABLE fails!
+        let conn = Connection::open(&rb_paths.ledger_db).unwrap();
+        conn.execute("DELETE FROM schema_migrations WHERE version > 2", [])
+            .unwrap();
+        conn.pragma_update(None, "user_version", 2).unwrap();
+    }
+    let (rb_mig, rc) = run_cli(
+        &rb_root,
+        &rb_data,
+        &["migrate", "--backup-dir", rb_backup.to_str().unwrap()],
+        None,
+    );
+    assert_eq!(rc, 5, "failing migration must abort with corrupt: {rb_mig}");
+    assert_eq!(rb_mig["error"]["code"], "corrupt");
+    {
+        let conn = Connection::open(&rb_paths.ledger_db).unwrap();
+        let ver: i32 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, 2, "failed migration must roll back user_version to 2");
+        let mig_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM schema_migrations WHERE version = 3",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(mig_rows, 0, "failed migration must not record v3 row");
+    }
+}

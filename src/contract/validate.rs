@@ -246,7 +246,7 @@ fn parse_args<T: serde::de::DeserializeOwned>(
 
 fn map_json_err(err: StrictJsonError) -> DomainError {
     let msg = match err {
-        StrictJsonError::TooLarge => "input payload exceeds 64 KiB limit".to_owned(),
+        StrictJsonError::TooLarge => "input payload exceeds 2 MiB limit".to_owned(),
         StrictJsonError::DepthExceeded => "JSON nesting depth exceeds 12".to_owned(),
         StrictJsonError::DuplicateKey(_) => "duplicate JSON key rejected".to_owned(),
         StrictJsonError::InvalidNumber => "non-integer or out-of-range JSON number".to_owned(),
@@ -387,7 +387,7 @@ fn validate_commit(a: &mut CommitArgs) -> Result<(), DomainError> {
     if !a.dry_run || !a.request_id.is_empty() {
         a.request_id = validate_uuid(&a.request_id, "requestId")?;
     }
-    validate_text(&a.message, "message", limits::TEXT_OR_MESSAGE, false, true)?;
+    validate_text(&a.message, "message", limits::COMMIT_MESSAGE, false, true)?;
     if let Some(actor) = &a.actor {
         validate_text(actor, "actor", limits::SHORT_LABEL, false, true)?;
     }
@@ -452,7 +452,7 @@ fn validate_memory_put(change: &ChangeOp) -> Result<(), DomainError> {
         return Ok(());
     };
     validate_logical_id(id, "memory.id")?;
-    validate_text(text, "memory.text", limits::TEXT_OR_MESSAGE, true, true)?;
+    validate_text(text, "memory.text", limits::MEMORY_TEXT, true, true)?;
     validate_text(origin, "memory.origin", limits::SHORT_LABEL, false, true)?;
     if let Some(st) = story {
         validate_logical_id(st, "memory.story")?;
