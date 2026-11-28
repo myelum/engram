@@ -1553,7 +1553,7 @@ fn v12_byte_pruning_keeps_rich_list_and_boot_packing_fast() {
     assert!(raw.len() <= 6_000);
     assert!(list["data"]["nextCursor"].is_string());
     assert!(
-        list_elapsed < std::time::Duration::from_millis(1_500),
+        list_elapsed < std::time::Duration::from_millis(500),
         "100-row rich handoff packing took {list_elapsed:?} (quadratic retokenization?)"
     );
 
@@ -1594,7 +1594,141 @@ fn v12_byte_pruning_keeps_rich_list_and_boot_packing_fast() {
     assert_eq!(boot["data"]["hot"].as_array().unwrap().len(), 3);
     assert!(braw.len() as u64 <= pins_bytes + 60);
     assert!(
-        boot_elapsed < std::time::Duration::from_millis(1_500),
+        boot_elapsed < std::time::Duration::from_millis(500),
         "nearly-full boot packing took {boot_elapsed:?} (quadratic retokenization?)"
     );
+}
+
+#[test]
+fn v12_paged_list_exact_byte_boundaries_clipped_and_final_pages() {
+    let (_tmp, _p, _c, mut disp, _genesis) = open_fixture(1_795_800_000);
+    for i in 0..3 {
+        let (r, rc) = send(
+            &mut disp,
+            json!({"v": 1, "op": "handoff_save", "args": {
+                "requestId": format!("12000000-0000-4000-8000-{:012}", 2_000 + i),
+                "summary": format!("boundary-{i}-{}", "x".repeat(400))
+            }}),
+        );
+        assert_eq!(rc, 0, "{r}");
+    }
+
+    // 1. Clipped page (nextCursor set, truncated:true): budgetBytes == exact serialized length
+    //    must succeed with that exact page; budgetBytes - 1 must return a convergent retry hint.
+    let (raw_clip, clip, rc) = send_raw(
+        &mut disp,
+        json!({"v": 1, "op": "handoff", "args": {"limit": 1}, "budget": {"tokens": 32768, "bytes": MAX_BUDGET_BYTES}}),
+    );
+    assert_eq!(rc, 0, "{clip}");
+    assert_eq!(clip["data"]["items"].as_array().unwrap().len(), 1);
+    assert!(clip["data"]["nextCursor"].is_string());
+    assert_eq!(clip["truncated"], true);
+    let b_clip = raw_clip.len();
+    assert!(
+        b_clip > 513,
+        "clipped page must exceed the minimum budget floor"
+    );
+    let (raw_exact, exact, rc) = send_raw(
+        &mut disp,
+        json!({"v": 1, "op": "handoff", "args": {"limit": 1}, "budget": {"tokens": 32768, "bytes": b_clip}}),
+    );
+    assert_eq!(rc, 0, "exact clipped byte budget must fit: {exact}");
+    assert_eq!(raw_exact, raw_clip);
+    let (under, rc) = send(
+        &mut disp,
+        json!({"v": 1, "op": "handoff", "args": {"limit": 1}, "budget": {"tokens": 32768, "bytes": b_clip - 1}}),
+    );
+    assert_eq!(rc, 2, "{under}");
+    assert_eq!(under["error"]["code"], "budget_too_small");
+    let need = under["error"]["details"]["neededBytes"].as_u64().unwrap();
+    assert_eq!(
+        need as usize, b_clip,
+        "retry hint must equal the exact clipped page size"
+    );
+    let (retry, rc) = send(
+        &mut disp,
+        json!({"v": 1, "op": "handoff", "args": {"limit": 1}, "budget": {"tokens": 32768, "bytes": need}}),
+    );
+    assert_eq!(rc, 0, "neededBytes retry must converge: {retry}");
+
+    // 2. Final page (nextCursor:null, truncated:false): budgetBytes == exact serialized length
+    //    must return ALL rows without a cursor, even though pruning once assumed a cursor.
+    let (raw_final, fin, rc) = send_raw(
+        &mut disp,
+        json!({"v": 1, "op": "handoff", "args": {"limit": 100}, "budget": {"tokens": 32768, "bytes": MAX_BUDGET_BYTES}}),
+    );
+    assert_eq!(rc, 0, "{fin}");
+    assert_eq!(fin["data"]["items"].as_array().unwrap().len(), 3);
+    assert!(fin["data"]["nextCursor"].is_null());
+    assert_eq!(fin["truncated"], false);
+    let b_final = raw_final.len();
+    let (raw_fexact, fexact, rc) = send_raw(
+        &mut disp,
+        json!({"v": 1, "op": "handoff", "args": {"limit": 100}, "budget": {"tokens": 32768, "bytes": b_final}}),
+    );
+    assert_eq!(rc, 0, "exact final-page byte budget must fit: {fexact}");
+    assert_eq!(raw_fexact, raw_final);
+    assert_eq!(fexact["data"]["items"].as_array().unwrap().len(), 3);
+    assert!(fexact["data"]["nextCursor"].is_null());
+    assert_eq!(fexact["truncated"], false);
+    // One byte less: either a smaller clipped page or a convergent BudgetTooSmall retry.
+    let (raw_under, under, rc) = send_raw(
+        &mut disp,
+        json!({"v": 1, "op": "handoff", "args": {"limit": 100}, "budget": {"tokens": 32768, "bytes": b_final - 1}}),
+    );
+    if rc == 0 {
+        assert!(raw_under.len() < b_final);
+        assert!(under["data"]["items"].as_array().unwrap().len() < 3);
+        assert!(under["data"]["nextCursor"].is_string());
+    } else {
+        assert_eq!(rc, 2, "{under}");
+        assert_eq!(under["error"]["code"], "budget_too_small");
+        let need = under["error"]["details"]["neededBytes"].as_u64().unwrap();
+        let (retry, rc) = send(
+            &mut disp,
+            json!({"v": 1, "op": "handoff", "args": {"limit": 100}, "budget": {"tokens": 32768, "bytes": need}}),
+        );
+        assert_eq!(rc, 0, "neededBytes retry must converge: {retry}");
+    }
+
+    // 3. Single-row final page is SMALLER than any cursor-carrying page: exact bytes must still
+    //    return it, and one byte less must fail with a convergent hint (no smaller page exists).
+    let (_tmp2, _p2, _c2, mut disp2, _) = open_fixture(1_795_800_100);
+    let (r, rc) = send(
+        &mut disp2,
+        json!({"v": 1, "op": "handoff_save", "args": {
+            "requestId": "12000000-0000-4000-8000-000000002999",
+            "summary": format!("solo-{}", "y".repeat(400))
+        }}),
+    );
+    assert_eq!(rc, 0, "{r}");
+    let (raw_one, one, rc) = send_raw(
+        &mut disp2,
+        json!({"v": 1, "op": "handoff", "args": {}, "budget": {"tokens": 32768, "bytes": MAX_BUDGET_BYTES}}),
+    );
+    assert_eq!(rc, 0, "{one}");
+    assert_eq!(one["data"]["items"].as_array().unwrap().len(), 1);
+    assert!(one["data"]["nextCursor"].is_null());
+    assert_eq!(one["truncated"], false);
+    let b_one = raw_one.len();
+    assert!(b_one > 513);
+    let (raw_ok, ok, rc) = send_raw(
+        &mut disp2,
+        json!({"v": 1, "op": "handoff", "args": {}, "budget": {"tokens": 32768, "bytes": b_one}}),
+    );
+    assert_eq!(rc, 0, "single-row final page at exact bytes must fit: {ok}");
+    assert_eq!(raw_ok, raw_one);
+    let (under, rc) = send(
+        &mut disp2,
+        json!({"v": 1, "op": "handoff", "args": {}, "budget": {"tokens": 32768, "bytes": b_one - 1}}),
+    );
+    assert_eq!(rc, 2, "{under}");
+    assert_eq!(under["error"]["code"], "budget_too_small");
+    let need = under["error"]["details"]["neededBytes"].as_u64().unwrap();
+    assert_eq!(need as usize, b_one);
+    let (retry, rc) = send(
+        &mut disp2,
+        json!({"v": 1, "op": "handoff", "args": {}, "budget": {"tokens": 32768, "bytes": need}}),
+    );
+    assert_eq!(rc, 0, "neededBytes retry must converge: {retry}");
 }
