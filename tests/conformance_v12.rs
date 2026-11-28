@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 use engram::app::{AppDispatcher, Capabilities, Clock};
@@ -1016,6 +1017,18 @@ fn v12_real_v2_to_v3_migration_and_premigration_handoff_receipt_replay() {
     assert_eq!(LEDGER_USER_VERSION, 3);
     assert_eq!(LEDGER_MIGRATIONS.len(), 3);
 
+    // Frozen genuine v1.1 artifacts for the exact pre-migration request below (no `notes`):
+    // RFC 8785 canonical preimage and SHA-256("engram.v1.request.handoff_save" || 0x00 || json),
+    // computed independently of the v1.2 hashing code so any preimage drift breaks this test.
+    const FROZEN_V11_CANONICAL: &str = "{\"branch\":null,\"completed\":[],\"harness\":null,\"model\":null,\"nextSteps\":[\"Migrate v2 to v3\"],\"op\":\"handoff_save\",\"openQuestions\":[],\"session\":null,\"story\":null,\"summary\":\"Pre-migration v1.1 checkpoint\",\"supersedesId\":null,\"tokenCount\":null,\"touchedFiles\":[],\"verification\":\"cargo nextest green\"}";
+    const FROZEN_V11_DIGEST: &str =
+        "7a595867d225aef016d32d32675ec3b72747fca3d5f0da0e539509cdb2545459";
+    let mut hasher = Sha256::new();
+    hasher.update(b"engram.v1.request.handoff_save");
+    hasher.update([0u8]);
+    hasher.update(FROZEN_V11_CANONICAL.as_bytes());
+    assert_eq!(hex::encode(hasher.finalize()), FROZEN_V11_DIGEST);
+
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("v2proj");
     let data = tmp.path().join("v2data");
@@ -1076,6 +1089,15 @@ fn v12_real_v2_to_v3_migration_and_premigration_handoff_receipt_replay() {
         conn.pragma_update(None, "application_id", LEDGER_APPLICATION_ID)
             .unwrap();
         conn.pragma_update(None, "user_version", 2).unwrap();
+        // The stored v1.1 receipt digest must equal the frozen genuine v1.1 artifact.
+        let stored: Vec<u8> = conn
+            .query_row(
+                "SELECT request_digest FROM requests WHERE request_id = ?1",
+                params![pre_req_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(hex::encode(&stored), FROZEN_V11_DIGEST);
     }
 
     // Opening a v2 ledger directly must fail with `migration_required` (exit 2).
@@ -1113,6 +1135,18 @@ fn v12_real_v2_to_v3_migration_and_premigration_handoff_receipt_replay() {
     );
     assert_eq!(rc, 0, "{hs_replay}");
     assert_eq!(hs_replay, hs_pre);
+    // Migration must not rewrite the frozen v1.1 digest.
+    {
+        let conn = Connection::open(&paths.ledger_db).unwrap();
+        let stored: Vec<u8> = conn
+            .query_row(
+                "SELECT request_digest FROM requests WHERE request_id = ?1",
+                params![pre_req_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(hex::encode(&stored), FROZEN_V11_DIGEST);
+    }
 
     // Same requestId WITH `notes` added -> must fail with `idempotency_mismatch`!
     let (hs_mismatch, rc) = run_cli(
@@ -1191,4 +1225,376 @@ fn v12_real_v2_to_v3_migration_and_premigration_handoff_receipt_replay() {
             .unwrap();
         assert_eq!(mig_rows, 0, "failed migration must not record v3 row");
     }
+
+    // Real post-DDL rollback: downgrade cleanly, then inject a failure AFTER the v3
+    // `ALTER TABLE handoffs ADD COLUMN notes` succeeds (trigger aborts the v3 migration-row
+    // INSERT). The atomic unit must roll the ALTER back: no half-applied `notes` column.
+    {
+        let conn = Connection::open(&rb_paths.ledger_db).unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             ALTER TABLE handoffs DROP COLUMN notes;
+             CREATE TRIGGER fail_v3_insert BEFORE INSERT ON schema_migrations
+             WHEN NEW.version = 3 BEGIN
+                 SELECT RAISE(ABORT, 'injected post-DDL migration failure');
+             END;",
+        )
+        .unwrap();
+    }
+    let (rb2_mig, rc) = run_cli(
+        &rb_root,
+        &rb_data,
+        &["migrate", "--backup-dir", rb_backup.to_str().unwrap()],
+        None,
+    );
+    assert_eq!(rc, 5, "post-DDL failure must abort: {rb2_mig}");
+    assert_eq!(rb2_mig["error"]["code"], "io_error");
+    {
+        let conn = Connection::open(&rb_paths.ledger_db).unwrap();
+        let ver: i32 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, 2, "post-DDL failure must roll back user_version to 2");
+        let notes_cols: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('handoffs') WHERE name = 'notes'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            notes_cols, 0,
+            "ALTER TABLE must roll back: no half-applied notes column"
+        );
+        let mig_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM schema_migrations WHERE version = 3",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(mig_rows, 0);
+        // Removing the injected failure lets the same DB migrate cleanly afterwards.
+        conn.execute_batch("DROP TRIGGER fail_v3_insert;").unwrap();
+    }
+    let (rb3_mig, rc) = run_cli(
+        &rb_root,
+        &rb_data,
+        &["migrate", "--backup-dir", rb_backup.to_str().unwrap()],
+        None,
+    );
+    assert_eq!(
+        rc, 0,
+        "migration must succeed after removing injected failure: {rb3_mig}"
+    );
+    assert_eq!(rb3_mig["data"]["appliedMigrations"], 1);
+    {
+        let conn = Connection::open(&rb_paths.ledger_db).unwrap();
+        let ver: i32 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, 3);
+        let notes_cols: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('handoffs') WHERE name = 'notes'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(notes_cols, 1);
+    }
+}
+
+#[test]
+fn v12_boot_retry_hints_respect_wire_floors_through_dispatcher() {
+    // Byte-only overflow: token-cheap, byte-heavy pin overflows the 512-byte floor cap.
+    let (_tmp, _p, _c, mut disp, genesis) = open_fixture(1_795_700_000);
+    let (seed, rc) = send(
+        &mut disp,
+        json!({
+            "v": 1, "op": "commit",
+            "args": {
+                "expectHead": genesis,
+                "requestId": "12000000-0000-4000-8000-000000000080",
+                "message": "byte-heavy pin",
+                "changes": [{"type": "memory.put", "id": "P_BYTE", "kind": "invariant", "pinned": true, "text": "a".repeat(400)}]
+            }
+        }),
+    );
+    assert_eq!(rc, 0, "{seed}");
+    let (err, rc) = send(
+        &mut disp,
+        json!({"v": 1, "op": "boot", "args": {}, "budget": {"tokens": 32768, "bytes": 512}}),
+    );
+    assert_eq!(rc, 2, "{err}");
+    assert_eq!(err["error"]["code"], "pins_over_budget");
+    let need_tok = err["error"]["details"]["neededTokens"].as_u64().unwrap();
+    let need_bytes = err["error"]["details"]["neededBytes"].as_u64().unwrap();
+    assert!(
+        need_tok >= MIN_BUDGET_TOKENS as u64,
+        "byte-only overflow suggested sub-floor neededTokens={need_tok}: {err}"
+    );
+    assert!(need_bytes > 512);
+    // The exact suggested retry must pass wire validation AND succeed.
+    let retry = json!({"v": 1, "op": "boot", "args": {}, "budget": {"tokens": need_tok, "bytes": need_bytes}});
+    let req = decode_and_validate_request(&serde_json::to_vec(&retry).unwrap()).unwrap();
+    let res = disp.dispatch(req);
+    assert_eq!(
+        res.exit_code, 0,
+        "byte-only retry rejected: {}",
+        res.json_with_lf
+    );
+
+    // Token-only overflow: dense punctuation pin overflows the 128-token floor cap.
+    let (_tmp2, _p2, _c2, mut disp2, genesis2) = open_fixture(1_795_700_000);
+    let (seed2, rc) = send(
+        &mut disp2,
+        json!({
+            "v": 1, "op": "commit",
+            "args": {
+                "expectHead": genesis2,
+                "requestId": "12000000-0000-4000-8000-000000000081",
+                "message": "token-heavy pin",
+                "changes": [{"type": "memory.put", "id": "P_TOK", "kind": "invariant", "pinned": true, "text": "!@#$%^&*()".repeat(26)}]
+            }
+        }),
+    );
+    assert_eq!(rc, 0, "{seed2}");
+    let (err2, rc) = send(
+        &mut disp2,
+        json!({"v": 1, "op": "boot", "args": {}, "budget": {"tokens": 128, "bytes": 2000}}),
+    );
+    assert_eq!(rc, 2, "{err2}");
+    assert_eq!(err2["error"]["code"], "pins_over_budget");
+    let need_tok2 = err2["error"]["details"]["neededTokens"].as_u64().unwrap();
+    let need_bytes2 = err2["error"]["details"]["neededBytes"].as_u64().unwrap();
+    assert!(need_tok2 > 128);
+    assert!(
+        need_bytes2 >= MIN_BUDGET_BYTES as u64,
+        "token-only overflow suggested sub-floor neededBytes={need_bytes2}: {err2}"
+    );
+    let retry2 = json!({"v": 1, "op": "boot", "args": {}, "budget": {"tokens": need_tok2, "bytes": need_bytes2}});
+    let req2 = decode_and_validate_request(&serde_json::to_vec(&retry2).unwrap()).unwrap();
+    let res2 = disp2.dispatch(req2);
+    assert_eq!(
+        res2.exit_code, 0,
+        "token-only retry rejected: {}",
+        res2.json_with_lf
+    );
+}
+
+/// Dense near-limit handoff args (59 high-token paths + 1-token-per-byte summary knob).
+fn dense_handoff_args(pad: usize, request_id: &str) -> Value {
+    json!({
+        "requestId": request_id,
+        "summary": "x!y@".repeat(512 + pad),
+        "touchedFiles": vec!["a/b/".repeat(255) + "f.rs"; 59]
+    })
+}
+
+fn dense_args_struct(pad: usize) -> engram::contract::requests::HandoffSaveArgs {
+    serde_json::from_value(dense_handoff_args(
+        pad,
+        "12000000-0000-4000-8000-000000000091",
+    ))
+    .unwrap()
+}
+
+#[test]
+fn v12_handoff_near_limit_resolved_paginated_row_reads_within_server_max() {
+    // Find the largest accepted pad via the exported readability guard.
+    let (mut lo, mut hi) = (0usize, 512usize);
+    assert!(
+        engram::contract::validate_handoff_readable_within_server_max(&dense_args_struct(lo))
+            .is_ok()
+    );
+    assert!(
+        engram::contract::validate_handoff_readable_within_server_max(&dense_args_struct(hi))
+            .is_err()
+    );
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2;
+        if engram::contract::validate_handoff_readable_within_server_max(&dense_args_struct(mid))
+            .is_ok()
+        {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+
+    let (_tmp, _p, _c, mut disp, _genesis) = open_fixture(1_795_700_000);
+    let (r1, rc) = send(
+        &mut disp,
+        json!({"v": 1, "op": "handoff_save", "args": {"requestId": "12000000-0000-4000-8000-000000000092", "summary": "small first"}}),
+    );
+    assert_eq!(rc, 0, "{r1}");
+    let (r2, rc) = send(
+        &mut disp,
+        json!({"v": 1, "op": "handoff_save", "args": dense_handoff_args(lo, "12000000-0000-4000-8000-000000000093")}),
+    );
+    assert_eq!(rc, 0, "near-limit row must be accepted: {r2}");
+    // Resolve the near-limit row by superseding it with a small third row.
+    let (r3, rc) = send(
+        &mut disp,
+        json!({"v": 1, "op": "handoff_save", "args": {"requestId": "12000000-0000-4000-8000-000000000094", "summary": "small third", "supersedesId": "2"}}),
+    );
+    assert_eq!(rc, 0, "{r3}");
+
+    // Page 1 (limit 1): newest small row + cursor.
+    let (raw1, p1, rc) = send_raw(
+        &mut disp,
+        json!({"v": 1, "op": "handoff", "args": {"limit": 1, "includeResolved": true}, "budget": {"tokens": MAX_BUDGET_TOKENS, "bytes": MAX_BUDGET_BYTES}}),
+    );
+    assert_eq!(rc, 0, "{p1}");
+    assert_eq!(p1["data"]["items"][0]["handoffId"], "3");
+    let cursor = p1["data"]["nextCursor"].as_str().unwrap().to_owned();
+    assert!(count_tokens(&raw1) <= MAX_BUDGET_TOKENS && raw1.len() <= MAX_BUDGET_BYTES);
+
+    // Page 2: the near-limit RESOLVED row with resolvedAt AND a paging cursor, within server max.
+    let (raw2, p2, rc) = send_raw(
+        &mut disp,
+        json!({"v": 1, "op": "handoff", "args": {"limit": 1, "includeResolved": true, "cursor": cursor}, "budget": {"tokens": MAX_BUDGET_TOKENS, "bytes": MAX_BUDGET_BYTES}}),
+    );
+    assert_eq!(
+        rc, 0,
+        "near-limit resolved paginated row must read at server max: {p2}"
+    );
+    assert_eq!(p2["data"]["items"][0]["handoffId"], "2");
+    assert!(p2["data"]["items"][0]["resolvedAt"].is_string());
+    assert!(p2["data"]["nextCursor"].is_string());
+    assert!(
+        count_tokens(&raw2) <= MAX_BUDGET_TOKENS && raw2.len() <= MAX_BUDGET_BYTES,
+        "resolved paginated envelope exceeded server max: {} tokens / {} bytes",
+        count_tokens(&raw2),
+        raw2.len()
+    );
+}
+
+#[test]
+fn v12_handoff_token_count_wire_rejects_above_i64_max() {
+    // Distinct u64 values above i64::MAX must be rejected before hashing/storing (they would
+    // otherwise collapse to the same digest and stored INTEGER).
+    for bad in [9_223_372_036_854_775_808u64, u64::MAX] {
+        let raw = serde_json::to_vec(&json!({
+            "v": 1, "op": "handoff_save",
+            "args": {"requestId": "12000000-0000-4000-8000-000000000095", "summary": "ok", "tokenCount": bad}
+        }))
+        .unwrap();
+        assert_eq!(
+            decode_and_validate_request(&raw).unwrap_err().code,
+            ErrorCode::InvalidInput,
+            "tokenCount={bad} must be rejected"
+        );
+    }
+    // The largest wire-safe integer (2^53-1) round-trips exactly through JSON.
+    let (_tmp, _p, _c, mut disp, _genesis) = open_fixture(1_795_700_000);
+    let (ok, rc) = send(
+        &mut disp,
+        json!({"v": 1, "op": "handoff_save", "args": {"requestId": "12000000-0000-4000-8000-000000000096", "summary": "ok", "tokenCount": 9_007_199_254_740_991u64}}),
+    );
+    assert_eq!(rc, 0, "{ok}");
+    let (ho, rc) = send(
+        &mut disp,
+        json!({"v": 1, "op": "handoff", "args": {"id": "1"}, "budget": {"tokens": MAX_BUDGET_TOKENS, "bytes": MAX_BUDGET_BYTES}}),
+    );
+    assert_eq!(rc, 0, "{ho}");
+    assert_eq!(
+        ho["data"]["items"][0]["tokenCount"].as_u64().unwrap(),
+        9_007_199_254_740_991u64
+    );
+    // The CLI parses --token-count as u64 directly (no JSON safe-integer parse guard), so the
+    // validator itself must reject i64::MAX+1 before hashing/storing instead of collapsing it.
+    let (cli_bad, rc) = run_cli(
+        &_p.root_path,
+        &_p.data_dir,
+        &[
+            "handoff-save",
+            "--request-id",
+            "12000000-0000-4000-8000-000000000098",
+            "--summary",
+            "cli overflow",
+            "--token-count",
+            "9223372036854775808",
+        ],
+        None,
+    );
+    assert_eq!(
+        rc, 2,
+        "CLI tokenCount above i64::MAX must be rejected: {cli_bad}"
+    );
+    assert_eq!(cli_bad["error"]["code"], "invalid_input");
+}
+
+#[test]
+fn v12_byte_pruning_keeps_rich_list_and_boot_packing_fast() {
+    let (_tmp, _p, _c, mut disp, genesis) = open_fixture(1_795_700_000);
+
+    // 100 rich handoff rows (~1 KiB summaries) listed under a tight 6,000-byte budget must not
+    // clone & retokenize ~100 shrinking full pages (O(N^2)); byte pruning must cut straight to
+    // the viable prefix.
+    for i in 0..100 {
+        let (r, rc) = send(
+            &mut disp,
+            json!({"v": 1, "op": "handoff_save", "args": {
+                "requestId": format!("12000000-0000-4000-8000-{:012}", 1_000 + i),
+                "summary": "s".repeat(1_000)
+            }}),
+        );
+        assert_eq!(rc, 0, "{r}");
+    }
+    let start = std::time::Instant::now();
+    let (raw, list, rc) = send_raw(
+        &mut disp,
+        json!({"v": 1, "op": "handoff", "args": {"limit": 100}, "budget": {"tokens": 32768, "bytes": 6000}}),
+    );
+    let list_elapsed = start.elapsed();
+    assert_eq!(rc, 0, "{list}");
+    assert!(raw.len() <= 6_000);
+    assert!(list["data"]["nextCursor"].is_string());
+    assert!(
+        list_elapsed < std::time::Duration::from_millis(1_500),
+        "100-row rich handoff packing took {list_elapsed:?} (quadratic retokenization?)"
+    );
+
+    // Nearly-full boot packet: pins fill the byte budget; 100 byte-impossible hot candidates
+    // must be skipped in O(1) each instead of retokenizing the full packet per candidate.
+    let mut changes = Vec::new();
+    for i in 0..3 {
+        changes.push(json!({"type": "memory.put", "id": format!("PIN_{i}"), "kind": "invariant", "pinned": true, "text": "a".repeat(3_400)}));
+    }
+    for i in 0..100 {
+        changes.push(json!({"type": "memory.put", "id": format!("HOT_{i:03}"), "kind": "finding", "text": "b".repeat(500)}));
+    }
+    let (seed, rc) = send(
+        &mut disp,
+        json!({"v": 1, "op": "commit", "args": {
+            "expectHead": genesis,
+            "requestId": "12000000-0000-4000-8000-000000000097",
+            "message": "pins + 100 hot candidates",
+            "changes": changes
+        }}),
+    );
+    assert_eq!(rc, 0, "{seed}");
+    let (perr, rc) = send(
+        &mut disp,
+        json!({"v": 1, "op": "boot", "args": {}, "budget": {"tokens": 128, "bytes": 512}}),
+    );
+    assert_eq!(rc, 2, "{perr}");
+    assert_eq!(perr["error"]["code"], "pins_over_budget");
+    let pins_bytes = perr["error"]["details"]["neededBytes"].as_u64().unwrap();
+    let start = std::time::Instant::now();
+    let (braw, boot, rc) = send_raw(
+        &mut disp,
+        json!({"v": 1, "op": "boot", "args": {}, "budget": {"tokens": 32768, "bytes": pins_bytes + 60}}),
+    );
+    let boot_elapsed = start.elapsed();
+    assert_eq!(rc, 0, "{boot}");
+    assert_eq!(boot["truncated"], true);
+    assert_eq!(boot["data"]["hot"].as_array().unwrap().len(), 3);
+    assert!(braw.len() as u64 <= pins_bytes + 60);
+    assert!(
+        boot_elapsed < std::time::Duration::from_millis(1_500),
+        "nearly-full boot packing took {boot_elapsed:?} (quadratic retokenization?)"
+    );
 }
