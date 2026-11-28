@@ -19,6 +19,7 @@ import "./styles/tokens.css";
 import "./styles/global.css";
 import "./styles/acts.css";
 import "./styles/benchmarks.css";
+import "./styles/benchmarks-charts.css";
 
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";

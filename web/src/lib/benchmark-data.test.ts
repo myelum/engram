@@ -7,14 +7,22 @@ import { describe, expect, it } from "bun:test";
 import {
   buildParetoStepPath,
   computeParetoFrontier,
+  filterPointsInDomain,
   mapLinear,
   mapLog10,
   PARETO_EXPERIMENT_POINTS,
   PARETO_GUARANTEES_POINTS,
+  PARETO_VIEWS,
   percentReduction,
   percentShare,
 } from "./benchmark-data.ts";
 import { MERKLE_SCALING_POINTS, PRODUCTION_VELOCITY_POINTS } from "./benchmark-datasets.ts";
+import {
+  EXPERIMENT_CALLOUTS,
+  FULL_CALLOUTS,
+  PARETO_PILL_H,
+  ZOOM_CALLOUTS,
+} from "./chart-layout.ts";
 
 describe("Pareto frontier solver", () => {
   it("identifies Engram v1.2 on the guarantees frontier while dominating No Memory and Raw Plans", () => {
@@ -98,5 +106,31 @@ describe("production velocity and SVG scale helpers", () => {
     ]);
     expect(stepPath).toBe("M 180.0 126.0 L 270.0 126.0 L 270.0 98.0");
     expect(MERKLE_SCALING_POINTS.length).toBe(3);
+  });
+
+  it("isolates the 5 frontier cluster points inside the 350–2,500 token zoom domain", () => {
+    const zoom = PARETO_VIEWS.guarantees.zoomFrontier;
+    expect(zoom).toBeDefined();
+    if (!zoom) return;
+
+    const zoomed = filterPointsInDomain(PARETO_GUARANTEES_POINTS, zoom.domainX);
+    expect(zoomed.map((p) => p.id)).toEqual(["v12-lean", "v12-rich", "v11", "v10", "beads"]);
+  });
+
+  it("keeps all Pareto callout pills pairwise disjoint across Full, Zoom Frontier, and A/B/C", () => {
+    for (const map of [FULL_CALLOUTS, ZOOM_CALLOUTS, EXPERIMENT_CALLOUTS]) {
+      const specs = Object.values(map);
+      for (let i = 0; i < specs.length; i += 1) {
+        const a = specs[i];
+        if (!a) continue;
+        for (let j = i + 1; j < specs.length; j += 1) {
+          const b = specs[j];
+          if (!b) continue;
+          const overlapX = Math.abs(a.pillX - b.pillX) < (a.pillW + b.pillW) / 2;
+          const overlapY = Math.abs(a.pillY - b.pillY) < PARETO_PILL_H;
+          expect(overlapX && overlapY).toBe(false);
+        }
+      }
+    }
   });
 });
