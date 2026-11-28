@@ -6,6 +6,7 @@
 
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import type { OverviewPayload } from "../../server/types.ts";
+import { BenchmarksAct } from "../components/BenchmarksAct.tsx";
 import { CoolingSimulator } from "../components/CoolingSimulator.tsx";
 import { EvolutionAct } from "../components/EvolutionAct.tsx";
 import { HeroAct } from "../components/HeroAct.tsx";
@@ -160,6 +161,7 @@ export function LandingPage({
         reducedMotion={reducedMotion}
         onStaticSceneChange={onStaticSceneChange}
       />
+      <BenchmarksAct overview={overview} />
       <WireFinaleAct overview={overview} />
     </main>
   );

@@ -35,6 +35,9 @@ export function TopNav({ isLive, theme, onToggleTheme }: TopNavProps) {
           <a href="#cooling" className="nav-act-link">
             Cooling
           </a>
+          <a href="#benchmarks" className="nav-act-link">
+            Benchmarks
+          </a>
           <a href="#wire" className="nav-act-link">
             On the wire
           </a>
