@@ -1,7 +1,8 @@
 //! Pure lease liveness, fencing, heartbeat sequence, and clock-skew state machine.
 
 use crate::contract::{
-    ClaimState, DomainError, ErrorCode, ErrorDetails, LeaseMode, format_utc_timestamp,
+    ClaimHealthStats, ClaimState, DomainError, ErrorCode, ErrorDetails, LeaseMode, StatusHealth,
+    format_utc_timestamp,
 };
 
 /// Live mutable row stored in `claim_heads` for `(epoch, story)`.
@@ -192,6 +193,75 @@ pub const fn compute_claim_state(expires_at: i64, observed_at: i64) -> ClaimStat
     }
 }
 
+/// Raw claim lifecycle counts aggregated from `activity_events`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClaimActivityCounts {
+    pub claimed: u64,
+    pub released: u64,
+    pub revoked: u64,
+    pub expired: u64,
+}
+
+/// Pure inputs for deriving `engram status` adoption and lease-health telemetry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusHealthInput {
+    pub active_memories: u64,
+    pub pinned_memories: u64,
+    pub open_handoffs: u64,
+    pub latest_handoff_at: Option<i64>,
+    pub claims: ClaimActivityCounts,
+}
+
+/// Derives `StatusHealth` counters, clean-release percentage, and actionable operator hints.
+#[must_use]
+pub fn compute_status_health(input: StatusHealthInput) -> StatusHealth {
+    let clean_rate_pct = if input.claims.claimed == 0 {
+        100
+    } else {
+        let clean =
+            u128::from(input.claims.released).saturating_add(u128::from(input.claims.revoked));
+        let total = u128::from(input.claims.claimed);
+        let rounded = clean.saturating_mul(100).saturating_add(total / 2) / total;
+        u8::try_from(rounded.min(100)).unwrap_or(100)
+    };
+    let mut hints = Vec::new();
+    if input.active_memories < 5 {
+        hints.push(
+            "Low memory capture (<5 active memories): use 'engram remember' to persist findings and decisions."
+                .to_owned(),
+        );
+    }
+    if input.open_handoffs == 0 {
+        hints.push(
+            "No open handoff checkpoint: run 'engram handoff-save --notes ...' before session resets."
+                .to_owned(),
+        );
+    }
+    if input.claims.claimed > 0
+        && u128::from(input.claims.expired).saturating_mul(100)
+            > u128::from(input.claims.claimed).saturating_mul(15)
+    {
+        hints.push(
+            "High lease expiry rate (>15%): release claims via 'commit --release-claim' or 'engram release' on abort."
+                .to_owned(),
+        );
+    }
+    StatusHealth {
+        active_memories: input.active_memories,
+        pinned_memories: input.pinned_memories,
+        open_handoffs: input.open_handoffs,
+        latest_handoff_at: input.latest_handoff_at,
+        claims: ClaimHealthStats {
+            claimed: input.claims.claimed,
+            released: input.claims.released,
+            revoked: input.claims.revoked,
+            expired: input.claims.expired,
+            clean_rate_pct,
+        },
+        hints,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,5 +339,65 @@ mod tests {
                 model_changed: true,
             }
         );
+    }
+
+    #[test]
+    fn status_health_clean_rate_rounding_and_hint_boundaries() {
+        let empty = compute_status_health(StatusHealthInput {
+            active_memories: 4,
+            pinned_memories: 1,
+            open_handoffs: 0,
+            latest_handoff_at: None,
+            claims: ClaimActivityCounts::default(),
+        });
+        assert_eq!(empty.claims.clean_rate_pct, 100);
+        assert_eq!(empty.hints.len(), 2);
+
+        // Exact 15% expiry (3/20) does NOT trigger >15% warning; 4/20 (20%) DOES.
+        let at_15 = compute_status_health(StatusHealthInput {
+            active_memories: 5,
+            pinned_memories: 2,
+            open_handoffs: 1,
+            latest_handoff_at: Some(1_795_800_000),
+            claims: ClaimActivityCounts {
+                claimed: 20,
+                released: 15,
+                revoked: 2,
+                expired: 3,
+            },
+        });
+        assert_eq!(at_15.claims.clean_rate_pct, 85);
+        assert!(at_15.hints.is_empty());
+
+        let over_15 = compute_status_health(StatusHealthInput {
+            active_memories: 5,
+            pinned_memories: 2,
+            open_handoffs: 1,
+            latest_handoff_at: Some(1_795_800_000),
+            claims: ClaimActivityCounts {
+                claimed: 20,
+                released: 14,
+                revoked: 2,
+                expired: 4,
+            },
+        });
+        assert_eq!(over_15.claims.clean_rate_pct, 80);
+        assert_eq!(over_15.hints.len(), 1);
+        assert!(over_15.hints[0].contains("High lease expiry rate"));
+
+        // Rounding check: 2/3 -> 67, 1/3 -> 33, 7/8 -> 88.
+        let r23 = compute_status_health(StatusHealthInput {
+            active_memories: 5,
+            pinned_memories: 0,
+            open_handoffs: 1,
+            latest_handoff_at: Some(10),
+            claims: ClaimActivityCounts {
+                claimed: 3,
+                released: 2,
+                revoked: 0,
+                expired: 0,
+            },
+        });
+        assert_eq!(r23.claims.clean_rate_pct, 67);
     }
 }

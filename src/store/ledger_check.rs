@@ -7,13 +7,15 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::contract::{DomainError, ErrorCode, StatusData};
+use crate::core::activity::{StatusHealthInput, compute_status_health};
 use crate::core::ledger::{
     SnapshotPreimage, TicketRevPreimage, bucket_index, hash_edge_bucket, hash_id_rev_bucket,
     hash_memory_rev, hash_memory_text, hash_set_root, hash_snapshot, hash_ticket_rev,
 };
 use crate::core::tickets::validate_ticket_graph;
+use crate::store::activity_read::load_claim_activity_counts_tx;
 use crate::store::file_size_or_zero;
-use crate::store::handoff_store::count_open_handoffs_tx;
+use crate::store::handoff_store::{count_open_handoffs_tx, latest_handoff_at_tx};
 use crate::store::ledger::{
     LedgerStore, SnapshotHeader, decode_snapshot_header_row, load_current_epoch_tx,
     load_head_snapshot_tx,
@@ -54,6 +56,17 @@ impl LedgerStore {
             .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed counting active claims"))?;
 
         let open_handoffs = count_open_handoffs_tx(&self.conn, epoch)?;
+        let active_memories = active_map.len() as u64;
+        let pinned_memories = count_pinned_memories_tx(&self.conn, &active_map)?;
+        let latest_handoff_at = latest_handoff_at_tx(&self.conn)?;
+        let claim_counts = load_claim_activity_counts_tx(&self.conn)?;
+        let health = compute_status_health(StatusHealthInput {
+            active_memories,
+            pinned_memories,
+            open_handoffs,
+            latest_handoff_at,
+            claims: claim_counts,
+        });
         let roots = list_registered_roots(&self.conn)?;
         let ledger_wal =
             Path::new(&format!("{}-wal", self.paths.ledger_db.to_string_lossy())).to_path_buf();
@@ -66,7 +79,7 @@ impl LedgerStore {
             head: hex::encode(head.hash),
             head_seq: head.seq,
             snapshots: u64::try_from(snapshots).unwrap_or(0),
-            active_memories: active_map.len() as u64,
+            active_memories,
             archived_memories: archived_map.len() as u64,
             tickets: ticket_map.len() as u64,
             edges: edges.len() as u64,
@@ -78,6 +91,7 @@ impl LedgerStore {
             cache_bytes: file_size_or_zero(&self.paths.cache_db),
             cache_wal_bytes: file_size_or_zero(&cache_wal),
             roots,
+            health,
         })
     }
 
@@ -142,6 +156,25 @@ fn deep_check_inner(conn: &Connection, project_id: &str) -> Result<u64, DomainEr
     let snaps = verify_snapshot_chain(conn, project_id)?;
     verify_blocked_projections(conn, &snaps)?;
     Ok(snaps.len() as u64)
+}
+
+fn count_pinned_memories_tx(
+    conn: &Connection,
+    active_map: &BTreeMap<String, [u8; 32]>,
+) -> Result<u64, DomainError> {
+    let mut stmt = conn
+        .prepare_cached("SELECT pinned FROM memory_rev WHERE rev = ?1")
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed preparing pinned count query"))?;
+    let mut pinned_count = 0u64;
+    for rev in active_map.values() {
+        let pinned: i64 = stmt
+            .query_row(params![rev.as_slice()], |r| r.get(0))
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "missing active memory_rev row"))?;
+        if pinned != 0 {
+            pinned_count = pinned_count.saturating_add(1);
+        }
+    }
+    Ok(pinned_count)
 }
 
 fn list_registered_roots(conn: &Connection) -> Result<BTreeMap<String, String>, DomainError> {

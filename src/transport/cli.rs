@@ -19,9 +19,11 @@ use crate::transport::cli_args::{
 };
 use crate::transport::cli_ops::{
     cmd_backup, cmd_check, cmd_init, cmd_mcp, cmd_migrate, cmd_restore, cmd_revoke, cmd_status,
-    emit_domain_error, read_bounded_notes_file, read_bounded_stdin, read_commit_changes_stdin,
-    read_handoff_save_stdin, resolve_bound_paths, write_stdout,
+    emit_domain_error, new_uuid_v4, read_bounded_notes_file, read_bounded_notes_stdin,
+    read_bounded_stdin, read_commit_changes_stdin, read_handoff_save_stdin, resolve_bound_paths,
+    write_stdout,
 };
+use crate::transport::cli_remember::cmd_remember;
 
 /// Runs the `engram` CLI and returns the stable process exit code (`0, 2, 3, 4, 5`).
 pub fn run() -> ExitCode {
@@ -80,6 +82,16 @@ pub fn run() -> ExitCode {
             }
             cmd_mcp(cli.root.as_deref(), allow_cache_refresh, allow_write)
         }
+        Command::Remember(args) => reject_ro_or(cli.read_only, || {
+            cmd_remember(
+                cli.root.as_deref(),
+                RequestBudget {
+                    tokens: cli.budget,
+                    bytes: cli.budget_bytes,
+                },
+                *args,
+            )
+        }),
         other => run_v1_request_command(
             cli.root.as_deref(),
             cli.budget,
@@ -310,7 +322,11 @@ fn map_source_and_write_cmd(command: Command) -> Result<OperationV1, DomainError
         } => build_commit_op(
             message,
             expect_head,
-            request_id.unwrap_or_default(),
+            match request_id {
+                Some(id) => id,
+                None if dry_run => String::new(),
+                None => new_uuid_v4(),
+            },
             actor,
             (empty, dry_run),
             (release_story, release_claim_id, release_run),
@@ -366,7 +382,7 @@ fn map_history_and_lease_cmd(command: Command) -> Result<OperationV1, DomainErro
             lease_mode,
         } => Ok(OperationV1::Claim(ClaimArgs {
             story,
-            request_id,
+            request_id: request_id.unwrap_or_else(new_uuid_v4),
             run,
             turn,
             session,
@@ -405,7 +421,7 @@ fn map_release_and_inspect_cmd(command: Command) -> Result<OperationV1, DomainEr
             story,
             claim_id,
             run,
-            request_id,
+            request_id: request_id.unwrap_or_else(new_uuid_v4),
         })),
         Command::Claims {
             story,
@@ -474,12 +490,16 @@ fn map_handoff_cmd(command: Command) -> Result<OperationV1, DomainError> {
             if args.stdin {
                 return Ok(OperationV1::HandoffSave(read_handoff_save_stdin()?));
             }
-            let resolved_notes = match args.notes_file {
-                Some(path) => Some(read_bounded_notes_file(&path)?),
-                None => args.notes,
+            let resolved_notes = if args.notes_stdin {
+                Some(read_bounded_notes_stdin()?)
+            } else {
+                match args.notes_file {
+                    Some(path) => Some(read_bounded_notes_file(&path)?),
+                    None => args.notes,
+                }
             };
             Ok(OperationV1::HandoffSave(HandoffSaveArgs {
-                request_id: args.request_id.unwrap_or_default(),
+                request_id: args.request_id.unwrap_or_else(new_uuid_v4),
                 story: args.story,
                 branch: args.branch,
                 session: args.session,

@@ -1,11 +1,14 @@
 //! Compact wire response payloads with deterministic field ordering.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 
+pub use crate::contract::responses_activity::{
+    ActivityData, ActivityEventItem, ClaimData, ClaimHealthStats, ClaimListItem, ClaimsData,
+    HandoffData, HandoffItem, HandoffSaveData, HeartbeatData, ReleaseData, StatusData,
+    StatusHealth,
+};
 use crate::contract::types::{
-    ClaimState, EvidenceRef, LeaseMode, MemoryKind, StoryStatus, TicketKind, VerificationStatus,
+    EvidenceRef, MemoryKind, StoryStatus, TicketKind, VerificationStatus,
 };
 
 /// One entry in `boot.data.hot`.
@@ -324,99 +327,6 @@ pub struct DiffData {
     pub next_cursor: Option<String>,
 }
 
-/// Response payload for `claim`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClaimData {
-    pub story: String,
-    pub claim_id: String,
-    pub lease_mode: LeaseMode,
-    pub expires_at: String,
-}
-
-/// Response payload for `heartbeat`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HeartbeatData {
-    pub claim_id: String,
-    pub beat_seq: u64,
-    pub expires_at: String,
-}
-
-/// Response payload for `release`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReleaseData {
-    pub event_id: String,
-    pub state: String,
-    pub expires_at: Option<String>,
-}
-
-/// Entry in `claims` response.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClaimListItem {
-    pub story: String,
-    pub claim_id: String,
-    pub session: String,
-    pub harness: String,
-    pub model: String,
-    pub worktree: String,
-    pub state: ClaimState,
-    pub expires_at: String,
-}
-
-/// Response payload for `claims`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClaimsData {
-    pub observed_at: String,
-    pub items: Vec<ClaimListItem>,
-    pub next_cursor: Option<String>,
-}
-
-/// Entry in `activity` response (decimal-string IDs, internal request fields excluded).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ActivityEventItem {
-    pub event_id: String,
-    pub kind: String,
-    pub at: String,
-    pub snapshot: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub story: Option<String>,
-    pub epoch: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub claim_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub run: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub turn: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub session: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub harness: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub worktree: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_heartbeat_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub beat_count: Option<u64>,
-}
-
-/// Response payload for `activity`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ActivityData {
-    pub items: Vec<ActivityEventItem>,
-    pub next_after: String,
-    pub has_more: bool,
-}
-
 /// Live evidence check result on `inspect(verifyEvidence:true)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -503,89 +413,4 @@ pub enum InspectedItem {
 pub struct InspectData {
     pub snapshot: String,
     pub item: InspectedItem,
-}
-
-/// Response payload for `handoff_save`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HandoffSaveData {
-    pub handoff_id: String,
-    pub snapshot: String,
-    pub epoch: String,
-    pub created_at: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub superseded_id: Option<String>,
-}
-
-/// One structured session handoff record returned by `handoff`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HandoffItem {
-    pub handoff_id: String,
-    pub created_at: String,
-    pub snapshot: String,
-    pub snapshot_drifted: bool,
-    pub epoch: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub story: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub branch: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub session: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub harness: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub token_count: Option<u64>,
-    pub summary: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub completed: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub next_steps: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub touched_files: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub open_questions: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub verification: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notes: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub supersedes_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub resolved_at: Option<String>,
-}
-
-/// Response payload for `handoff`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HandoffData {
-    pub head: String,
-    pub epoch: String,
-    pub items: Vec<HandoffItem>,
-    pub next_cursor: Option<String>,
-}
-
-/// Operator `status` response payload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StatusData {
-    pub project_id: String,
-    pub root_id: String,
-    pub head: String,
-    pub head_seq: i64,
-    pub snapshots: u64,
-    pub active_memories: u64,
-    pub archived_memories: u64,
-    pub tickets: u64,
-    pub edges: u64,
-    pub active_claims: u64,
-    pub open_handoffs: u64,
-    pub registered_roots: u64,
-    pub ledger_bytes: u64,
-    pub ledger_wal_bytes: u64,
-    pub cache_bytes: u64,
-    pub cache_wal_bytes: u64,
-    pub roots: BTreeMap<String, String>,
 }

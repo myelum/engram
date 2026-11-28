@@ -19,6 +19,7 @@ interface LeaseState {
 	pendingModel: string | null;
 	lastBeatMs: number;
 	inFlight: boolean;
+	shuttingDown: boolean;
 	timer: ReturnType<typeof setInterval> | null;
 }
 
@@ -49,14 +50,37 @@ function sendEngramAsync(root: string, payload: Record<string, unknown>): Promis
 }
 
 function sendEngramSync(root: string, payload: Record<string, unknown>): void {
-	try {
-		execFileSync(ENGRAM_BIN, ["--root", root, "request"], {
-			input: JSON.stringify(payload),
-			timeout: 4_000,
-			stdio: ["pipe", "ignore", "ignore"],
-		});
-	} catch {
-		// Best-effort release on shutdown; 90s timer TTL covers hard exit.
+	const encoded = JSON.stringify(payload);
+	for (let attempt = 0; attempt < 3; attempt++) {
+		try {
+			const out = execFileSync(ENGRAM_BIN, ["--root", root, "request"], {
+				input: encoded,
+				timeout: 4_000,
+				encoding: "utf8",
+				stdio: ["pipe", "pipe", "ignore"],
+			});
+			const parsed = JSON.parse(out.trim()) as { ok?: boolean; error?: { retryable?: boolean } };
+			if (parsed.ok === true || parsed.error?.retryable !== true) {
+				return;
+			}
+		} catch (err) {
+			const stdout = (err as { stdout?: string | Buffer })?.stdout;
+			if (stdout) {
+				try {
+					const parsed = JSON.parse(String(stdout).trim()) as {
+						error?: { retryable?: boolean };
+					};
+					if (parsed.error?.retryable !== true) {
+						return;
+					}
+				} catch {
+					return;
+				}
+			} else {
+				// Best-effort release on shutdown; 90s timer TTL covers hard exit.
+				return;
+			}
+		}
 	}
 }
 
@@ -77,6 +101,7 @@ export default function (pi: ExtensionAPI) {
 		pendingModel: null,
 		lastBeatMs: 0,
 		inFlight: false,
+		shuttingDown: false,
 		timer: null,
 	};
 
@@ -87,8 +112,22 @@ export default function (pi: ExtensionAPI) {
 		}
 	};
 
+	const releaseFenceSync = (claimId: string) => {
+		const reqId = deterministicUuid(`pi:release:${state.run}:${claimId}`);
+		sendEngramSync(state.root, {
+			v: 1,
+			op: "release",
+			args: {
+				story: state.story,
+				claimId,
+				run: state.run,
+				requestId: reqId,
+			},
+		});
+	};
+
 	const sendHeartbeat = async (force: boolean) => {
-		if (!state.claimId || state.inFlight) return;
+		if (state.shuttingDown || !state.claimId || state.inFlight) return;
 		const now = Date.now();
 		if (!force && state.pendingSeq === null && now - state.lastBeatMs < HEARTBEAT_MS) return;
 
@@ -130,7 +169,10 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const ensureClaimed = async () => {
-		if (state.claimId || state.inFlight || !state.session) return;
+		if (state.shuttingDown || state.claimId || state.inFlight) return;
+		if (!state.session) {
+			state.session = `pi-${state.run.slice(0, 12)}`;
+		}
 		state.inFlight = true;
 		try {
 			const turn = `pi-start-${state.run.slice(0, 8)}-${state.claimAttempt}`;
@@ -152,6 +194,11 @@ export default function (pi: ExtensionAPI) {
 			if (resp?.ok === true) {
 				const data = resp.data as { claimId?: string } | undefined;
 				if (data?.claimId) {
+					if (state.shuttingDown) {
+						// Shutdown arrived while claim was in flight: release immediately to prevent leak.
+						releaseFenceSync(data.claimId);
+						return;
+					}
 					state.claimId = data.claimId;
 					state.beatSeq = 0;
 					state.pendingSeq = null;
@@ -168,6 +215,45 @@ export default function (pi: ExtensionAPI) {
 			state.inFlight = false;
 		}
 	};
+
+	const onProcessExit = () => {
+		shutdownAndRelease();
+	};
+	const sigTermHandler = () => {
+		shutdownAndRelease();
+		if (process.listenerCount("SIGTERM") === 0) {
+			process.kill(process.pid, "SIGTERM");
+		}
+	};
+	const sigHupHandler = () => {
+		shutdownAndRelease();
+		if (process.listenerCount("SIGHUP") === 0) {
+			process.kill(process.pid, "SIGHUP");
+		}
+	};
+
+	const cleanupProcessListeners = () => {
+		process.off("beforeExit", onProcessExit);
+		process.off("exit", onProcessExit);
+		process.off("SIGTERM", sigTermHandler);
+		process.off("SIGHUP", sigHupHandler);
+	};
+
+	const shutdownAndRelease = () => {
+		state.shuttingDown = true;
+		stopTimer();
+		cleanupProcessListeners();
+		if (!state.claimId) return;
+		const claimId = state.claimId;
+		state.claimId = null;
+		releaseFenceSync(claimId);
+	};
+
+	// Never hook SIGINT (Ctrl+C interrupts a turn, not the session). Hook abrupt exit & termination signals.
+	process.on("beforeExit", onProcessExit);
+	process.on("exit", onProcessExit);
+	process.on("SIGTERM", sigTermHandler);
+	process.on("SIGHUP", sigHupHandler);
 
 	pi.on("session_start", (_event, ctx) => {
 		state.session = ctx.sessionManager?.getSessionId?.() || `pi-${state.run.slice(0, 12)}`;
@@ -193,20 +279,6 @@ export default function (pi: ExtensionAPI) {
 
 	// Keep timer alive through agent_end and human waits (`ARCHITECTURE.md:125`).
 	pi.on("session_shutdown", () => {
-		stopTimer();
-		if (!state.claimId) return;
-		const claimId = state.claimId;
-		state.claimId = null;
-		const reqId = deterministicUuid(`pi:release:${state.run}:${claimId}`);
-		sendEngramSync(state.root, {
-			v: 1,
-			op: "release",
-			args: {
-				story: state.story,
-				claimId,
-				run: state.run,
-				requestId: reqId,
-			},
-		});
+		shutdownAndRelease();
 	});
 }
