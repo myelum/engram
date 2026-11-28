@@ -137,7 +137,9 @@ function BlobVerifyDemo() {
           <dl className="verify-result">
             <div>
               <dt>engram recall verify_blob</dt>
-              <dd className={current.stale ? "verify-result__warn" : ""}>{current.answer}</dd>
+              <dd className={current.stale ? "verify-result__warn" : "verify-result__ok"}>
+                {current.answer}
+              </dd>
             </div>
             <div>
               <dt>Checked against live disk</dt>

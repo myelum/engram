@@ -248,15 +248,15 @@ describe("public aggregate overview reader and hardened HTTP server", () => {
       const postRes = await fetch(`${base}/api/overview`, { method: "POST" });
       expect(postRes.status).toBe(405);
 
-      // Private Mission Control API routes are retired from the public host
+      // Unexposed operational API routes return 404 on the public host
       const projectsRes = await fetch(`${base}/api/projects`);
       expect(projectsRes.status).toBe(404);
       const streamRes = await fetch(`${base}/api/stream`);
       expect(streamRes.status).toBe(404);
 
-      // SPA routes (`/` and `/tickets`) both serve index.html cleanly
-      const ticketsRes = await fetch(`${base}/tickets`);
-      expect(ticketsRes.status).toBe(200);
+      // SPA routes serve index.html cleanly
+      const spaRes = await fetch(`${base}/architecture`);
+      expect(spaRes.status).toBe(200);
     } finally {
       shutdown();
     }

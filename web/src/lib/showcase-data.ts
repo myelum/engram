@@ -8,7 +8,6 @@
 import type { OverviewPayload } from "../../server/types.ts";
 import { formatBytes, formatNumber } from "./format.ts";
 
-export const COCKPIT_MISSION_CONTROL_URL = "https://cockpit.erzago.duckdns.org/#engram";
 export const ROADMAPS_ENGRAM_URL = "https://roadmaps.erzago.duckdns.org/engram/";
 
 export type EvolutionStageId = "no-memory" | "beads" | "v1-0" | "v1-1" | "v1-2";
@@ -104,10 +103,10 @@ export const EVOLUTION_STAGES: readonly EvolutionStage[] = [
     era: "Engram v1.2",
     badge: "Now",
     title: "Rich Budgets & Multi-Story Boot",
-    subtitle: "4,096-token default boot, 32k ceiling, Cockpit Mission Control.",
+    subtitle: "4,096-token default boot, 32,768 ceiling, atomic v3 ledger.",
     summary:
-      "Default boot lifted 499 → 4,096 tokens (up to 5 ready stories, pinned invariants, and 8 KiB handoff notes, 32,768-token ceiling, `--max-tokens` override for compact workers), backed by atomic `v2 → v3` ledger migration while live Mission Control graduated to Cockpit.",
-    geometryLabel: "Radiant multi-orbital core · synced fleet",
+      "Default boot lifted 499 → 4,096 tokens (up to 5 ready stories, pinned invariants, and 8 KiB handoff notes, 32,768-token hard ceiling, and `--max-tokens` override for compact workers), backed by atomic `v2 → v3` ledger migration.",
+    geometryLabel: "Radiant multi-orbital core · 5 ready-story satellites",
     metrics: [
       { label: "Default boot", value: "499 → 4,096 tok" },
       { label: "Hard ceiling", value: "32,768 tok" },

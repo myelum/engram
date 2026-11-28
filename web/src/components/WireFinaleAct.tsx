@@ -1,38 +1,35 @@
 /**
  * Act IV — Pull Back & On the Wire (Zoom-Out Finale).
  * Pairs the interactive Engram v1.2 `RequestV1` / stdio MCP (`2025-06-18`) explorer with a
- * dignified closing CTA linking to Cockpit Mission Control and the Engram Roadmap.
+ * refined pure-product local-first quickstart finale and architectural footer.
  */
 
-import { ArrowUpRight, Check, Copy, Map as MapIcon, Terminal } from "lucide-react";
+import { ArrowUp, ArrowUpRight, Check, Copy, Layers, Terminal } from "lucide-react";
 import { useState } from "react";
 import type { OverviewPayload } from "../../server/types.ts";
-import {
-  buildWireSamples,
-  COCKPIT_MISSION_CONTROL_URL,
-  ROADMAPS_ENGRAM_URL,
-  type WireSampleId,
-} from "../lib/showcase-data.ts";
+import { buildWireSamples, ROADMAPS_ENGRAM_URL, type WireSampleId } from "../lib/showcase-data.ts";
 import { InlineCodeText } from "./InlineCodeText.tsx";
 
 type WireFinaleActProps = {
   readonly overview: OverviewPayload | null;
 };
 
-/** Renders Act IV: interactive v1.2 wire protocol explorer, closing CTA, and footer. */
+const QUICKSTART_CMD = "engram init --root . && engram index --all && engram boot";
+
+/** Renders Act IV: interactive v1.2 wire protocol explorer, quickstart finale, and footer. */
 export function WireFinaleAct({ overview }: WireFinaleActProps) {
   const [activeId, setActiveId] = useState<WireSampleId>("boot");
-  const [copied, setCopied] = useState(false);
+  const [copiedWire, setCopiedWire] = useState(false);
+  const [copiedQuickstart, setCopiedQuickstart] = useState(false);
 
   const samples = buildWireSamples(overview);
   const current = samples.find((s) => s.id === activeId) ?? samples[0];
 
-  async function copyCommand() {
-    if (!current) return;
+  async function copyText(text: string, onDone: (flag: boolean) => void) {
     try {
-      await navigator.clipboard.writeText(current.command);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      await navigator.clipboard.writeText(text);
+      onDone(true);
+      window.setTimeout(() => onDone(false), 1800);
     } catch {
       // Clipboard unavailable in restricted headless contexts.
     }
@@ -67,7 +64,7 @@ export function WireFinaleAct({ overview }: WireFinaleActProps) {
                 className={`wire-tab mono ${sample.id === activeId ? "wire-tab--active" : ""}`}
                 onClick={() => {
                   setActiveId(sample.id);
-                  setCopied(false);
+                  setCopiedWire(false);
                 }}
               >
                 {sample.label}
@@ -78,15 +75,17 @@ export function WireFinaleAct({ overview }: WireFinaleActProps) {
           <button
             type="button"
             className="btn btn--ghost btn--sm"
-            onClick={() => void copyCommand()}
+            onClick={() => {
+              if (current) void copyText(current.command, setCopiedWire);
+            }}
             aria-label="Copy Engram CLI command"
           >
-            {copied ? (
+            {copiedWire ? (
               <Check size={14} aria-hidden="true" />
             ) : (
               <Copy size={14} aria-hidden="true" />
             )}
-            <span>{copied ? "Copied" : "Copy command"}</span>
+            <span>{copiedWire ? "Copied" : "Copy command"}</span>
           </button>
         </div>
 
@@ -127,33 +126,38 @@ export function WireFinaleAct({ overview }: WireFinaleActProps) {
 
       <div className="finale-cta glass-panel">
         <div className="finale-cta__copy">
-          <p className="eyebrow mono">Live Fleet Control Plane</p>
-          <h3 className="finale-cta__title">Ready to inspect live agent runs?</h3>
+          <p className="eyebrow mono">Local-First Quickstart · Single Rust Binary</p>
+          <h3 className="finale-cta__title">Zero daemon. Zero cloud. Deterministic memory.</h3>
           <p className="finale-cta__desc">
-            Private Mission Control — active story claims, DAG blockers, handoff diffs, and live
-            heartbeats — now lives inside Cockpit behind Keyring.
+            Initialize Engram in any Git repository or linked worktree. Snapshots, verified L2
+            spans, and <span className="mono">4,096</span>-token boot packets remain sealed inside
+            local SQLite.
           </p>
+          <div className="finale-quickstart mono">
+            <code>$ {QUICKSTART_CMD}</code>
+          </div>
         </div>
 
         <div className="finale-cta__actions">
-          <a
-            href={COCKPIT_MISSION_CONTROL_URL}
-            target="_blank"
-            rel="noopener noreferrer"
+          <button
+            type="button"
             className="btn btn--primary btn--lg"
+            onClick={() => void copyText(QUICKSTART_CMD, setCopiedQuickstart)}
           >
-            <span>Open Cockpit Mission Control</span>
-            <ArrowUpRight size={17} aria-hidden="true" />
+            {copiedQuickstart ? (
+              <Check size={16} aria-hidden="true" />
+            ) : (
+              <Copy size={16} aria-hidden="true" />
+            )}
+            <span>{copiedQuickstart ? "Quickstart copied" : "Copy engram boot"}</span>
+          </button>
+          <a href="#inside" className="btn btn--ghost btn--lg">
+            <Layers size={16} aria-hidden="true" />
+            <span>Inspect Architecture</span>
           </a>
-          <a
-            href={ROADMAPS_ENGRAM_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="btn btn--ghost btn--lg"
-          >
-            <MapIcon size={16} aria-hidden="true" />
-            <span>Engram Roadmap</span>
-            <ArrowUpRight size={15} aria-hidden="true" />
+          <a href="#orbital-approach" className="btn btn--ghost btn--lg">
+            <ArrowUp size={16} aria-hidden="true" />
+            <span>Back to top</span>
           </a>
         </div>
       </div>
@@ -164,11 +168,12 @@ export function WireFinaleAct({ overview }: WireFinaleActProps) {
           <span className="mono site-footer__meta">v1.2 · Local-First Project Memory</span>
         </div>
         <div className="site-footer__links">
-          <a href={COCKPIT_MISSION_CONTROL_URL} target="_blank" rel="noopener noreferrer">
-            Mission Control <ArrowUpRight size={14} aria-hidden="true" />
-          </a>
+          <a href="#evolution">Evolution</a>
+          <a href="#inside">Architecture</a>
+          <a href="#cooling">Cooling</a>
+          <a href="#wire">On the wire</a>
           <a href={ROADMAPS_ENGRAM_URL} target="_blank" rel="noopener noreferrer">
-            Engram Roadmap <ArrowUpRight size={14} aria-hidden="true" />
+            Roadmap <ArrowUpRight size={14} aria-hidden="true" />
           </a>
         </div>
       </footer>

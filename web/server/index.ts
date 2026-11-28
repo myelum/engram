@@ -1,7 +1,7 @@
 /**
  * Read-only Bun HTTP server for Engram's public product showcase (`engram.erzago.duckdns.org`).
  * Serves the static Vite bundle alongside strictly safe aggregate telemetry (`/api/overview`,
- * `/api/health`). Private Mission Control lives in Cockpit (`cockpit.erzago.duckdns.org/#engram`).
+ * `/api/health`).
  */
 
 import { existsSync, statSync } from "node:fs";

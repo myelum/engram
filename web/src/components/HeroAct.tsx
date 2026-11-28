@@ -4,10 +4,9 @@
  * full-bleed 3D breathing Engram Cortex, launching into a smooth zoom-in dive.
  */
 
-import { ArrowDown, ArrowUpRight, Fingerprint } from "lucide-react";
+import { ArrowDown, Fingerprint, Terminal } from "lucide-react";
 import type { OverviewPayload } from "../../server/types.ts";
 import { formatBucharestTime, formatNumber } from "../lib/format.ts";
-import { COCKPIT_MISSION_CONTROL_URL } from "../lib/showcase-data.ts";
 
 type HeroActProps = {
   readonly overview: OverviewPayload | null;
@@ -70,14 +69,9 @@ export function HeroAct({ overview, isLive, onEnterEngram }: HeroActProps) {
               <ArrowDown size={17} aria-hidden="true" />
             </button>
 
-            <a
-              href={COCKPIT_MISSION_CONTROL_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn btn--ghost btn--lg"
-            >
-              <span>Mission Control</span>
-              <ArrowUpRight size={16} aria-hidden="true" />
+            <a href="#wire" className="btn btn--ghost btn--lg">
+              <Terminal size={16} aria-hidden="true" />
+              <span>Inspect v1.2 Wire</span>
             </a>
           </div>
         </div>
