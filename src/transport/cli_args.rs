@@ -89,12 +89,57 @@ pub(super) enum CliInspectView {
 }
 
 #[derive(Debug, Args)]
+pub(super) struct CliRememberArgs {
+    /// Memory category (`finding`, `decision`, `invariant`, `blocker`, or `file`).
+    #[arg(long)]
+    pub(super) kind: CliMemoryKind,
+    /// Short summary title (<= 160 bytes).
+    #[arg(long)]
+    pub(super) title: String,
+    /// Memory body text (<= 4096 bytes combined; mutually exclusive with --text-file).
+    #[arg(
+        long,
+        required_unless_present = "text_file",
+        conflicts_with = "text_file"
+    )]
+    pub(super) text: Option<String>,
+    /// Read memory body text from a UTF-8 file (<= 4096 bytes before secret screening).
+    #[arg(
+        long = "text-file",
+        required_unless_present = "text",
+        conflicts_with = "text"
+    )]
+    pub(super) text_file: Option<PathBuf>,
+    /// Optional explicit logical memory ID (defaults to `<KIND_PREFIX>-<8-hex>`).
+    #[arg(long)]
+    pub(super) id: Option<String>,
+    /// Pin this memory into the mandatory boot prefix tier.
+    #[arg(long)]
+    pub(super) pin: bool,
+    /// Optional comma-separated tags (e.g. `--tags sqlite,perf`).
+    #[arg(long, value_delimiter = ',')]
+    pub(super) tags: Vec<String>,
+    /// Live-verified source evidence pointer (`PATH:START-END`, repeatable).
+    #[arg(long = "evidence")]
+    pub(super) evidence: Vec<String>,
+    /// Expected current HEAD snapshot SHA-256 hash (defaults to live HEAD).
+    #[arg(long)]
+    pub(super) expect_head: Option<String>,
+    /// Optional idempotency UUIDv4 (auto-generated when omitted).
+    #[arg(long)]
+    pub(super) request_id: Option<String>,
+    /// Optional commit summary message (defaults to `remember <ID>: <TITLE>`).
+    #[arg(short = 'm', long)]
+    pub(super) message: Option<String>,
+}
+
+#[derive(Debug, Args)]
 pub(super) struct CliHandoffSaveArgs {
     /// Read full handoff JSON object from stdin instead of flags.
     #[arg(long)]
     pub(super) stdin: bool,
-    /// Idempotency UUIDv4 for this handoff.
-    #[arg(long, required_unless_present = "stdin")]
+    /// Optional idempotency UUIDv4 for this handoff (auto-generated when omitted).
+    #[arg(long)]
     pub(super) request_id: Option<String>,
     /// Current-state summary (<= 4096 bytes).
     #[arg(long, required_unless_present = "stdin")]
@@ -133,11 +178,14 @@ pub(super) struct CliHandoffSaveArgs {
     #[arg(long)]
     pub(super) verification: Option<String>,
     /// Optional multiline Markdown debug/evidence notes (<= 16384 bytes).
-    #[arg(long, conflicts_with = "notes_file")]
+    #[arg(long, conflicts_with_all = ["notes_file", "notes_stdin"])]
     pub(super) notes: Option<String>,
     /// Read optional multiline Markdown notes from a UTF-8 file (<= 16384 bytes).
-    #[arg(long = "notes-file", conflicts_with = "notes")]
+    #[arg(long = "notes-file", conflicts_with_all = ["notes", "notes_stdin"])]
     pub(super) notes_file: Option<PathBuf>,
+    /// Read optional multiline Markdown notes from stdin (<= 16384 bytes).
+    #[arg(long = "notes-stdin", conflicts_with_all = ["notes", "notes_file", "stdin"])]
+    pub(super) notes_stdin: bool,
     /// Prior handoff ID superseded by this checkpoint.
     #[arg(long)]
     pub(super) supersedes_id: Option<String>,
@@ -300,6 +348,8 @@ pub(super) enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Ergonomic shorthand to persist one verified memory entry via an atomic commit.
+    Remember(Box<CliRememberArgs>),
     /// Atomic ledger commit (reads structured `changes[]` JSON array from stdin).
     #[command(
         after_help = "Stdin JSON examples:\n  [{\"type\":\"memory.put\",\"id\":\"D1\",\"kind\":\"decision\",\"text\":\"...\",\"origin\":\"agent\"}]\n  [{\"type\":\"ticket.put\",\"id\":\"S1\",\"kind\":\"story\",\"epic\":\"E1\",\"title\":\"...\",\"status\":\"todo\",\"priority\":1}]\n  [{\"type\":\"ticket.patch\",\"id\":\"S1\",\"status\":\"done\",\"acceptance\":\"...\"}]\n  [{\"type\":\"edge.add\",\"story\":\"S2\",\"requires\":\"S1\"}]"
@@ -311,8 +361,8 @@ pub(super) enum Command {
         /// Expected current HEAD snapshot SHA-256 hash.
         #[arg(long)]
         expect_head: String,
-        /// Idempotency UUIDv4 for this commit (optional with --dry-run).
-        #[arg(long, required_unless_present = "dry_run")]
+        /// Optional idempotency UUIDv4 for this commit (auto-generated when omitted, unused with --dry-run).
+        #[arg(long)]
         request_id: Option<String>,
         /// Optional actor label (defaults to `agent`).
         #[arg(long)]
@@ -368,8 +418,9 @@ pub(super) enum Command {
     Claim {
         #[arg(long)]
         story: String,
+        /// Optional idempotency UUIDv4 (auto-generated when omitted).
         #[arg(long)]
-        request_id: String,
+        request_id: Option<String>,
         #[arg(long)]
         run: String,
         #[arg(long)]
@@ -404,8 +455,9 @@ pub(super) enum Command {
         claim_id: String,
         #[arg(long)]
         run: String,
+        /// Optional idempotency UUIDv4 (auto-generated when omitted).
         #[arg(long)]
-        request_id: String,
+        request_id: Option<String>,
     },
     /// List current-epoch live/stale claims.
     Claims {
