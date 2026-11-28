@@ -15,11 +15,13 @@ import {
   WARM_MCP_GATE_MS,
   WARM_MCP_SINGLE_P95_MS,
 } from "../../lib/benchmark-datasets.ts";
+import {
+  getScaleLabelLayout,
+  SCALE_PLOT,
+  SCALE_VB,
+  SCALE_Y_TICKS,
+} from "../../lib/chart-layout.ts";
 import { InlineCodeText } from "../InlineCodeText.tsx";
-
-const SCALE_VB = { w: 540, h: 300 } as const;
-const SCALE_PLOT = { left: 58, right: 504, top: 34, bottom: 236 } as const;
-const SCALE_Y_TICKS = [0, 30, 50, 90, 120] as const;
 
 type ScalingSelection = 10 | 100 | 500 | "mcp";
 
@@ -50,7 +52,7 @@ export function VersionCurveChart() {
 
   const dimension = VERSION_DIMENSIONS.find((d) => d.id === dimId) ?? VERSION_DIMENSIONS[0];
 
-  const projX = (snaps: number) => mapLinear(snaps, -25, 525, SCALE_PLOT.left, SCALE_PLOT.right);
+  const projX = (snaps: number) => mapLinear(snaps, -35, 590, SCALE_PLOT.left, SCALE_PLOT.right);
   const projY = (ms: number) => mapLinear(ms, 0, 120, SCALE_PLOT.bottom, SCALE_PLOT.top);
 
   const p50Coords = MERKLE_SCALING_POINTS.map((p) => ({
@@ -240,7 +242,7 @@ export function VersionCurveChart() {
             {/* 50 ms warm MCP service gate annotation */}
             <text
               x={SCALE_PLOT.right - 6}
-              y={gateY + 16}
+              y={gateY + 21}
               textAnchor="end"
               className="bench-gate-label mono"
             >
@@ -267,10 +269,10 @@ export function VersionCurveChart() {
                   y2={mcpY}
                   className="bench-mcp-line"
                 />
-                <circle cx={SCALE_PLOT.right - 252} cy={mcpY} r={5} className="bench-mcp-dot" />
+                <circle cx={260} cy={mcpY} r={5} className="bench-mcp-dot" />
                 <text
                   x={SCALE_PLOT.right - 6}
-                  y={mcpY - 8}
+                  y={mcpY - 10}
                   textAnchor="end"
                   className="bench-mcp-label mono"
                 >
@@ -299,15 +301,15 @@ export function VersionCurveChart() {
                     className="bench-leader-line"
                   />
                   <rect
-                    x={projX(500) - 5}
-                    y={projY(check500.checkMs) - 5}
-                    width={10}
-                    height={10}
+                    x={projX(500) - 5.5}
+                    y={projY(check500.checkMs) - 5.5}
+                    width={11}
+                    height={11}
                     rx={2}
                     className="bench-node__fill bench-node__fill--legacy"
                   />
                   <text
-                    x={projX(500) - 12}
+                    x={projX(500) - 14}
                     y={projY(check500.checkMs) + 4}
                     textAnchor="end"
                     className="bench-point-label mono"
@@ -323,10 +325,7 @@ export function VersionCurveChart() {
                 const y50 = projY(pt.bootP50Ms);
                 const y95 = projY(pt.bootP95Ms);
                 const selected = scaleSelection === pt.snapshots;
-                const anchor = pt.snapshots === 500 ? "end" : "start";
-                const dx = pt.snapshots === 500 ? -12 : pt.snapshots === 10 ? 0 : 10;
-                const y95Offset = pt.snapshots === 10 ? -12 : -9;
-                const y50Offset = pt.snapshots === 10 ? 17 : 16;
+                const layout = getScaleLabelLayout(pt.snapshots, x, y95, y50);
 
                 return (
                   <g
@@ -341,6 +340,22 @@ export function VersionCurveChart() {
                     onFocus={() => setScaleSelection(pt.snapshots as 10 | 100 | 500)}
                     onKeyDown={(e) => onScaleKeyDown(e, pt.snapshots as 10 | 100 | 500)}
                   >
+                    <line
+                      x1={layout.p95Leader[0]}
+                      y1={layout.p95Leader[1]}
+                      x2={layout.p95Leader[2]}
+                      y2={layout.p95Leader[3]}
+                      className="bench-leader-line"
+                    />
+                    {layout.p50Leader ? (
+                      <line
+                        x1={layout.p50Leader[0]}
+                        y1={layout.p50Leader[1]}
+                        x2={layout.p50Leader[2]}
+                        y2={layout.p50Leader[3]}
+                        className="bench-leader-line"
+                      />
+                    ) : null}
                     <circle cx={x} cy={y50} r={14} className="bench-node__hit" />
                     <circle
                       cx={x}
@@ -363,17 +378,17 @@ export function VersionCurveChart() {
                       className="bench-node__fill bench-node__fill--leader"
                     />
                     <text
-                      x={x + dx}
-                      y={y95 + y95Offset}
-                      textAnchor={anchor}
+                      x={layout.p95X}
+                      y={layout.p95Y}
+                      textAnchor={layout.p95Anchor}
                       className="bench-point-label mono tabular"
                     >
                       p95 {pt.bootP95Ms}
                     </text>
                     <text
-                      x={x + dx}
-                      y={y50 + y50Offset}
-                      textAnchor={anchor}
+                      x={layout.p50X}
+                      y={layout.p50Y}
+                      textAnchor={layout.p50Anchor}
                       className="bench-point-label bench-point-label--strong mono tabular"
                     >
                       p50 {pt.bootP50Ms}

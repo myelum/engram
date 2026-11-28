@@ -5,6 +5,7 @@
  */
 
 export type ParetoViewId = "guarantees" | "ab-experiment";
+export type ParetoScaleId = "full" | "frontier";
 
 export type ParetoPoint = {
   readonly id: string;
@@ -18,9 +19,12 @@ export type ParetoPoint = {
   readonly guaranteesLabel: string;
   readonly summary: string;
   readonly notes: readonly string[];
-  readonly labelDx: number;
-  readonly labelDy: number;
-  readonly labelAnchor: "start" | "middle" | "end";
+};
+
+export type ParetoZoomConfig = {
+  readonly domainX: readonly [number, number];
+  readonly xTicks: readonly number[];
+  readonly xAxisLabel: string;
 };
 
 export type ParetoViewConfig = {
@@ -34,6 +38,7 @@ export type ParetoViewConfig = {
   readonly yAxisLabel: string;
   readonly optimalCallout: string;
   readonly methodology: string;
+  readonly zoomFrontier?: ParetoZoomConfig;
 };
 
 /** View A: Context tokens (log10) vs Machine-Verified Continuity Guarantees (0..5 -> 0..100%). */
@@ -54,9 +59,6 @@ export const PARETO_GUARANTEES_POINTS: readonly ParetoPoint[] = [
       "Merkle CAS + blob-verified L2 + epoch leases + cl100k cap + structured handoffs",
       "−99.8% vs 180,432 raw plan tokens; 4,582 indexed files on 1.93 MiB ledger",
     ],
-    labelDx: 0,
-    labelDy: -16,
-    labelAnchor: "start",
   },
   {
     id: "v12-rich",
@@ -74,9 +76,6 @@ export const PARETO_GUARANTEES_POINTS: readonly ParetoPoint[] = [
       "351× smaller than 20 raw markdown plans (180,432 tok)",
       "48.8× denser per ticket than Beads (10.1 vs 493 KiB/ticket)",
     ],
-    labelDx: 24,
-    labelDy: 4,
-    labelAnchor: "start",
   },
   {
     id: "v11",
@@ -94,9 +93,6 @@ export const PARETO_GUARANTEES_POINTS: readonly ParetoPoint[] = [
       "Cold index 6.45 s (−90.8% vs v1.0); v3 cache 3.6× smaller than v1.0",
       "Introduced atomic ticket.patch and handoff-save checkpoints",
     ],
-    labelDx: 24,
-    labelDy: 24,
-    labelAnchor: "start",
   },
   {
     id: "v10",
@@ -114,9 +110,6 @@ export const PARETO_GUARANTEES_POINTS: readonly ParetoPoint[] = [
       "77.8% exact pass rate (7/9) in paired A/B/C resume experiment",
       "Lacked structured clean-session handoff checkpointing until v1.1",
     ],
-    labelDx: 14,
-    labelDy: 4,
-    labelAnchor: "start",
   },
   {
     id: "beads",
@@ -134,9 +127,6 @@ export const PARETO_GUARANTEES_POINTS: readonly ParetoPoint[] = [
       "493 KiB per issue store footprint (48.8× heavier than Engram v1.2 ledger)",
       "3.7× slower ready query than Engram v1.2 (118.0 ms vs 31.9 ms)",
     ],
-    labelDx: 12,
-    labelDy: 4,
-    labelAnchor: "start",
   },
   {
     id: "prose-handoff",
@@ -154,9 +144,6 @@ export const PARETO_GUARANTEES_POINTS: readonly ParetoPoint[] = [
       "No Merkle CAS, no span hash check, no lease fence, no token packer",
       "Relies entirely on manual author discipline before session compaction",
     ],
-    labelDx: 0,
-    labelDy: -16,
-    labelAnchor: "middle",
   },
   {
     id: "v10-session",
@@ -174,9 +161,6 @@ export const PARETO_GUARANTEES_POINTS: readonly ParetoPoint[] = [
       "77.8% exact pass rate (7/9) with 0 timeouts across 9 tasks",
       "Includes tool-call turns beyond the 499-token initial boot packet",
     ],
-    labelDx: 0,
-    labelDy: -14,
-    labelAnchor: "middle",
   },
   {
     id: "raw-plans",
@@ -194,9 +178,6 @@ export const PARETO_GUARANTEES_POINTS: readonly ParetoPoint[] = [
       "Engram v1.2 live boot (513 tok) compresses this footprint by 99.7%",
       "No freshness checks against modified workspace files",
     ],
-    labelDx: -10,
-    labelDy: -16,
-    labelAnchor: "end",
   },
   {
     id: "no-memory",
@@ -214,9 +195,6 @@ export const PARETO_GUARANTEES_POINTS: readonly ParetoPoint[] = [
       "9.2× higher prompt cost than Engram Arm C session (230,617 vs 25,060)",
       "2 of 9 tasks timed out during cold codebase rediscovery",
     ],
-    labelDx: 0,
-    labelDy: -40,
-    labelAnchor: "end",
   },
 ];
 
@@ -238,9 +216,6 @@ export const PARETO_EXPERIMENT_POINTS: readonly ParetoPoint[] = [
       "~320-token human-authored prose summary injected at session start",
       "0 / 5 machine-checked invariants; drifts across multi-hour sprints",
     ],
-    labelDx: 14,
-    labelDy: 18,
-    labelAnchor: "start",
   },
   {
     id: "arm-c",
@@ -258,9 +233,6 @@ export const PARETO_EXPERIMENT_POINTS: readonly ParetoPoint[] = [
       "Tested before v1.1 structured handoffs and v1.2 4K rich boot",
       "3.8× faster wall time and 5× fewer tool calls than No Memory",
     ],
-    labelDx: 14,
-    labelDy: -10,
-    labelAnchor: "start",
   },
   {
     id: "arm-b",
@@ -278,9 +250,6 @@ export const PARETO_EXPERIMENT_POINTS: readonly ParetoPoint[] = [
       "2 timeouts out of 9 paired tasks during cold exploration",
       "5× more tool calls than Arm C (30 vs 6)",
     ],
-    labelDx: -14,
-    labelDy: -14,
-    labelAnchor: "end",
   },
 ];
 
@@ -297,6 +266,11 @@ export const PARETO_VIEWS: Record<ParetoViewId, ParetoViewConfig> = {
     optimalCallout: "↖ Optimal: lower tokens, higher verification",
     methodology:
       "5 machine-enforced guarantees (20% each): persistent Story DAG, Merkle CAS snapshots, blob-verified L2 spans, epoch lease fences + cl100k budget cap, and drift-checked handoffs.",
+    zoomFrontier: {
+      domainX: [350, 2_500],
+      xTicks: [350, 500, 750, 1000, 1500, 2500],
+      xAxisLabel: "Frontier Cluster Tokens (350–2,500 tok · log₁₀ zoom)",
+    },
   },
   "ab-experiment": {
     id: "ab-experiment",
@@ -312,6 +286,14 @@ export const PARETO_VIEWS: Record<ParetoViewId, ParetoViewConfig> = {
       "27 paired cold-resume trials (9 tasks × 3 arms) on a 40-crate Rust monorepo. Arm A prose hits 100% semantic pass while fresh (66.7% literal); Arm C Engram v1.0 hits 77.8% literal with 0 timeouts.",
   },
 };
+
+/** Returns only points whose `xTokens` falls within the inclusive `[min, max]` domain. */
+export function filterPointsInDomain(
+  points: readonly ParetoPoint[],
+  domainX: readonly [number, number],
+): readonly ParetoPoint[] {
+  return points.filter((point) => point.xTokens >= domainX[0] && point.xTokens <= domainX[1]);
+}
 
 /**
  * Computes the strict non-dominated Pareto frontier where lower X (tokens) and higher Y (%)
