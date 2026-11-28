@@ -1,11 +1,19 @@
 //! v1.1 wire boundary validators for `ticket.patch`, `handoff`, and `handoff_save`.
 
-use crate::contract::requests::{ChangeOp, HandoffArgs, HandoffSaveArgs};
-use crate::contract::types::{
-    DEFAULT_HANDOFF_LIMIT, DomainError, ErrorCode, StoryStatus, TicketKind, limits,
-    parse_positive_decimal_id, validate_limit_with_default, validate_logical_id,
-    validate_relative_path, validate_text, validate_uuid,
+use crate::contract::budget::{
+    MAX_BUDGET_BYTES, MAX_BUDGET_TOKENS, count_tokens, encode_envelope_with_lf,
 };
+use crate::contract::cursor::{CursorPayload, encode_cursor};
+use crate::contract::requests::{ChangeOp, HandoffArgs, HandoffSaveArgs};
+use crate::contract::responses::{HandoffData, HandoffItem};
+use crate::contract::types::{
+    DEFAULT_HANDOFF_LIMIT, DomainError, EnvelopeOk, ErrorCode, ErrorDetails, StoryStatus,
+    TicketKind, WIRE_VERSION, limits, parse_positive_decimal_id, validate_limit_with_default,
+    validate_logical_id, validate_relative_path, validate_text, validate_uuid,
+};
+
+/// High-token placeholder 64-hex digest used to bound worst-case single-item read envelopes.
+const WORST_CASE_HEX64: &str = "9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0";
 
 /// Validates `ChangeOp::TicketPut` field rules, priority bounds, and secret screening.
 pub(super) fn validate_ticket_put(change: &ChangeOp) -> Result<(), DomainError> {
@@ -79,15 +87,13 @@ pub(super) fn validate_ticket_put(change: &ChangeOp) -> Result<(), DomainError> 
 }
 
 /// Maximum completed bullet entries in one handoff checkpoint.
-pub const MAX_HANDOFF_COMPLETED: usize = 8;
+pub const MAX_HANDOFF_COMPLETED: usize = 24;
 /// Maximum next-step entries in one handoff checkpoint.
-pub const MAX_HANDOFF_NEXT_STEPS: usize = 8;
+pub const MAX_HANDOFF_NEXT_STEPS: usize = 24;
 /// Maximum touched file paths in one handoff checkpoint.
-pub const MAX_HANDOFF_FILES: usize = 16;
+pub const MAX_HANDOFF_FILES: usize = 64;
 /// Maximum open questions in one handoff checkpoint.
-pub const MAX_HANDOFF_QUESTIONS: usize = 6;
-/// Maximum UTF-8 bytes for `handoff.verification`.
-pub const MAX_HANDOFF_VERIFICATION_BYTES: usize = 256;
+pub const MAX_HANDOFF_QUESTIONS: usize = 12;
 
 /// Validates `ChangeOp::TicketPatch` field constraints and secret screening.
 pub(super) fn validate_ticket_patch(change: &ChangeOp) -> Result<(), DomainError> {
@@ -155,6 +161,14 @@ pub(super) fn validate_handoff(a: &HandoffArgs) -> Result<(), DomainError> {
 /// Validates `handoff_save` payload limits, path confinement grammar, and secret screening.
 pub(super) fn validate_handoff_save(a: &mut HandoffSaveArgs) -> Result<(), DomainError> {
     a.request_id = validate_uuid(&a.request_id, "requestId")?;
+    if let Some(n) = a.token_count
+        && n > i64::MAX as u64
+    {
+        return Err(DomainError::new(
+            ErrorCode::InvalidInput,
+            "handoff.tokenCount exceeds the wire-safe integer range (i64::MAX)",
+        ));
+    }
     if let Some(st) = &a.story {
         validate_logical_id(st, "handoff.story")?;
     }
@@ -173,7 +187,7 @@ pub(super) fn validate_handoff_save(a: &mut HandoffSaveArgs) -> Result<(), Domai
     validate_text(
         &a.summary,
         "handoff.summary",
-        limits::TEXT_OR_MESSAGE,
+        limits::HANDOFF_SUMMARY,
         true,
         true,
     )?;
@@ -181,13 +195,13 @@ pub(super) fn validate_handoff_save(a: &mut HandoffSaveArgs) -> Result<(), Domai
         &a.completed,
         MAX_HANDOFF_COMPLETED,
         "handoff.completed",
-        limits::TITLE,
+        limits::HANDOFF_ITEM,
     )?;
     validate_bounded_list(
         &a.next_steps,
         MAX_HANDOFF_NEXT_STEPS,
         "handoff.nextSteps",
-        limits::TITLE,
+        limits::HANDOFF_ITEM,
     )?;
     if a.touched_files.len() > MAX_HANDOFF_FILES {
         return Err(DomainError::new(
@@ -202,16 +216,19 @@ pub(super) fn validate_handoff_save(a: &mut HandoffSaveArgs) -> Result<(), Domai
         &a.open_questions,
         MAX_HANDOFF_QUESTIONS,
         "handoff.openQuestions",
-        limits::TITLE,
+        limits::HANDOFF_ITEM,
     )?;
     if let Some(ver) = &a.verification {
         validate_text(
             ver,
             "handoff.verification",
-            MAX_HANDOFF_VERIFICATION_BYTES,
-            false,
+            limits::HANDOFF_VERIFICATION,
+            true,
             true,
         )?;
+    }
+    if let Some(notes) = &a.notes {
+        validate_text(notes, "handoff.notes", limits::HANDOFF_NOTES, true, true)?;
     }
     if let Some(sup) = &a.supersedes_id {
         parse_positive_decimal_id(sup, "handoff.supersedesId")?;
@@ -235,4 +252,216 @@ fn validate_bounded_list(
         validate_text(item, field, max_item_bytes, false, true)?;
     }
     Ok(())
+}
+
+/// Rejects any `handoff_save` whose worst-case single-item read envelope (accounting for
+/// `resolvedAt`, max decimal IDs, paging cursor, and arbitrary future 64-hex hashes) exceeds
+/// `MAX_BUDGET_TOKENS` or `MAX_BUDGET_BYTES` so an unreadable checkpoint is never persisted.
+pub fn validate_handoff_readable_within_server_max(
+    args: &HandoffSaveArgs,
+) -> Result<(), DomainError> {
+    let max_id = i64::MAX.to_string();
+    // Worst-case encoded cursor: base64 length grows monotonically with the raw JSON length,
+    // maximized by the longest epoch spelling (i64::MIN, 20 chars) and a 19-digit decimal key.
+    let mut worst_cursor = String::new();
+    for epoch in [i64::MAX, i64::MIN] {
+        let cursor = encode_cursor(&CursorPayload {
+            v: 1,
+            op: "handoff".to_owned(),
+            filter_hash: "ffffffffffffffff".to_owned(),
+            snapshot: None,
+            as_of: None,
+            incarnation: None,
+            generation: None,
+            epoch: Some(epoch),
+            key: max_id.clone(),
+        })
+        .map_err(|_| DomainError::new(ErrorCode::InternalError, "cursor encode failed"))?;
+        if cursor.len() >= worst_cursor.len() {
+            worst_cursor = cursor;
+        }
+    }
+    // Equal-length base64 strings can differ in cl100k_base token counts, so one sample is not
+    // an upper bound. Charge every variable cursor byte as one token AND one byte (cl100k never
+    // emits more ordinary tokens than UTF-8 bytes), mirroring the BOOT_PREFIX_MAX_BYTES method.
+    let cursor_token_headroom = worst_cursor
+        .len()
+        .saturating_sub(count_tokens(&worst_cursor));
+    // Two arbitrary future 64-hex snapshot/head hashes: charge 128 bytes as tokens.
+    let hex_headroom = 128usize.saturating_sub(count_tokens(WORST_CASE_HEX64).saturating_mul(2));
+    let mut worst_tokens = 0usize;
+    let mut worst_bytes = 0usize;
+    for drifted in [false, true] {
+        let item = worst_case_handoff_item(args, &max_id, drifted);
+        let env = EnvelopeOk {
+            v: WIRE_VERSION,
+            ok: true,
+            data: HandoffData {
+                head: WORST_CASE_HEX64.to_owned(),
+                epoch: max_id.clone(),
+                items: vec![item],
+                next_cursor: Some(worst_cursor.clone()),
+            },
+            truncated: true,
+        };
+        let (_, meas) = encode_envelope_with_lf(&env)
+            .map_err(|_| DomainError::new(ErrorCode::InternalError, "handoff encode failed"))?;
+        worst_tokens = worst_tokens.max(
+            meas.tokens
+                .saturating_add(cursor_token_headroom)
+                .saturating_add(hex_headroom),
+        );
+        worst_bytes = worst_bytes.max(meas.bytes);
+    }
+    if worst_tokens > MAX_BUDGET_TOKENS || worst_bytes > MAX_BUDGET_BYTES {
+        return Err(DomainError::new(
+            ErrorCode::InvalidInput,
+            format!(
+                "handoff exceeds maximum readable single-item envelope ({MAX_BUDGET_TOKENS} tokens / {MAX_BUDGET_BYTES} bytes)"
+            ),
+        )
+        .with_details(ErrorDetails {
+            needed_tokens: Some(worst_tokens),
+            needed_bytes: Some(worst_bytes),
+            ..ErrorDetails::default()
+        }));
+    }
+    Ok(())
+}
+
+fn worst_case_handoff_item(args: &HandoffSaveArgs, max_id: &str, drifted: bool) -> HandoffItem {
+    HandoffItem {
+        handoff_id: max_id.to_owned(),
+        created_at: "2099-12-31T23:59:59Z".to_owned(),
+        snapshot: WORST_CASE_HEX64.to_owned(),
+        snapshot_drifted: drifted,
+        epoch: max_id.to_owned(),
+        story: args.story.clone(),
+        branch: args.branch.clone(),
+        session: args.session.clone(),
+        harness: args.harness.clone(),
+        model: args.model.clone(),
+        token_count: args.token_count,
+        summary: args.summary.clone(),
+        completed: args.completed.clone(),
+        next_steps: args.next_steps.clone(),
+        touched_files: args.touched_files.clone(),
+        open_questions: args.open_questions.clone(),
+        verification: args.verification.clone(),
+        notes: args.notes.clone(),
+        supersedes_id: args.supersedes_id.clone(),
+        resolved_at: Some("2099-12-31T23:59:59Z".to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dense near-limit payload: 59 high-token paths plus a 1-token-per-byte summary knob.
+    fn dense_args(pad: usize) -> HandoffSaveArgs {
+        HandoffSaveArgs {
+            request_id: "12000000-0000-4000-8000-000000000090".to_owned(),
+            story: None,
+            branch: None,
+            session: None,
+            harness: None,
+            model: None,
+            token_count: None,
+            summary: "x!y@".repeat(512 + pad),
+            completed: Vec::new(),
+            next_steps: Vec::new(),
+            touched_files: vec!["a/b/".repeat(255) + "f.rs"; 59],
+            open_questions: Vec::new(),
+            verification: None,
+            notes: None,
+            supersedes_id: None,
+        }
+    }
+
+    /// Replicates the OLD sample-cursor bound (all-`f` filter hash, epoch `i64::MAX`) to prove
+    /// the reviewed flaw: equal-length base64 cursors can carry more tokens than the sample.
+    fn old_sample_cursor_bound(args: &HandoffSaveArgs) -> usize {
+        let max_id = i64::MAX.to_string();
+        let sample = encode_cursor(&CursorPayload {
+            v: 1,
+            op: "handoff".to_owned(),
+            filter_hash: "ffffffffffffffff".to_owned(),
+            snapshot: None,
+            as_of: None,
+            incarnation: None,
+            generation: None,
+            epoch: Some(i64::MAX),
+            key: max_id.clone(),
+        })
+        .unwrap();
+        let hex_headroom = 64usize.saturating_sub(count_tokens(WORST_CASE_HEX64)) * 2;
+        let mut worst = 0usize;
+        for drifted in [false, true] {
+            let env = EnvelopeOk {
+                v: WIRE_VERSION,
+                ok: true,
+                data: HandoffData {
+                    head: WORST_CASE_HEX64.to_owned(),
+                    epoch: max_id.clone(),
+                    items: vec![worst_case_handoff_item(args, &max_id, drifted)],
+                    next_cursor: Some(sample.clone()),
+                },
+                truncated: true,
+            };
+            let (_, meas) = encode_envelope_with_lf(&env).unwrap();
+            worst = worst.max(meas.tokens.saturating_add(hex_headroom));
+        }
+        worst
+    }
+
+    #[test]
+    fn readability_guard_uses_proven_cursor_bound_not_one_base64_sample() {
+        // Binary-search the smallest 4-byte summary pad the guard rejects.
+        let (mut lo, mut hi) = (0usize, 512usize);
+        assert!(validate_handoff_readable_within_server_max(&dense_args(lo)).is_ok());
+        assert!(validate_handoff_readable_within_server_max(&dense_args(hi)).is_err());
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2;
+            if validate_handoff_readable_within_server_max(&dense_args(mid)).is_ok() {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let rejected = dense_args(hi);
+        let err = validate_handoff_readable_within_server_max(&rejected).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidInput);
+        let needed = err.details.unwrap().needed_tokens.unwrap();
+        assert!(needed > MAX_BUDGET_TOKENS);
+        // The old single-sample bound still rated this row readable: the proven variable-cursor
+        // upper bound must close that gap (equal-length base64 differs in cl100k token counts).
+        let old_bound = old_sample_cursor_bound(&rejected);
+        assert!(
+            old_bound <= MAX_BUDGET_TOKENS,
+            "expected the old sample-cursor guard to accept this row (old bound {old_bound})"
+        );
+        // The near-limit accepted row stays accepted.
+        assert!(validate_handoff_readable_within_server_max(&dense_args(lo)).is_ok());
+    }
+
+    #[test]
+    fn handoff_save_rejects_token_count_above_i64_max_before_hashing() {
+        let mut args = dense_args(0);
+        args.summary = "ok".to_owned();
+        args.touched_files = Vec::new();
+        args.token_count = Some(i64::MAX as u64);
+        let mut a = args.clone();
+        assert!(validate_handoff_save(&mut a).is_ok());
+        a.token_count = Some(i64::MAX as u64 + 1);
+        assert_eq!(
+            validate_handoff_save(&mut a).unwrap_err().code,
+            ErrorCode::InvalidInput
+        );
+        a.token_count = Some(u64::MAX);
+        assert_eq!(
+            validate_handoff_save(&mut a).unwrap_err().code,
+            ErrorCode::InvalidInput
+        );
+    }
 }

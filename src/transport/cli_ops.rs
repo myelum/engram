@@ -12,7 +12,7 @@ use serde_json::json;
 use crate::app::{AppDispatcher, Capabilities, Clock, SystemClock};
 use crate::contract::{
     ChangeOp, DomainError, EnvelopeOk, ErrorCode, HandoffSaveArgs, MAX_INPUT_BYTES, WIRE_VERSION,
-    canonical_to_serde_value, encode_envelope_with_lf, format_error_envelope,
+    canonical_to_serde_value, encode_envelope_with_lf, format_error_envelope, limits,
     parse_positive_decimal_id, parse_strict_json,
 };
 use crate::source::git::inspect_git_worktree;
@@ -78,10 +78,30 @@ pub fn read_bounded_stdin() -> Result<Vec<u8>, DomainError> {
     if buf.len() > MAX_INPUT_BYTES {
         return Err(DomainError::new(
             ErrorCode::InvalidInput,
-            "stdin input exceeds 64 KiB limit",
+            "stdin input exceeds 2 MiB limit",
         ));
     }
     Ok(buf)
+}
+
+/// Reads a bounded UTF-8 notes file up to `limits::HANDOFF_NOTES` bytes (size-checked before screening).
+pub fn read_bounded_notes_file(path: &Path) -> Result<String, DomainError> {
+    let file = fs::File::open(path)
+        .map_err(|_| DomainError::new(ErrorCode::NotFound, "failed opening --notes-file"))?;
+    let mut buf = Vec::new();
+    let max_bytes = limits::HANDOFF_NOTES;
+    let mut handle = file.take((max_bytes + 1) as u64);
+    handle
+        .read_to_end(&mut buf)
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed reading --notes-file"))?;
+    if buf.len() > max_bytes {
+        return Err(DomainError::new(
+            ErrorCode::InvalidInput,
+            format!("handoff.notes must be <= {max_bytes} UTF-8 bytes"),
+        ));
+    }
+    String::from_utf8(buf)
+        .map_err(|_| DomainError::new(ErrorCode::InvalidInput, "--notes-file must be valid UTF-8"))
 }
 
 /// Reads optional `changes[]` JSON array from stdin for `engram commit` (empty if TTY or blank).

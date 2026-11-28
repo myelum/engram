@@ -9,12 +9,13 @@ use crate::contract::{
     ReadyArgs, ReadyData, ReadyItem, TicketKind, parse_utc_timestamp, validate_limit,
 };
 use crate::core::heat::{
-    BootCandidate, BootPackInput, BootScope, floor_to_minute_secs, pack_boot_envelope,
+    BOOT_MAX_READY_STORIES, BootCandidate, BootPackInput, BootScope, floor_to_minute_secs,
+    pack_boot_envelope,
 };
 use crate::core::tickets::{
     MAX_EXPLANATION_NODES_PER_PAGE, TicketRecord, expand_neighbors_bfs, select_ready_stories,
 };
-use crate::store::handoff_store::load_latest_open_handoff_hint_tx;
+use crate::store::handoff_store::load_latest_open_handoff_candidate_tx;
 use crate::store::ledger::{LedgerStore, load_current_epoch_tx};
 use crate::store::ledger_read::{
     digest_filter, pack_paged_list, resolve_snapshot_tx, validate_cursor_if_present,
@@ -51,7 +52,7 @@ impl LedgerStore {
         }
 
         let (scope, focus, ready_epic_filter) = resolve_boot_scope(args, &tickets)?;
-        let ready_story = match &scope {
+        let ready_stories: Vec<BootReadyItem> = match &scope {
             BootScope::Story { story_id } => tickets
                 .get(story_id)
                 .filter(|t| {
@@ -66,12 +67,14 @@ impl LedgerStore {
                         epic: t.epic.clone()?,
                         priority: t.priority.unwrap_or(0),
                     })
-                }),
+                })
+                .into_iter()
+                .collect(),
             BootScope::Epic { .. } | BootScope::Global => {
                 select_ready_stories(&tickets, &blocked, ready_epic_filter.as_deref())
                     .into_iter()
-                    .next()
-                    .and_then(|t| {
+                    .take(BOOT_MAX_READY_STORIES)
+                    .filter_map(|t| {
                         Some(BootReadyItem {
                             id: t.id.clone(),
                             title: t.title.clone(),
@@ -79,6 +82,7 @@ impl LedgerStore {
                             priority: t.priority.unwrap_or(0),
                         })
                     })
+                    .collect()
             }
         };
 
@@ -98,7 +102,7 @@ impl LedgerStore {
 
         let latest_handoff = if args.snapshot.is_none() {
             let epoch = load_current_epoch_tx(&tx)?;
-            load_latest_open_handoff_hint_tx(&tx, epoch, &scope)?
+            load_latest_open_handoff_candidate_tx(&tx, epoch, &scope)?
         } else {
             None
         };
@@ -109,7 +113,7 @@ impl LedgerStore {
             scope,
             focus,
             latest_handoff,
-            ready_story,
+            ready_stories,
             active_memories,
             budget,
         })

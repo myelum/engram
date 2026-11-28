@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::contract::types::{
     ClaimState, EvidenceRef, LeaseMode, MemoryKind, StoryStatus, TicketKind, VerificationStatus,
@@ -36,8 +36,8 @@ pub struct BootFocus {
     pub title: String,
 }
 
-/// Compact pointer to the latest open session handoff included in `boot.data.latestHandoff`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Rich pointer to the latest open session handoff included in `boot.data.latestHandoff`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BootHandoffHint {
     pub id: String,
@@ -47,6 +47,10 @@ pub struct BootHandoffHint {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub next_steps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<String>,
 }
 
 /// Response payload for `boot` (field order fixed for pin prefix split).
@@ -545,6 +549,8 @@ pub struct HandoffItem {
     pub open_questions: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verification: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub supersedes_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

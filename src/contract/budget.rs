@@ -8,19 +8,19 @@ use tiktoken_rs::CoreBPE;
 use crate::contract::responses::BootHotItem;
 
 /// Default token budget for `boot` and `decay`.
-pub const DEFAULT_BOOT_TOKENS: usize = 499;
+pub const DEFAULT_BOOT_TOKENS: usize = 4_096;
 /// Default byte budget for `boot` and `decay`.
-pub const DEFAULT_BOOT_BYTES: usize = 2_048;
+pub const DEFAULT_BOOT_BYTES: usize = 32_768;
 
-/// Default token budget for `outline` (fits typical ~300-line modules without spurious paging).
-pub const DEFAULT_OUTLINE_TOKENS: usize = 4_000;
+/// Default token budget for `outline` (fits large modules untruncated in one call).
+pub const DEFAULT_OUTLINE_TOKENS: usize = 8_192;
 /// Default byte budget for `outline`.
-pub const DEFAULT_OUTLINE_BYTES: usize = 16_384;
+pub const DEFAULT_OUTLINE_BYTES: usize = 65_536;
 
-/// Default token budget for non-boot operations.
-pub const DEFAULT_OP_TOKENS: usize = 2_000;
-/// Default byte budget for non-boot operations.
-pub const DEFAULT_OP_BYTES: usize = 16_384;
+/// Default token budget for non-boot operations (including `handoff` reads).
+pub const DEFAULT_OP_TOKENS: usize = 4_096;
+/// Default byte budget for non-boot operations (including `handoff` reads).
+pub const DEFAULT_OP_BYTES: usize = 32_768;
 
 /// Default budget profile selected by operation class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,9 +31,9 @@ pub enum BudgetProfile {
 }
 
 /// Maximum negotiable token budget across all operations.
-pub const MAX_BUDGET_TOKENS: usize = 8_192;
+pub const MAX_BUDGET_TOKENS: usize = 32_768;
 /// Maximum negotiable byte budget across all operations.
-pub const MAX_BUDGET_BYTES: usize = 16_384;
+pub const MAX_BUDGET_BYTES: usize = 262_144;
 
 /// Minimum negotiable token budget.
 pub const MIN_BUDGET_TOKENS: usize = 128;
@@ -41,21 +41,15 @@ pub const MIN_BUDGET_TOKENS: usize = 128;
 pub const MIN_BUDGET_BYTES: usize = 512;
 
 /// Maximum reference tokens permitted for all active pins at commit time.
-pub const PIN_ADMISSION_MAX_TOKENS: usize = 350;
+pub const PIN_ADMISSION_MAX_TOKENS: usize = 1_536;
 /// Maximum UTF-8 bytes permitted for all active pins at commit time.
-pub const PIN_ADMISSION_MAX_BYTES: usize = 1_536;
+pub const PIN_ADMISSION_MAX_BYTES: usize = 12_288;
 
 /// Exact byte length of the boot prefix up to and including the `t` in `"hot"`:
 /// `{"v":1,"ok":true,"data":{"snapshot":"` (37) + 64 hex + `","asOf":"` (10) + 20 UTC + `","hot` (6) = 137.
 pub const BOOT_PREFIX_MAX_BYTES: usize = 37 + 64 + 10 + 20 + 6;
 
-static CL100K: LazyLock<CoreBPE> = LazyLock::new(|| {
-    #[expect(
-        clippy::expect_used,
-        reason = "bundled cl100k_base vocabulary is compiled into the binary and invariant"
-    )]
-    tiktoken_rs::cl100k_base().expect("bundled cl100k_base vocabulary must initialize")
-});
+static CL100K: LazyLock<Option<CoreBPE>> = LazyLock::new(|| tiktoken_rs::cl100k_base().ok());
 
 /// Effective token and byte ceilings for one request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,9 +66,14 @@ pub struct EnvelopeMeasurement {
 }
 
 /// Counts ordinary `cl100k_base` reference tokens (never interpreting special tokens).
+/// If the bundled vocabulary ever fails to initialize, falls back conservatively to the UTF-8
+/// byte length, a proven upper bound on cl100k_base ordinary token counts (no panics).
 #[must_use]
 pub fn count_tokens(text: &str) -> usize {
-    CL100K.encode_ordinary(text).len()
+    match CL100K.as_ref() {
+        Some(bpe) => bpe.encode_ordinary(text).len(),
+        None => text.len(),
+    }
 }
 
 /// Resolves optional caller budget fields against operation defaults and server bounds.
@@ -124,7 +123,7 @@ pub fn fits(measurement: EnvelopeMeasurement, budget: EffectiveBudget) -> bool {
 ///   and 20-byte UTC timestamp.
 /// - Counts exact `cl100k_base` tokens on the fixed suffix for both `truncated:false` and
 ///   `truncated:true` (including escaped sorted pin rows and trailing LF) and takes the max.
-/// - Independently checks byte length against `PIN_ADMISSION_MAX_BYTES` (1,536).
+/// - Independently checks byte length against `PIN_ADMISSION_MAX_BYTES` (12,288).
 pub fn check_pin_admission(
     sorted_pins: &[BootHotItem],
 ) -> Result<EnvelopeMeasurement, EnvelopeMeasurement> {
@@ -155,28 +154,64 @@ mod tests {
     use proptest::prelude::*;
 
     #[test]
+    fn count_tokens_is_upper_bounded_by_utf8_bytes() {
+        // The non-panicking tokenizer fallback charges text.len() bytes; that is only sound
+        // because cl100k_base never emits more ordinary tokens than UTF-8 bytes.
+        for s in [
+            "",
+            "a",
+            "hello world",
+            "🚀日本語 émoji",
+            "x!y@",
+            "aaaaaaaaaaaaaaaa",
+            "\u{0}\u{1}\u{7f}",
+        ] {
+            assert!(
+                count_tokens(s) <= s.len(),
+                "token count exceeded bytes for {s:?}"
+            );
+        }
+        let dense = "x!y@".repeat(256);
+        assert!(count_tokens(&dense) <= dense.len());
+    }
+
+    #[test]
     fn budget_clamping_and_floor() {
         assert!(resolve_budget(Some(127), None, BudgetProfile::BootOrDecay).is_err());
         assert!(resolve_budget(None, Some(511), BudgetProfile::BootOrDecay).is_err());
         assert_eq!(
             resolve_budget(None, None, BudgetProfile::BootOrDecay).unwrap(),
             EffectiveBudget {
-                tokens: 499,
-                bytes: 2048
+                tokens: 4_096,
+                bytes: 32_768
+            }
+        );
+        assert_eq!(
+            resolve_budget(None, None, BudgetProfile::Standard).unwrap(),
+            EffectiveBudget {
+                tokens: 4_096,
+                bytes: 32_768
             }
         );
         assert_eq!(
             resolve_budget(None, None, BudgetProfile::Outline).unwrap(),
             EffectiveBudget {
-                tokens: 4000,
-                bytes: 16384
+                tokens: 8_192,
+                bytes: 65_536
             }
         );
         assert_eq!(
-            resolve_budget(Some(50_000), Some(99_999), BudgetProfile::Standard).unwrap(),
+            resolve_budget(Some(50_000), None, BudgetProfile::BootOrDecay).unwrap(),
             EffectiveBudget {
-                tokens: 8192,
-                bytes: 16384
+                tokens: 32_768,
+                bytes: 32_768
+            }
+        );
+        assert_eq!(
+            resolve_budget(Some(50_000), Some(999_999), BudgetProfile::Standard).unwrap(),
+            EffectiveBudget {
+                tokens: 32_768,
+                bytes: 262_144
             }
         );
     }
@@ -199,7 +234,7 @@ mod tests {
                 path: None,
             },
         ];
-        let bound = check_pin_admission(&pins).expect("two pins must fit 350 tokens");
+        let bound = check_pin_admission(&pins).expect("two pins must fit 1,536 tokens");
         for hash in [
             "0".repeat(64),
             "f".repeat(64),

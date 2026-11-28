@@ -5,11 +5,12 @@ use std::collections::BTreeMap;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::contract::{
-    BootHandoffHint, CursorPayload, DEFAULT_HANDOFF_LIMIT, DomainError, EffectiveBudget, ErrorCode,
-    HandoffArgs, HandoffData, HandoffItem, HandoffSaveArgs, HandoffSaveData, StoryStatus,
-    format_utc_timestamp, parse_positive_decimal_id, validate_limit_with_default,
+    CursorPayload, DEFAULT_HANDOFF_LIMIT, DomainError, EffectiveBudget, ErrorCode, HandoffArgs,
+    HandoffData, HandoffItem, HandoffSaveArgs, HandoffSaveData, StoryStatus, format_utc_timestamp,
+    parse_positive_decimal_id, validate_handoff_readable_within_server_max,
+    validate_limit_with_default,
 };
-use crate::core::heat::BootScope;
+use crate::core::heat::{BootHandoffCandidate, BootScope};
 use crate::core::ledger::hash_handoff_save_request;
 use crate::core::tickets::TicketRecord;
 use crate::store::ledger::{
@@ -20,9 +21,6 @@ use crate::store::ledger_read::{digest_filter, pack_paged_list};
 use crate::store::ledger_sets::{IdSetKind, load_id_set_buckets, lookup_id_in_set_bucket};
 use crate::store::{map_sqlite_read_err, map_sqlite_stmt_err};
 
-/// Maximum summary characters surfaced inline inside `boot.data.latestHandoff`.
-const BOOT_HANDOFF_SUMMARY_CHARS: usize = 120;
-
 impl LedgerStore {
     /// Persists a bounded structured session handoff linked to HEAD and current epoch.
     pub fn handoff_save(
@@ -31,6 +29,7 @@ impl LedgerStore {
         clock_fn: &dyn Fn() -> i64,
         budget: EffectiveBudget,
     ) -> Result<String, DomainError> {
+        validate_handoff_readable_within_server_max(args)?;
         let req_digest = hash_handoff_save_request(args);
         let ledger_path = self.paths.ledger_db.clone();
         let supersedes_id = args
@@ -198,52 +197,101 @@ pub fn resolve_completed_story_handoffs_tx(
     Ok(resolved)
 }
 
-/// Loads the newest unresolved handoff hint matching `scope` in `epoch` for `boot`.
-pub fn load_latest_open_handoff_hint_tx(
+/// Selects the newest unresolved current-epoch scope-matching handoff ID first, then fetches
+/// only the rich boot-hint fields for that single winning row (never loading `notes`).
+pub fn load_latest_open_handoff_candidate_tx(
     conn: &Connection,
     epoch: i64,
     scope: &BootScope,
-) -> Result<Option<BootHandoffHint>, DomainError> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT handoff_id, created_at, story, branch, summary
+) -> Result<Option<BootHandoffCandidate>, DomainError> {
+    let Some(winning_id) = select_latest_open_handoff_id_tx(conn, epoch, scope)? else {
+        return Ok(None);
+    };
+    let row = conn
+        .query_row(
+            "SELECT handoff_id, created_at, story, branch, summary, next_steps_json, verification
              FROM handoffs
-             WHERE epoch = ?1 AND resolved_at IS NULL
-             ORDER BY handoff_id DESC",
+             WHERE handoff_id = ?1",
+            params![winning_id],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                ))
+            },
         )
-        .map_err(|e| map_sqlite_read_err(&e, "failed preparing boot handoff lookup"))?;
-    let rows = stmt
-        .query_map(params![epoch], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, Option<String>>(2)?,
-                r.get::<_, Option<String>>(3)?,
-                r.get::<_, String>(4)?,
-            ))
-        })
-        .map_err(|e| map_sqlite_read_err(&e, "failed running boot handoff lookup"))?;
-    for row in rows {
-        let (id, created_at, story, branch, summary) =
-            row.map_err(|e| map_sqlite_read_err(&e, "failed decoding boot handoff"))?;
-        let matches_scope = match scope {
-            BootScope::Global => true,
-            BootScope::Story { story_id } => story.as_deref() == Some(story_id.as_str()),
-            BootScope::Epic { epic_id, story_ids } => story
-                .as_deref()
-                .is_some_and(|s| s == epic_id.as_str() || story_ids.contains(s)),
-        };
-        if matches_scope {
-            return Ok(Some(BootHandoffHint {
-                id: id.to_string(),
-                at: format_utc_timestamp(created_at),
-                story,
-                branch,
-                summary: truncate_summary_hint(&summary),
-            }));
+        .optional()
+        .map_err(|e| map_sqlite_read_err(&e, "failed loading winning boot handoff row"))?;
+    let Some((id, created_at, story, branch, summary, next_steps_s, verification)) = row else {
+        return Ok(None);
+    };
+    Ok(Some(BootHandoffCandidate {
+        id: id.to_string(),
+        at: format_utc_timestamp(created_at),
+        story,
+        branch,
+        summary,
+        next_steps: decode_json_vec(&next_steps_s)?,
+        verification,
+    }))
+}
+
+fn select_latest_open_handoff_id_tx(
+    conn: &Connection,
+    epoch: i64,
+    scope: &BootScope,
+) -> Result<Option<i64>, DomainError> {
+    match scope {
+        BootScope::Global => conn
+            .query_row(
+                "SELECT handoff_id FROM handoffs
+                 WHERE epoch = ?1 AND resolved_at IS NULL
+                 ORDER BY handoff_id DESC LIMIT 1",
+                params![epoch],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| map_sqlite_read_err(&e, "failed selecting global boot handoff id")),
+        BootScope::Story { story_id } => conn
+            .query_row(
+                "SELECT handoff_id FROM handoffs
+                 WHERE epoch = ?1 AND story = ?2 AND resolved_at IS NULL
+                 ORDER BY handoff_id DESC LIMIT 1",
+                params![epoch, story_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| map_sqlite_read_err(&e, "failed selecting story boot handoff id")),
+        BootScope::Epic { epic_id, story_ids } => {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT handoff_id, story FROM handoffs
+                     WHERE epoch = ?1 AND resolved_at IS NULL AND story IS NOT NULL
+                     ORDER BY handoff_id DESC",
+                )
+                .map_err(|e| {
+                    map_sqlite_read_err(&e, "failed preparing epic boot handoff id scan")
+                })?;
+            let rows = stmt
+                .query_map(params![epoch], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })
+                .map_err(|e| map_sqlite_read_err(&e, "failed running epic boot handoff id scan"))?;
+            for row in rows {
+                let (id, story) =
+                    row.map_err(|e| map_sqlite_read_err(&e, "failed decoding boot handoff id"))?;
+                if story == *epic_id || story_ids.contains(&story) {
+                    return Ok(Some(id));
+                }
+            }
+            Ok(None)
         }
     }
-    Ok(None)
 }
 
 /// Counts open (unresolved) handoffs in the active epoch for `engram status`.
@@ -318,8 +366,8 @@ fn insert_handoff_row_tx(
         "INSERT INTO handoffs (
             created_at, snapshot, epoch, story, branch, session, model, harness, token_count,
             summary, completed_json, next_steps_json, touched_files_json, open_questions_json,
-            verification, supersedes_id, request_id, request_digest
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            verification, notes, supersedes_id, request_id, request_digest
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         params![
             now_secs,
             head_hash.as_slice(),
@@ -336,6 +384,7 @@ fn insert_handoff_row_tx(
             touched_files_json,
             open_questions_json,
             args.verification,
+            args.notes,
             supersedes_id,
             args.request_id,
             req_digest.as_slice(),
@@ -348,7 +397,7 @@ fn insert_handoff_row_tx(
 const SELECT_HANDOFF_COLS: &str =
     "SELECT handoff_id, created_at, snapshot, epoch, story, branch, session, model, harness,
         token_count, summary, completed_json, next_steps_json, touched_files_json,
-        open_questions_json, verification, supersedes_id, resolved_at
+        open_questions_json, verification, notes, supersedes_id, resolved_at
  FROM handoffs";
 
 fn load_single_handoff_tx(
@@ -452,8 +501,9 @@ fn decode_handoff_row(
     let touched_files_s: String = r.get(13)?;
     let open_questions_s: String = r.get(14)?;
     let verification: Option<String> = r.get(15)?;
-    let supersedes_id: Option<i64> = r.get(16)?;
-    let resolved_at: Option<i64> = r.get(17)?;
+    let notes: Option<String> = r.get(16)?;
+    let supersedes_id: Option<i64> = r.get(17)?;
+    let resolved_at: Option<i64> = r.get(18)?;
 
     Ok((|| {
         Ok(HandoffItem {
@@ -474,6 +524,7 @@ fn decode_handoff_row(
             touched_files: decode_json_vec(&touched_files_s)?,
             open_questions: decode_json_vec(&open_questions_s)?,
             verification,
+            notes,
             supersedes_id: supersedes_id.map(|v| v.to_string()),
             resolved_at: resolved_at.map(format_utc_timestamp),
         })
@@ -509,15 +560,4 @@ fn encode_json_vec(items: &[String]) -> Result<String, DomainError> {
 fn decode_json_vec(raw: &str) -> Result<Vec<String>, DomainError> {
     serde_json::from_str(raw)
         .map_err(|_| DomainError::new(ErrorCode::Corrupt, "corrupt handoff list JSON"))
-}
-
-fn truncate_summary_hint(summary: &str) -> String {
-    let single_line = summary.replace(['\r', '\n'], " ");
-    let mut chars = single_line.chars();
-    let prefix: String = chars.by_ref().take(BOOT_HANDOFF_SUMMARY_CHARS).collect();
-    if chars.next().is_some() {
-        format!("{prefix}...")
-    } else {
-        prefix
-    }
 }

@@ -7,9 +7,10 @@ use rusqlite::{Connection, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
 use crate::contract::{
-    CursorPayload, DecayArgs, DecayData, DecayItem, DomainError, EffectiveBudget, EnvelopeOk,
-    ErrorCode, ErrorDetails, MemoryKind, MemorySearchArgs, MemorySearchData, MemorySearchItem,
-    MemorySetStatus, WIRE_VERSION, decode_cursor, encode_cursor, encode_envelope_with_lf, fits,
+    CursorPayload, DecayArgs, DecayData, DecayItem, DomainError, EffectiveBudget,
+    EnvelopeMeasurement, EnvelopeOk, ErrorCode, ErrorDetails, MIN_BUDGET_BYTES, MIN_BUDGET_TOKENS,
+    MemoryKind, MemorySearchArgs, MemorySearchData, MemorySearchItem, MemorySetStatus,
+    WIRE_VERSION, decode_cursor, encode_cursor, encode_envelope_with_lf, fits,
     format_utc_timestamp, parse_utc_timestamp, validate_limit,
 };
 use crate::core::heat::{compute_heat, floor_to_minute_secs};
@@ -380,7 +381,6 @@ pub fn validate_cursor_if_present(
     Ok(Some(parsed.key))
 }
 
-/// Packs a paginated list envelope strictly within `budget`, producing an opaque keyset cursor
 /// Packs a bounded keyset-paginated list envelope, honoring exact full-envelope token/byte ceilings
 /// and advancing cursor over delivered or trailing examined keys; returns `BudgetTooSmall` if even
 /// 1 item cannot fit on an empty page.
@@ -430,7 +430,8 @@ where
     }
 
     let total = candidates.len();
-    for take in (1..=total).rev() {
+    let take_max = byte_viable_take_max(&candidates, budget.bytes, &make_data)?;
+    let build_page = |take: usize| -> Result<(String, EnvelopeMeasurement), DomainError> {
         let clipped_by_budget = take < total;
         let has_more = more_beyond_limit || clipped_by_budget || trailing_cursor_key.is_some();
         let next_cursor =
@@ -455,35 +456,103 @@ where
             data: make_data(items, next_cursor),
             truncated: has_more,
         };
-        let (encoded, meas) = encode_envelope_with_lf(&env)
-            .map_err(|_| DomainError::new(ErrorCode::InternalError, "list encode failed"))?;
+        encode_envelope_with_lf(&env)
+            .map_err(|_| DomainError::new(ErrorCode::InternalError, "list encode failed"))
+    };
+    // The full no-cursor final page can be smaller than any clipped page: try it first.
+    let final_page = !more_beyond_limit && trailing_cursor_key.is_none();
+    if final_page && take_max == total {
+        let (encoded, meas) = build_page(total)?;
         if fits(meas, budget) {
             return Ok(encoded);
         }
     }
+    // Every remaining prefix carries a cursor; binary-search the exact maximal fitting one.
+    let clipped_hi = take_max.min(total - usize::from(final_page));
+    let best = largest_fitting_prefix(clipped_hi, |take| {
+        let (_, meas) = build_page(take)?;
+        Ok(fits(meas, budget))
+    })?;
+    if best >= 1 {
+        return Ok(build_page(best)?.0);
+    }
+    let (_, meas) = build_page(1)?;
+    Err(budget_too_small(meas, "next item exceeds requested budget"))
+}
 
-    let single_cursor = if more_beyond_limit || total > 1 || trailing_cursor_key.is_some() {
-        encode_cursor(&make_cursor(&candidates[0].0)).ok()
-    } else {
-        None
-    };
-    let single_env = EnvelopeOk {
+/// Precomputes each item's serialized byte length once and returns the largest prefix length
+/// whose lower-bound envelope bytes can fit `budget_bytes`. The bound charges the empty
+/// `truncated:true` envelope without a cursor plus cumulative item bytes and `k-1` separators;
+/// real cursors and `truncated:false` only add bytes, so this never over-charges. Exact
+/// full-envelope checks downstream verify the real serialized page.
+fn byte_viable_take_max<T, D, FD>(
+    candidates: &[(String, T)],
+    budget_bytes: usize,
+    make_data: &FD,
+) -> Result<usize, DomainError>
+where
+    T: serde::Serialize,
+    D: serde::Serialize,
+    FD: Fn(Vec<T>, Option<String>) -> D,
+{
+    let empty_env = EnvelopeOk {
         v: WIRE_VERSION,
         ok: true,
-        data: make_data(vec![candidates[0].1.clone()], single_cursor),
-        truncated: more_beyond_limit || total > 1 || trailing_cursor_key.is_some(),
+        data: make_data(Vec::new(), None),
+        truncated: true,
     };
-    let (_, meas) = encode_envelope_with_lf(&single_env)
+    let (_, meas) = encode_envelope_with_lf(&empty_env)
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "list encode failed"))?;
-    Err(DomainError::new(
-        ErrorCode::BudgetTooSmall,
-        "next item exceeds requested budget",
-    )
-    .with_details(ErrorDetails {
-        needed_tokens: Some(meas.tokens),
-        needed_bytes: Some(meas.bytes),
+    let mut take_max = 0usize;
+    let mut cum_bytes = meas.bytes;
+    for (idx, (_, item)) in candidates.iter().enumerate() {
+        let item_bytes = serde_json::to_string(item)
+            .map_err(|_| DomainError::new(ErrorCode::InternalError, "list item encode failed"))?
+            .len();
+        let separator = usize::from(idx > 0);
+        cum_bytes = cum_bytes
+            .saturating_add(item_bytes)
+            .saturating_add(separator);
+        if cum_bytes > budget_bytes {
+            break;
+        }
+        take_max = idx + 1;
+    }
+    Ok(take_max)
+}
+
+/// Binary-searches the largest prefix in `1..=hi` whose exact envelope fits, then scans upward
+/// to absorb tiny cursor-length non-monotonicity so the returned prefix is the exact maximum.
+fn largest_fitting_prefix(
+    hi: usize,
+    fits_page: impl Fn(usize) -> Result<bool, DomainError>,
+) -> Result<usize, DomainError> {
+    let (mut lo, mut top, mut best) = (1usize, hi, 0usize);
+    while lo <= top {
+        let mid = lo + (top - lo) / 2;
+        if fits_page(mid)? {
+            best = mid;
+            lo = mid + 1;
+        } else {
+            top = mid - 1;
+        }
+    }
+    if best == 0 && hi >= 1 && fits_page(1)? {
+        best = 1;
+    }
+    while best < hi && fits_page(best + 1)? {
+        best += 1;
+    }
+    Ok(best)
+}
+
+/// Builds a `BudgetTooSmall` error carrying retry hints clamped to wire budget floors.
+fn budget_too_small(meas: EnvelopeMeasurement, message: &str) -> DomainError {
+    DomainError::new(ErrorCode::BudgetTooSmall, message).with_details(ErrorDetails {
+        needed_tokens: Some(meas.tokens.max(MIN_BUDGET_TOKENS)),
+        needed_bytes: Some(meas.bytes.max(MIN_BUDGET_BYTES)),
         ..ErrorDetails::default()
-    }))
+    })
 }
 
 fn encode_empty_paged_envelope<T, D, FC, FD>(
@@ -512,14 +581,7 @@ where
     let (encoded, meas) = encode_envelope_with_lf(&env)
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "list encode failed"))?;
     if !fits(meas, budget) {
-        return Err(
-            DomainError::new(ErrorCode::BudgetTooSmall, "empty response exceeds budget")
-                .with_details(ErrorDetails {
-                    needed_tokens: Some(meas.tokens),
-                    needed_bytes: Some(meas.bytes),
-                    ..ErrorDetails::default()
-                }),
-        );
+        return Err(budget_too_small(meas, "empty response exceeds budget"));
     }
     Ok(encoded)
 }

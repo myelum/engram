@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::contract::MemoryKind;
 
@@ -17,12 +17,12 @@ pub(super) struct Cli {
     #[arg(long, global = true)]
     pub(super) root: Option<PathBuf>,
 
-    /// Reference-token response budget (`cl100k_base`).
-    #[arg(long, global = true)]
+    /// Reference-token response budget (`cl100k_base`; alias `--max-tokens`).
+    #[arg(long, alias = "max-tokens", global = true)]
     pub(super) budget: Option<usize>,
 
-    /// UTF-8 byte response budget.
-    #[arg(long, global = true)]
+    /// UTF-8 byte response budget (alias `--max-bytes`).
+    #[arg(long, alias = "max-bytes", global = true)]
     pub(super) budget_bytes: Option<usize>,
 
     /// Launch CLI in strict read-only mode (disables ledger writes and cache refresh).
@@ -86,6 +86,61 @@ pub(super) enum CliInspectKind {
 pub(super) enum CliInspectView {
     Default,
     Story,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct CliHandoffSaveArgs {
+    /// Read full handoff JSON object from stdin instead of flags.
+    #[arg(long)]
+    pub(super) stdin: bool,
+    /// Idempotency UUIDv4 for this handoff.
+    #[arg(long, required_unless_present = "stdin")]
+    pub(super) request_id: Option<String>,
+    /// Current-state summary (<= 4096 bytes).
+    #[arg(long, required_unless_present = "stdin")]
+    pub(super) summary: Option<String>,
+    /// Optional story or epic ID linked to this handoff.
+    #[arg(long)]
+    pub(super) story: Option<String>,
+    /// Optional Git branch name.
+    #[arg(long)]
+    pub(super) branch: Option<String>,
+    /// Optional harness session identifier.
+    #[arg(long)]
+    pub(super) session: Option<String>,
+    /// Optional harness name.
+    #[arg(long)]
+    pub(super) harness: Option<String>,
+    /// Optional model name.
+    #[arg(long)]
+    pub(super) model: Option<String>,
+    /// Optional approximate context token count at handoff time (e.g. 250000).
+    #[arg(long)]
+    pub(super) token_count: Option<u64>,
+    /// Completed milestone bullet (repeatable, max 24, <= 512 bytes each).
+    #[arg(long = "completed")]
+    pub(super) completed: Vec<String>,
+    /// Concrete next step (repeatable, max 24, <= 512 bytes each).
+    #[arg(long = "next-step")]
+    pub(super) next_step: Vec<String>,
+    /// Root-relative touched file path (repeatable, max 64, <= 1024 bytes each).
+    #[arg(long = "file")]
+    pub(super) file: Vec<String>,
+    /// Open question or decision needed (repeatable, max 12, <= 512 bytes each).
+    #[arg(long = "open-question")]
+    pub(super) open_question: Vec<String>,
+    /// Verification / test gate output (multiline allowed, <= 2048 bytes).
+    #[arg(long)]
+    pub(super) verification: Option<String>,
+    /// Optional multiline Markdown debug/evidence notes (<= 16384 bytes).
+    #[arg(long, conflicts_with = "notes_file")]
+    pub(super) notes: Option<String>,
+    /// Read optional multiline Markdown notes from a UTF-8 file (<= 16384 bytes).
+    #[arg(long = "notes-file", conflicts_with = "notes")]
+    pub(super) notes_file: Option<PathBuf>,
+    /// Prior handoff ID superseded by this checkpoint.
+    #[arg(long)]
+    pub(super) supersedes_id: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -405,53 +460,7 @@ pub(super) enum Command {
     },
     /// Save a bounded structured session handoff for clean-session resume (flags or --stdin JSON).
     #[command(name = "handoff-save", alias = "handoff_save")]
-    HandoffSave {
-        /// Read full handoff JSON object from stdin instead of flags.
-        #[arg(long)]
-        stdin: bool,
-        /// Idempotency UUIDv4 for this handoff.
-        #[arg(long, required_unless_present = "stdin")]
-        request_id: Option<String>,
-        /// Concise current-state summary (<= 512 bytes).
-        #[arg(long, required_unless_present = "stdin")]
-        summary: Option<String>,
-        /// Optional story or epic ID linked to this handoff.
-        #[arg(long)]
-        story: Option<String>,
-        /// Optional Git branch name.
-        #[arg(long)]
-        branch: Option<String>,
-        /// Optional harness session identifier.
-        #[arg(long)]
-        session: Option<String>,
-        /// Optional harness name.
-        #[arg(long)]
-        harness: Option<String>,
-        /// Optional model name.
-        #[arg(long)]
-        model: Option<String>,
-        /// Optional approximate context token count at handoff time (e.g. 250000).
-        #[arg(long)]
-        token_count: Option<u64>,
-        /// Completed milestone bullet (repeatable, max 8).
-        #[arg(long = "completed")]
-        completed: Vec<String>,
-        /// Concrete next step (repeatable, max 8).
-        #[arg(long = "next-step")]
-        next_step: Vec<String>,
-        /// Root-relative touched file path (repeatable, max 16).
-        #[arg(long = "file")]
-        file: Vec<String>,
-        /// Open question or decision needed (repeatable, max 6).
-        #[arg(long = "open-question")]
-        open_question: Vec<String>,
-        /// Verification / test gate status line (<= 256 bytes).
-        #[arg(long)]
-        verification: Option<String>,
-        /// Prior handoff ID superseded by this checkpoint.
-        #[arg(long)]
-        supersedes_id: Option<String>,
-    },
+    HandoffSave(Box<CliHandoffSaveArgs>),
     // --- Operator-only CLI commands (never exposed as MCP tools) ---
     /// Initialize project ledger and register trusted worktree root.
     Init,

@@ -273,6 +273,9 @@ pub fn hash_rollback_request(args: &RollbackArgs, actor: &str) -> [u8; 32] {
 }
 
 /// Computes canonical semantic request digest for `handoff_save`.
+///
+/// Preserves the exact v1.1 preimage when `args.notes` is `None` (so pre-migration receipts replay
+/// identically after v2 -> v3 migration), and includes `"notes"` when `Some` so notes affect idempotency.
 #[must_use]
 pub fn hash_handoff_save_request(args: &HandoffSaveArgs) -> [u8; 32] {
     let opt_s = |v: &Option<String>| {
@@ -286,7 +289,7 @@ pub fn hash_handoff_save_request(args: &HandoffSaveArgs) -> [u8; 32] {
                 .collect(),
         )
     };
-    let val = canonical_obj([
+    let mut val = canonical_obj([
         ("branch", opt_s(&args.branch)),
         ("completed", arr(&args.completed)),
         ("harness", opt_s(&args.harness)),
@@ -307,6 +310,9 @@ pub fn hash_handoff_save_request(args: &HandoffSaveArgs) -> [u8; 32] {
         ("touchedFiles", arr(&args.touched_files)),
         ("verification", opt_s(&args.verification)),
     ]);
+    if let (CanonicalValue::Object(map), Some(notes)) = (&mut val, &args.notes) {
+        map.insert("notes".to_owned(), CanonicalValue::String(notes.clone()));
+    }
     hash_domain("engram.v1.request.handoff_save", &val)
 }
 
@@ -657,5 +663,42 @@ mod tests {
         );
         let expected_snap: [u8; 32] = Sha256::digest(expected_snap_preimage.as_bytes()).into();
         assert_eq!(snap, expected_snap, "snapshot golden preimage mismatch");
+    }
+
+    #[test]
+    fn handoff_save_request_digest_preserves_v11_preimage_when_notes_absent_and_changes_when_present()
+     {
+        let base = HandoffSaveArgs {
+            request_id: "55550000-0000-4000-8000-000000000002".to_owned(),
+            story: Some("S1".to_owned()),
+            branch: Some("main".to_owned()),
+            session: None,
+            harness: None,
+            model: None,
+            token_count: Some(250_000),
+            summary: "checkpoint".to_owned(),
+            completed: vec!["a".to_owned()],
+            next_steps: vec!["b".to_owned()],
+            touched_files: vec!["src/lib.rs".to_owned()],
+            open_questions: vec![],
+            verification: Some("ok".to_owned()),
+            notes: None,
+            supersedes_id: None,
+        };
+        let d_none = hash_handoff_save_request(&base);
+        let expected_v11_preimage = "engram.v1.request.handoff_save\0{\"branch\":\"main\",\"completed\":[\"a\"],\"harness\":null,\"model\":null,\"nextSteps\":[\"b\"],\"op\":\"handoff_save\",\"openQuestions\":[],\"session\":null,\"story\":\"S1\",\"summary\":\"checkpoint\",\"supersedesId\":null,\"tokenCount\":250000,\"touchedFiles\":[\"src/lib.rs\"],\"verification\":\"ok\"}";
+        let expected_v11: [u8; 32] = Sha256::digest(expected_v11_preimage.as_bytes()).into();
+        assert_eq!(
+            d_none, expected_v11,
+            "absent notes must preserve exact v1.1 digest preimage"
+        );
+
+        let mut with_notes = base;
+        with_notes.notes = Some("debug log".to_owned());
+        let d_some = hash_handoff_save_request(&with_notes);
+        assert_ne!(
+            d_some, d_none,
+            "present notes must change handoff_save idempotency digest"
+        );
     }
 }

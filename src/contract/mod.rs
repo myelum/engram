@@ -11,9 +11,11 @@ pub mod validate;
 mod validate_v11;
 
 pub use budget::{
-    BudgetProfile, DEFAULT_OUTLINE_BYTES, DEFAULT_OUTLINE_TOKENS, EffectiveBudget,
-    EnvelopeMeasurement, check_pin_admission, count_tokens, encode_envelope_with_lf, fits,
-    resolve_budget,
+    BudgetProfile, DEFAULT_BOOT_BYTES, DEFAULT_BOOT_TOKENS, DEFAULT_OP_BYTES, DEFAULT_OP_TOKENS,
+    DEFAULT_OUTLINE_BYTES, DEFAULT_OUTLINE_TOKENS, EffectiveBudget, EnvelopeMeasurement,
+    MAX_BUDGET_BYTES, MAX_BUDGET_TOKENS, MIN_BUDGET_BYTES, MIN_BUDGET_TOKENS,
+    PIN_ADMISSION_MAX_BYTES, PIN_ADMISSION_MAX_TOKENS, check_pin_admission, count_tokens,
+    encode_envelope_with_lf, fits, resolve_budget,
 };
 pub use cursor::{CursorPayload, decode_cursor, encode_cursor};
 pub use json::{
@@ -25,6 +27,7 @@ pub use responses::*;
 pub use secrets::{SecretMatch, detect_secret};
 pub use types::*;
 pub use validate::{decode_and_validate_request, decode_mcp_tool_call, validate_request};
+pub use validate_v11::validate_handoff_readable_within_server_max;
 
 /// Serializes an error envelope guaranteed to fit within a budget ceiling (or server floor),
 /// dropping optional `details` and falling back to a short fixed message if needed.
