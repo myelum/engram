@@ -61,6 +61,14 @@ pub struct VerifiedFileRead {
     pub bytes: Vec<u8>,
 }
 
+/// Verified root-confined metadata for a regular file whose exact OS spelling matches `rel_path`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ConfinedFileStat {
+    pub size: u64,
+    pub mtime_ns: i64,
+    pub handle_identity: String,
+}
+
 /// Verified handle bound to a registered worktree root directory for the lifetime of `SourceEngine`.
 pub struct RootHandle {
     path: PathBuf,
@@ -221,6 +229,52 @@ pub(crate) fn resolve_confined_spelling_with_cache(
     ignore_cache: &mut RepoIgnoreCache,
 ) -> Result<String, FileSkipReason> {
     resolve_confined_spelling_inner(root, rel_path, IgnoreCheck::Cached(ignore_cache))
+}
+
+/// Walks from `root`'s authenticated directory handle component-by-component without following
+/// symlinks/junctions, verifies exact OS directory-entry spelling (`exact_key == rel_path`) and
+/// regular-file type, and returns `(size, mtime_ns, handle_identity)` without reading file bytes.
+pub(crate) fn stat_confined_regular_file(
+    root: &RootHandle,
+    rel_path: &str,
+) -> Result<ConfinedFileStat, FileSkipReason> {
+    validate_rel_path_syntax(rel_path)?;
+
+    #[cfg(unix)]
+    {
+        use rustix::fs::{AtFlags, FileType, statat};
+        let (parent_fd, leaf_name, exact_key) = walk_to_parent_unix(&root.dir_fd, rel_path)?;
+        if exact_key != rel_path {
+            return Err(FileSkipReason::Denied);
+        }
+        let st = statat(&parent_fd, leaf_name.as_str(), AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(map_errno_to_skip)?;
+        if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+            return Err(FileSkipReason::Denied);
+        }
+        let size = u64::try_from(st.st_size).map_err(|_| FileSkipReason::Denied)?;
+        Ok(ConfinedFileStat {
+            size,
+            mtime_ns: stat_mtime_ns(&st),
+            handle_identity: format!("unix:{}:{}", st.st_dev, st.st_ino),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let (full_path, exact_key) = resolve_confined_fallback(root.path(), rel_path)?;
+        if exact_key != rel_path {
+            return Err(FileSkipReason::Denied);
+        }
+        let meta = fs::symlink_metadata(&full_path).map_err(map_io_to_skip)?;
+        if is_reparse_or_symlink(&meta) || !meta.is_file() {
+            return Err(FileSkipReason::Denied);
+        }
+        Ok(ConfinedFileStat {
+            size: meta.len(),
+            mtime_ns: metadata_mtime_ns(&meta),
+            handle_identity: handle_identity(&meta, &exact_key),
+        })
+    }
 }
 
 fn resolve_confined_spelling_inner(

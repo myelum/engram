@@ -1317,3 +1317,173 @@ fn v11_batched_publish_fences_per_row_and_advances_generation_once() {
         "sha256:ddd1"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn v11_stat_skip_rejects_intermediate_symlink_swap_and_evicts() {
+    use std::fs::File;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let now_secs = 1_800_000_000_i64;
+    let (tmp, paths, _clock, mut disp, _genesis) = open_fixture(now_secs);
+
+    fs::create_dir_all(paths.root_path.join("src/sub")).unwrap();
+    let target_file = paths.root_path.join("src/sub/mod.rs");
+    fs::write(&target_file, "pub fn confined_fn() -> u32 { 7 }\n").unwrap();
+    let old_mtime = UNIX_EPOCH + Duration::from_secs((now_secs - 120) as u64);
+    File::options()
+        .write(true)
+        .open(&target_file)
+        .unwrap()
+        .set_modified(old_mtime)
+        .unwrap();
+
+    let (idx1, rc1) = send(&mut disp, json!({"v":1,"op":"index","args":{"all":true}}));
+    assert_eq!(rc1, 0, "{idx1}");
+    assert_eq!(idx1["data"]["indexed"], 1);
+
+    let root_fs_id = engram::store::path_fs_identity(&paths.root_path).unwrap();
+    let root_handle =
+        engram::source::paths::RootHandle::open(paths.root_path.clone(), &root_fs_id).unwrap();
+    let cached_row = {
+        let cache = match engram::store::cache::WorktreeCache::open_existing(
+            &paths.cache_db,
+            disp.ledger().unwrap().project_id(),
+            &paths.root_id,
+            true,
+        )
+        .unwrap()
+        {
+            engram::store::cache::CacheOpenResult::Ready(c) => c,
+            _ => panic!("expected ready cache"),
+        };
+        cache.get_file("src/sub/mod.rs").unwrap().unwrap()
+    };
+    assert!(
+        engram::source::discovery::can_stat_skip_bulk_file(
+            &root_handle,
+            "src/sub/mod.rs",
+            None,
+            Some(&cached_row),
+            now_secs,
+        ),
+        "real directory file older than now_secs and indexed_at should fast-skip before swap"
+    );
+
+    // Swap `src/sub` to a same-FS symlink pointing outside root (exact same inode/size/mtime!).
+    let outside_sub = tmp.path().join("outside_sub");
+    fs::rename(paths.root_path.join("src/sub"), &outside_sub).unwrap();
+    std::os::unix::fs::symlink(&outside_sub, paths.root_path.join("src/sub")).unwrap();
+
+    assert!(
+        !engram::source::discovery::can_stat_skip_bulk_file(
+            &root_handle,
+            "src/sub/mod.rs",
+            None,
+            Some(&cached_row),
+            now_secs,
+        ),
+        "intermediate symlink swap must NEVER stat-skip even when leaf inode/mtime match"
+    );
+
+    // Explicit path index must report `denied` and evict the stale cached row!
+    let (idx_denied, rc_d) = send(
+        &mut disp,
+        json!({"v":1,"op":"index","args":{"path":"src/sub/mod.rs"}}),
+    );
+    assert_eq!(rc_d, 0, "{idx_denied}");
+    assert_eq!(idx_denied["data"]["skipped"]["denied"], 1, "{idx_denied}");
+    let conn = Connection::open(&paths.cache_db).unwrap();
+    let remaining: i64 = conn
+        .query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        remaining, 0,
+        "symlink-swapped file must be evicted from cache.db"
+    );
+}
+
+#[test]
+fn v11_racy_same_second_edit_not_skipped_after_clock_advances() {
+    use std::fs::File;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let t0 = 1_800_000_000_i64;
+    let (_tmp, paths, clock, mut disp, _genesis) = open_fixture(t0);
+
+    let racy_path = paths.root_path.join("src/racy.rs");
+    let v1 = "pub fn racy_symbol_v1() -> u32 { 1 }\n";
+    let v2 = "pub fn racy_symbol_v2() -> u32 { 2 }\n";
+    assert_eq!(v1.len(), v2.len());
+    let t0_mtime = UNIX_EPOCH + Duration::from_secs(t0 as u64);
+
+    fs::write(&racy_path, v1).unwrap();
+    File::options()
+        .write(true)
+        .open(&racy_path)
+        .unwrap()
+        .set_modified(t0_mtime)
+        .unwrap();
+
+    // First index runs in the SAME second `t0` -> row.indexed_at == t0, mtime_secs == t0 (racy!).
+    let (idx1, rc1) = send(&mut disp, json!({"v":1,"op":"index","args":{"all":true}}));
+    assert_eq!(rc1, 0, "{idx1}");
+    assert_eq!(idx1["data"]["indexed"], 1);
+
+    // Same-second in-place edit preserving exact byte length and mtime == t0.
+    fs::write(&racy_path, v2).unwrap();
+    File::options()
+        .write(true)
+        .open(&racy_path)
+        .unwrap()
+        .set_modified(t0_mtime)
+        .unwrap();
+
+    // Advance clock to t0 + 60: mtime_secs < now_secs is NOW true, BUT mtime_secs == row.indexed_at!
+    let t1 = t0 + 60;
+    clock.set(t1);
+
+    let root_fs_id = engram::store::path_fs_identity(&paths.root_path).unwrap();
+    let root_handle =
+        engram::source::paths::RootHandle::open(paths.root_path.clone(), &root_fs_id).unwrap();
+    let cached_row = {
+        let cache = match engram::store::cache::WorktreeCache::open_existing(
+            &paths.cache_db,
+            disp.ledger().unwrap().project_id(),
+            &paths.root_id,
+            true,
+        )
+        .unwrap()
+        {
+            engram::store::cache::CacheOpenResult::Ready(c) => c,
+            _ => panic!("expected ready cache"),
+        };
+        cache.get_file("src/racy.rs").unwrap().unwrap()
+    };
+    assert!(
+        !engram::source::discovery::can_stat_skip_bulk_file(
+            &root_handle,
+            "src/racy.rs",
+            None,
+            Some(&cached_row),
+            t1,
+        ),
+        "mtime_secs == row.indexed_at must NOT stat-skip even after now_secs advances"
+    );
+
+    let (idx2, rc2) = send(&mut disp, json!({"v":1,"op":"index","args":{"all":true}}));
+    assert_eq!(rc2, 0, "{idx2}");
+    assert_eq!(
+        idx2["data"]["indexed"], 1,
+        "racy same-second edit must be re-indexed after clock advances: {idx2}"
+    );
+    let conn = Connection::open(&paths.cache_db).unwrap();
+    let has_v2: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM symbols WHERE name = 'racy_symbol_v2'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(has_v2, 1, "racy_symbol_v2 must be indexed into cache.db");
+}

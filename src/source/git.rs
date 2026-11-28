@@ -35,15 +35,27 @@ pub struct TrackedIndexHint {
 }
 
 /// Discovers Git metadata in-process using `gix` (no external `git` subprocess).
+/// Only attaches `git_dir` / `common_dir` when `canonical_root` matches the repository's canonical
+/// worktree root; subdirectories nested inside a Git repo are treated as non-Git roots so
+/// parent-relative index paths/OIDs are never emitted.
 #[must_use]
 pub fn inspect_git_worktree(canonical_root: &Path) -> GitWorktreeInfo {
-    let Ok(repo) = gix::discover(canonical_root) else {
-        return GitWorktreeInfo {
-            common_dir: None,
-            git_dir: None,
-            blob_alg: BlobHashAlg::Sha256,
-        };
+    let non_git = || GitWorktreeInfo {
+        common_dir: None,
+        git_dir: None,
+        blob_alg: BlobHashAlg::Sha256,
     };
+    let Ok(repo) = gix::discover(canonical_root) else {
+        return non_git();
+    };
+    let is_worktree_root = repo
+        .workdir()
+        .and_then(|w| fs::canonicalize(w).ok())
+        .as_deref()
+        == Some(canonical_root);
+    if !is_worktree_root {
+        return non_git();
+    }
     let common_dir = fs::canonicalize(repo.common_dir()).ok();
     let git_dir = fs::canonicalize(repo.git_dir()).ok();
     let blob_alg = match repo.object_hash() {
@@ -229,5 +241,47 @@ mod tests {
         assert_eq!(direct, via_open);
         assert!(direct.contains_key("src/lib.rs"));
         assert!(!direct.contains_key("README.md"));
+    }
+
+    #[test]
+    fn subdirectory_root_inside_git_repo_does_not_inherit_parent_git_dir() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(repo.join("sub/src")).unwrap();
+        let git_ok = Command::new("git")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("HOME", tmp.path())
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !git_ok {
+            return;
+        }
+        fs::write(repo.join("top.rs"), "pub fn top_fn() {}\n").unwrap();
+        fs::write(repo.join("sub/src/leaf.rs"), "pub fn leaf_fn() {}\n").unwrap();
+        let add_ok = Command::new("git")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("HOME", tmp.path())
+            .args(["add", "top.rs", "sub/src/leaf.rs"])
+            .current_dir(&repo)
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(add_ok);
+
+        let canon_sub = fs::canonicalize(repo.join("sub")).unwrap();
+        let sub_info = inspect_git_worktree(&canon_sub);
+        assert!(
+            sub_info.git_dir.is_none(),
+            "subdirectory root must not inherit parent repo git_dir"
+        );
+        assert!(
+            sub_info.common_dir.is_none(),
+            "subdirectory root must not inherit parent repo common_dir"
+        );
+        assert!(
+            read_git_index_hints_for_git(&canon_sub, &sub_info).is_none(),
+            "subdirectory root must not emit parent-relative git index hints"
+        );
     }
 }
