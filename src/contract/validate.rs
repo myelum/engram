@@ -370,6 +370,12 @@ fn validate_outline(a: &OutlineArgs) -> Result<(), DomainError> {
 }
 
 fn validate_index(a: &IndexArgs) -> Result<(), DomainError> {
+    if a.all && (a.path.is_some() || a.cursor.is_some()) {
+        return Err(DomainError::new(
+            ErrorCode::InvalidInput,
+            "index --all is mutually exclusive with path and cursor",
+        ));
+    }
     if let Some(p) = &a.path {
         validate_relative_path(p, "path")?;
     }

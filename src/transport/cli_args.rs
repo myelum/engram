@@ -230,7 +230,7 @@ pub(super) enum Command {
         #[arg(long)]
         cursor: Option<String>,
     },
-    /// Refresh derived L2 cache for one path or discovery page.
+    /// Refresh derived L2 cache for one path, one discovery page, or the full worktree (`--all`).
     Index {
         /// Optional root-relative source path to index directly.
         #[arg(value_name = "PATH", conflicts_with = "path_flag")]
@@ -238,9 +238,12 @@ pub(super) enum Command {
         /// Optional root-relative source path to index directly.
         #[arg(long = "path", value_name = "PATH", conflicts_with = "path_pos")]
         path_flag: Option<String>,
-        /// Opaque continuation cursor for full worktree indexing.
+        /// Opaque continuation cursor for paged worktree indexing.
         #[arg(long)]
         cursor: Option<String>,
+        /// Index all eligible files in the worktree in one full sweep.
+        #[arg(long)]
+        all: bool,
     },
     /// Atomic ledger commit (reads structured `changes[]` JSON array from stdin).
     #[command(

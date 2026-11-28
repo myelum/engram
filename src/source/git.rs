@@ -108,9 +108,38 @@ pub fn compute_worktree_baseline(root: &Path, git: &GitWorktreeInfo) -> String {
 pub fn read_git_index_hints(root: &Path) -> Option<BTreeMap<String, TrackedIndexHint>> {
     let repo = gix::open(root).ok()?;
     let index = repo.index_or_empty().ok()?;
+    Some(collect_index_hints(&index))
+}
+
+/// Reads eligible tracked source file hints directly from `git.git_dir/index` via
+/// `gix::index::File::at`, bypassing full `gix::open` config discovery on every call.
+/// Falls back to `read_git_index_hints` when the direct index file is absent or unreadable.
+#[must_use]
+pub fn read_git_index_hints_for_git(
+    root: &Path,
+    git: &GitWorktreeInfo,
+) -> Option<BTreeMap<String, TrackedIndexHint>> {
+    let git_dir = git.git_dir.as_deref()?;
+    let index_path = git_dir.join("index");
+    let hash_kind = match git.blob_alg {
+        BlobHashAlg::Sha1 => gix::hash::Kind::Sha1,
+        BlobHashAlg::Sha256 => gix::hash::Kind::Sha256,
+    };
+    if let Ok(index) = gix::index::File::at(
+        &index_path,
+        hash_kind,
+        false,
+        gix::index::decode::Options::default(),
+    ) {
+        return Some(collect_index_hints(&index));
+    }
+    read_git_index_hints(root)
+}
+
+fn collect_index_hints(index: &gix::index::State) -> BTreeMap<String, TrackedIndexHint> {
     let mut map = BTreeMap::new();
     for entry in index.entries() {
-        let path_bytes = entry.path(&index);
+        let path_bytes = entry.path(index);
         let Ok(rel_path) = std::str::from_utf8(path_bytes.as_ref()) else {
             continue;
         };
@@ -128,11 +157,20 @@ pub fn read_git_index_hints(root: &Path) -> Option<BTreeMap<String, TrackedIndex
             },
         );
     }
-    Some(map)
+    map
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "unit test fixture setup"
+)]
 mod tests {
+    use std::process::Command;
+
+    use tempfile::TempDir;
+
     use super::*;
 
     #[test]
@@ -144,5 +182,52 @@ mod tests {
         );
         let s256 = hash_working_blob(BlobHashAlg::Sha256, b"hello\n");
         assert!(s256.starts_with("sha256:") && s256.len() == 71);
+    }
+
+    #[test]
+    fn direct_gix_index_reader_matches_repo_open_and_handles_empty_or_non_git() {
+        let tmp = TempDir::new().unwrap();
+        let non_git = tmp.path().join("plain");
+        fs::create_dir_all(&non_git).unwrap();
+        let plain_info = inspect_git_worktree(&non_git);
+        assert!(read_git_index_hints_for_git(&non_git, &plain_info).is_none());
+
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(repo.join("src")).unwrap();
+        let git_ok = Command::new("git")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("HOME", tmp.path())
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !git_ok {
+            return;
+        }
+        let canon = fs::canonicalize(&repo).unwrap();
+        let info = inspect_git_worktree(&canon);
+        assert!(info.git_dir.is_some());
+        // Freshly initialized repo has no `.git/index` yet: fallback returns empty map cleanly.
+        assert_eq!(
+            read_git_index_hints_for_git(&canon, &info),
+            read_git_index_hints(&canon)
+        );
+
+        fs::write(canon.join("src/lib.rs"), "pub fn direct_hint() {}\n").unwrap();
+        fs::write(canon.join("README.md"), "# ignored extension\n").unwrap();
+        let add_ok = Command::new("git")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("HOME", tmp.path())
+            .args(["add", "src/lib.rs", "README.md"])
+            .current_dir(&canon)
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(add_ok);
+
+        let direct = read_git_index_hints_for_git(&canon, &info).unwrap();
+        let via_open = read_git_index_hints(&canon).unwrap();
+        assert_eq!(direct, via_open);
+        assert!(direct.contains_key("src/lib.rs"));
+        assert!(!direct.contains_key("README.md"));
     }
 }

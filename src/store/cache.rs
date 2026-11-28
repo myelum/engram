@@ -256,31 +256,32 @@ impl WorktreeCache {
 
     /// Reads cached file metadata for one `path_key`.
     pub fn get_file(&self, path_key: &str) -> Result<Option<CachedFileRow>, DomainError> {
-        self.conn
-            .query_row(
+        let mut stmt = self
+            .conn
+            .prepare_cached(
                 "SELECT path_key, display_path, handle_identity, size, mtime_ns, index_oid, blob_id, parser_version, state, file_gen, indexed_at, payload_bytes
                  FROM files WHERE path_key = ?1",
-                params![path_key],
-                |r| {
-                    let fg: i64 = r.get(9)?;
-                    Ok(CachedFileRow {
-                        path_key: r.get(0)?,
-                        display_path: r.get(1)?,
-                        handle_identity: r.get(2)?,
-                        size: r.get(3)?,
-                        mtime_ns: r.get(4)?,
-                        index_oid: r.get(5)?,
-                        blob_id: r.get(6)?,
-                        parser_version: r.get(7)?,
-                        state: r.get(8)?,
-                        file_gen: u64::try_from(fg).unwrap_or(0),
-                        indexed_at: r.get(10)?,
-                        payload_bytes: r.get(11)?,
-                    })
-                },
             )
-            .optional()
-            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed reading cached file row"))
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed preparing cached file read"))?;
+        stmt.query_row(params![path_key], |r| {
+            let fg: i64 = r.get(9)?;
+            Ok(CachedFileRow {
+                path_key: r.get(0)?,
+                display_path: r.get(1)?,
+                handle_identity: r.get(2)?,
+                size: r.get(3)?,
+                mtime_ns: r.get(4)?,
+                index_oid: r.get(5)?,
+                blob_id: r.get(6)?,
+                parser_version: r.get(7)?,
+                state: r.get(8)?,
+                file_gen: u64::try_from(fg).unwrap_or(0),
+                indexed_at: r.get(10)?,
+                payload_bytes: r.get(11)?,
+            })
+        })
+        .optional()
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed reading cached file row"))
     }
 
     /// Lists symbols for `(path_key, blob_id, parser_version)` atomically inside one deferred

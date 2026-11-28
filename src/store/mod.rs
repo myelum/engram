@@ -7,6 +7,7 @@ pub mod backup_restore;
 pub mod cache;
 pub mod cache_ops;
 mod cache_rows;
+mod cache_search;
 pub mod handoff_store;
 pub mod ledger;
 pub mod ledger_boot;

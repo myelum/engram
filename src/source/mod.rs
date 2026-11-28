@@ -3,27 +3,23 @@
 mod cursors;
 pub mod discovery;
 pub mod git;
+mod indexing;
 pub mod parser;
 pub mod paths;
 pub mod policy;
 mod recall;
 
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::contract::{
     Coverage, DEFAULT_OUTLINE_LIMIT, DomainError, EffectiveBudget, ErrorCode, EvidenceFreshness,
-    IndexArgs, IndexData, OutlineArgs, SkippedCounts, validate_limit_with_default,
+    OutlineArgs, SkippedCounts, validate_limit_with_default,
 };
 use crate::source::cursors::{
-    build_index_cursor, empty_partial_recall, encode_fixed_envelope, read_live_with_retry,
-    validate_blob_cursor, validate_index_cursor, verify_live_blob,
+    empty_partial_recall, read_live_with_retry, validate_blob_cursor, verify_live_blob,
 };
-use crate::source::discovery::{
-    PublishFileInput, RefreshOutcome, RefreshTarget, enumerate_eligible_files,
-    publish_verified_read, refresh_single_file,
-};
+use crate::source::discovery::{PublishFileInput, RefreshOutcome, publish_verified_read};
 use crate::source::git::{GitWorktreeInfo, hash_working_blob, inspect_git_worktree};
 use crate::source::parser::PARSER_VERSION;
 use crate::source::paths::{
@@ -102,103 +98,6 @@ impl SourceEngine {
             Err(FileSkipReason::Missing) => EvidenceFreshness::Missing,
             Err(_) => EvidenceFreshness::Unknown,
         }
-    }
-
-    /// Executes `index`: preflights worst-case receipt BEFORE touching/creating `cache.db`, then
-    /// refreshes one path or one deterministic discovery page of `cache.db`.
-    pub fn index(
-        &self,
-        args: &IndexArgs,
-        now_secs: i64,
-        budget: EffectiveBudget,
-    ) -> Result<String, DomainError> {
-        preflight_worst_case_index_budget(args.path.is_none(), budget)?;
-        // Drop any warm handle we hold so exclusive rebuild can quiesce cleanly within this process.
-        self.drop_warm_cache();
-        let mut cache = self.open_writable_cache()?;
-        let mut skipped = SkippedCounts::default();
-
-        if let Some(rel_path) = &args.path {
-            return self.index_single_path(cache, rel_path, now_secs, &mut skipped, budget);
-        }
-
-        let meta = cache.read_meta()?;
-        let resume = validate_index_cursor(args.cursor.as_deref(), &meta.incarnation)?;
-        let all = enumerate_eligible_files(&self.root, &self.git);
-        let remaining = match resume {
-            Some(rk) => rk.slice_after(all)?,
-            None => all,
-        };
-
-        let has_more = remaining.len() > INDEX_PAGE_SIZE;
-        let page: Vec<(String, Option<String>)> =
-            remaining.into_iter().take(INDEX_PAGE_SIZE).collect();
-
-        let (checked, indexed, last_path) =
-            self.index_page(&mut cache, page, now_secs, &mut skipped)?;
-        if !has_more {
-            self.prune_deleted_cached_paths(&mut cache)?;
-        }
-
-        let next_cursor = has_more
-            .then(|| build_index_cursor(meta.incarnation, &last_path))
-            .transpose()?;
-        encode_fixed_envelope(
-            &IndexData {
-                checked,
-                indexed,
-                skipped,
-                next_cursor,
-            },
-            has_more,
-            budget,
-        )
-    }
-
-    fn index_single_path(
-        &self,
-        mut cache: WorktreeCache,
-        rel_path: &str,
-        now_secs: i64,
-        skipped: &mut SkippedCounts,
-        budget: EffectiveBudget,
-    ) -> Result<String, DomainError> {
-        let target = RefreshTarget {
-            rel_path,
-            index_oid: None,
-            now_secs,
-        };
-        let outcome = match refresh_single_file(&self.root, &self.git, &mut cache, target, skipped)
-        {
-            Ok(v) => v,
-            Err(e) if e.code == ErrorCode::Corrupt => {
-                drop(cache);
-                let mut rebuilt = self.rebuild_corrupt_writable_cache()?;
-                refresh_single_file(
-                    &self.root,
-                    &self.git,
-                    &mut rebuilt,
-                    RefreshTarget {
-                        rel_path,
-                        index_oid: None,
-                        now_secs,
-                    },
-                    skipped,
-                )?
-            }
-            Err(e) => return Err(e),
-        };
-        let indexed = u32::from(matches!(outcome, RefreshOutcome::Published(_)));
-        encode_fixed_envelope(
-            &IndexData {
-                checked: 1,
-                indexed,
-                skipped: skipped.clone(),
-                next_cursor: None,
-            },
-            false,
-            budget,
-        )
     }
 
     /// Executes `outline`: verified symbol outline for one file in source order.
@@ -287,50 +186,6 @@ impl SourceEngine {
             limit,
             budget,
         )
-    }
-
-    fn index_page(
-        &self,
-        cache: &mut WorktreeCache,
-        page: Vec<(String, Option<String>)>,
-        now_secs: i64,
-        skipped: &mut SkippedCounts,
-    ) -> Result<(u32, u32, String), DomainError> {
-        let mut checked = 0u32;
-        let mut indexed = 0u32;
-        let mut last_path = String::new();
-        for (rel_path, oid) in page {
-            checked += 1;
-            last_path = rel_path.clone();
-            let outcome = refresh_single_file(
-                &self.root,
-                &self.git,
-                cache,
-                RefreshTarget {
-                    rel_path: &rel_path,
-                    index_oid: oid.as_deref(),
-                    now_secs,
-                },
-                skipped,
-            )?;
-            if matches!(outcome, RefreshOutcome::Published(_)) {
-                indexed += 1;
-            }
-        }
-        Ok((checked, indexed, last_path))
-    }
-
-    fn prune_deleted_cached_paths(&self, cache: &mut WorktreeCache) -> Result<(), DomainError> {
-        let live_set: BTreeSet<String> = enumerate_eligible_files(&self.root, &self.git)
-            .into_iter()
-            .map(|(p, _)| p)
-            .collect();
-        for (cached_path, file_gen) in cache.list_cached_path_gens()? {
-            if !live_set.contains(&cached_path) {
-                let _ = cache.remove_file_fenced(&cached_path, file_gen)?;
-            }
-        }
-        Ok(())
     }
 
     /// Resolves exact OS `pathKey` before peeking `file_gen`, then reads live bytes with retry.
@@ -512,7 +367,7 @@ impl SourceEngine {
         *self.warm_cache.borrow_mut() = Some((writable, cache));
     }
 
-    fn rebuild_corrupt_writable_cache(&self) -> Result<WorktreeCache, DomainError> {
+    pub(super) fn rebuild_corrupt_writable_cache(&self) -> Result<WorktreeCache, DomainError> {
         match WorktreeCache::rebuild_if_corrupt_quiesced(
             &self.cache_db_path,
             &self.project_id,
@@ -526,7 +381,7 @@ impl SourceEngine {
         }
     }
 
-    fn open_writable_cache(&self) -> Result<WorktreeCache, DomainError> {
+    pub(super) fn open_writable_cache(&self) -> Result<WorktreeCache, DomainError> {
         match WorktreeCache::open_existing(
             &self.cache_db_path,
             &self.project_id,
@@ -575,31 +430,4 @@ impl SourceEngine {
             CacheOpenResult::NeedsRebuild => Ok(CacheOpenResult::NeedsRebuild),
         }
     }
-}
-
-fn preflight_worst_case_index_budget(
-    paged: bool,
-    budget: EffectiveBudget,
-) -> Result<(), DomainError> {
-    let worst_skips = SkippedCounts {
-        secret: 999,
-        too_large: 999,
-        parse_error: 999,
-        non_utf8: 999,
-        denied: 999,
-        busy: 999,
-        discovery_limit: 999,
-        needs_index: 999,
-    };
-    let _ = encode_fixed_envelope(
-        &IndexData {
-            checked: 999,
-            indexed: 999,
-            skipped: worst_skips,
-            next_cursor: paged.then(|| "X".repeat(384)),
-        },
-        paged,
-        budget,
-    )?;
-    Ok(())
 }

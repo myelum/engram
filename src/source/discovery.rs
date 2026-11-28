@@ -9,10 +9,13 @@ use std::time::{Duration, Instant};
 use ignore::WalkBuilder;
 
 use crate::contract::{DomainError, SkippedCounts};
-use crate::source::git::{GitWorktreeInfo, compute_worktree_baseline, read_git_index_hints};
+use crate::source::git::{
+    GitWorktreeInfo, compute_worktree_baseline, read_git_index_hints_for_git,
+};
+pub use crate::source::indexing::can_stat_skip_bulk_file;
 use crate::source::parser::{PARSER_VERSION, extract_symbols};
 use crate::source::paths::{
-    EXCLUDED_DIRS, FileSkipReason, RootHandle, SourceLanguage, VerifiedFileRead,
+    EXCLUDED_DIRS, FileSkipReason, RepoIgnoreCache, RootHandle, SourceLanguage, VerifiedFileRead,
     is_excluded_relative_path, language_for_path, metadata_mtime_ns, read_confined_file,
 };
 use crate::store::cache::{CachedFileRow, CachedSymbolRow, WorktreeCache};
@@ -62,7 +65,7 @@ pub fn run_bounded_discovery(
     };
 
     if phase == "tracked"
-        && let Some(hints) = read_git_index_hints(root.path())
+        && let Some(hints) = read_git_index_hints_for_git(root.path(), git)
     {
         scan_tracked_hints(
             root,
@@ -77,7 +80,7 @@ pub fn run_bounded_discovery(
         )?;
     } else {
         let tracked: BTreeSet<String> = if phase == "untracked" {
-            read_git_index_hints(root.path())
+            read_git_index_hints_for_git(root.path(), git)
                 .map(|m| m.into_keys().collect())
                 .unwrap_or_default()
         } else {
@@ -303,20 +306,31 @@ pub fn enumerate_eligible_files(
     root: &RootHandle,
     git: &GitWorktreeInfo,
 ) -> Vec<(String, Option<String>)> {
+    let mut ignore_cache = RepoIgnoreCache::new(root.path(), git.common_dir.as_deref());
+    enumerate_eligible_files_with_cache(root, git, &mut ignore_cache)
+}
+
+/// Enumerates all eligible source files using a caller-owned per-operation `RepoIgnoreCache`
+/// so `.gitignore` / `.git/info/exclude` files are parsed at most once across enumeration and
+/// subsequent indexing reads.
+#[must_use]
+pub fn enumerate_eligible_files_with_cache(
+    root: &RootHandle,
+    git: &GitWorktreeInfo,
+    ignore_cache: &mut RepoIgnoreCache,
+) -> Vec<(String, Option<String>)> {
     let mut merged: BTreeMap<String, Option<String>> = BTreeMap::new();
-    if let Some(hints) = read_git_index_hints(root.path()) {
+    if let Some(hints) = read_git_index_hints_for_git(root.path(), git) {
         for (path, hint) in hints {
-            if !crate::source::paths::is_ignored_by_repo_policy(
-                root.path(),
-                git.common_dir.as_deref(),
-                &path,
-            ) {
+            if !ignore_cache.is_ignored(&path) {
                 merged.insert(path, Some(hint.index_oid));
             }
         }
     }
     for rel in walk_worktree_files(root.path(), git.common_dir.as_deref()) {
-        merged.entry(rel).or_insert(None);
+        if !merged.contains_key(&rel) && !ignore_cache.is_ignored(&rel) {
+            merged.insert(rel, None);
+        }
     }
     merged.into_iter().collect()
 }
@@ -558,7 +572,7 @@ pub fn publish_verified_read(
     }
 }
 
-fn is_cached_row_unchanged(
+pub(crate) fn is_cached_row_unchanged(
     existing: Option<&CachedFileRow>,
     read: &VerifiedFileRead,
     blob_id: &str,
@@ -575,7 +589,7 @@ fn is_cached_row_unchanged(
         && row.index_oid.as_deref() == index_oid
 }
 
-fn build_cached_rows(
+pub(crate) fn build_cached_rows(
     read: &VerifiedFileRead,
     blob_id: &str,
     index_oid: Option<&str>,

@@ -1,0 +1,392 @@
+//! Exhaustive worktree `index` execution: explicit single-path refresh, paged discovery sweep,
+//! full `--all` sweep, safe non-racy stat + Git OID fast-skip, batched SQLite publication, and
+//! reuse of live enumeration for deleted-path pruning (`ARCHITECTURE.md:150, 159`).
+
+use std::collections::BTreeSet;
+use std::fs;
+
+use crate::contract::{
+    DomainError, EffectiveBudget, ErrorCode, IndexArgs, IndexData, SkippedCounts,
+};
+use crate::source::cursors::{build_index_cursor, encode_fixed_envelope, validate_index_cursor};
+use crate::source::discovery::{
+    RefreshOutcome, RefreshTarget, build_cached_rows, enumerate_eligible_files_with_cache,
+    is_cached_row_unchanged, refresh_single_file,
+};
+use crate::source::git::hash_working_blob;
+use crate::source::parser::{PARSER_VERSION, extract_symbols};
+use crate::source::paths::{
+    FileSkipReason, RepoIgnoreCache, RootHandle, handle_identity, language_for_path,
+    metadata_mtime_ns, read_confined_file_with_cache, resolve_confined_spelling_with_cache,
+    validate_rel_path_syntax,
+};
+use crate::source::policy::is_reparse_or_symlink;
+use crate::source::{INDEX_PAGE_SIZE, SourceEngine};
+use crate::store::cache::{CachedFileRow, WorktreeCache};
+use crate::store::cache_ops::PendingFilePublish;
+
+/// Safe non-racy stat + Git index OID fast-skip check for bulk `index` sweeps.
+///
+/// Returns `true` only when `existing` matches `(PARSER_VERSION, index_oid, size, mtime_ns,
+/// handle_identity)` against a live non-symlink regular file AND the file modification second
+/// is strictly older than `now_secs` (Git's non-racy rule so same-second edits are never falsely
+/// skipped). Never called for explicit single-path `index --path P`.
+#[must_use]
+pub fn can_stat_skip_bulk_file(
+    root: &RootHandle,
+    rel_path: &str,
+    index_oid: Option<&str>,
+    existing: Option<&CachedFileRow>,
+    now_secs: i64,
+) -> bool {
+    let Some(row) = existing else {
+        return false;
+    };
+    if row.path_key != rel_path
+        || row.state != "ok"
+        || row.parser_version != PARSER_VERSION
+        || row.index_oid.as_deref() != index_oid
+        || validate_rel_path_syntax(rel_path).is_err()
+    {
+        return false;
+    }
+    let full = root.path().join(rel_path);
+    let Ok(meta) = fs::symlink_metadata(&full) else {
+        return false;
+    };
+    if is_reparse_or_symlink(&meta) || !meta.is_file() {
+        return false;
+    }
+    let Ok(size) = i64::try_from(meta.len()) else {
+        return false;
+    };
+    if size != row.size {
+        return false;
+    }
+    let mtime_ns = metadata_mtime_ns(&meta);
+    if mtime_ns <= 0 || mtime_ns != row.mtime_ns {
+        return false;
+    }
+    let mtime_secs = mtime_ns.div_euclid(1_000_000_000);
+    if mtime_secs >= now_secs {
+        return false;
+    }
+    handle_identity(&meta, &row.path_key) == row.handle_identity
+}
+
+impl SourceEngine {
+    /// Executes `index`: preflights worst-case receipt BEFORE touching/creating `cache.db`, then
+    /// refreshes one path, one deterministic discovery page, or the full worktree (`--all`).
+    pub fn index(
+        &self,
+        args: &IndexArgs,
+        now_secs: i64,
+        budget: EffectiveBudget,
+    ) -> Result<String, DomainError> {
+        let paged = args.path.is_none() && !args.all;
+        preflight_worst_case_index_budget(paged, args.all, budget)?;
+        // Drop any warm handle we hold so exclusive rebuild can quiesce cleanly within this process.
+        self.drop_warm_cache();
+        let mut cache = self.open_writable_cache()?;
+        let mut skipped = SkippedCounts::default();
+
+        if let Some(rel_path) = &args.path {
+            return self.index_single_path(cache, rel_path, now_secs, &mut skipped, budget);
+        }
+        if args.all {
+            return self.index_all_sweep(&mut cache, now_secs, skipped, budget);
+        }
+        self.index_paged_sweep(
+            &mut cache,
+            args.cursor.as_deref(),
+            now_secs,
+            skipped,
+            budget,
+        )
+    }
+
+    fn index_single_path(
+        &self,
+        mut cache: WorktreeCache,
+        rel_path: &str,
+        now_secs: i64,
+        skipped: &mut SkippedCounts,
+        budget: EffectiveBudget,
+    ) -> Result<String, DomainError> {
+        // Explicit `index --path P` never stat-skips: always reads and hashes live bytes.
+        let target = RefreshTarget {
+            rel_path,
+            index_oid: None,
+            now_secs,
+        };
+        let outcome = match refresh_single_file(&self.root, &self.git, &mut cache, target, skipped)
+        {
+            Ok(v) => v,
+            Err(e) if e.code == ErrorCode::Corrupt => {
+                drop(cache);
+                let mut rebuilt = self.rebuild_corrupt_writable_cache()?;
+                refresh_single_file(
+                    &self.root,
+                    &self.git,
+                    &mut rebuilt,
+                    RefreshTarget {
+                        rel_path,
+                        index_oid: None,
+                        now_secs,
+                    },
+                    skipped,
+                )?
+            }
+            Err(e) => return Err(e),
+        };
+        let indexed = u32::from(matches!(outcome, RefreshOutcome::Published(_)));
+        encode_fixed_envelope(
+            &IndexData {
+                checked: 1,
+                indexed,
+                skipped: skipped.clone(),
+                next_cursor: None,
+            },
+            false,
+            budget,
+        )
+    }
+
+    fn index_all_sweep(
+        &self,
+        cache: &mut WorktreeCache,
+        now_secs: i64,
+        mut skipped: SkippedCounts,
+        budget: EffectiveBudget,
+    ) -> Result<String, DomainError> {
+        let mut ignore_cache =
+            RepoIgnoreCache::new(self.root.path(), self.git.common_dir.as_deref());
+        let all = enumerate_eligible_files_with_cache(&self.root, &self.git, &mut ignore_cache);
+        let mut checked = 0u32;
+        let mut indexed = 0u32;
+        for chunk in all.chunks(INDEX_PAGE_SIZE) {
+            let (c, i, _) =
+                self.index_batch(cache, chunk, now_secs, &mut ignore_cache, &mut skipped)?;
+            checked = checked.saturating_add(c);
+            indexed = indexed.saturating_add(i);
+        }
+        prune_deleted_cached_paths(cache, &all)?;
+        encode_fixed_envelope(
+            &IndexData {
+                checked,
+                indexed,
+                skipped,
+                next_cursor: None,
+            },
+            false,
+            budget,
+        )
+    }
+
+    fn index_paged_sweep(
+        &self,
+        cache: &mut WorktreeCache,
+        cursor: Option<&str>,
+        now_secs: i64,
+        mut skipped: SkippedCounts,
+        budget: EffectiveBudget,
+    ) -> Result<String, DomainError> {
+        let meta = cache.read_meta()?;
+        let resume = validate_index_cursor(cursor, &meta.incarnation)?;
+        let mut ignore_cache =
+            RepoIgnoreCache::new(self.root.path(), self.git.common_dir.as_deref());
+        let all = enumerate_eligible_files_with_cache(&self.root, &self.git, &mut ignore_cache);
+        let start_idx = match resume {
+            Some(rk) => rk.start_index_after(&all)?,
+            None => 0,
+        };
+        let remaining = &all[start_idx..];
+        let has_more = remaining.len() > INDEX_PAGE_SIZE;
+        let page = &remaining[..remaining.len().min(INDEX_PAGE_SIZE)];
+
+        let (checked, indexed, last_path) =
+            self.index_batch(cache, page, now_secs, &mut ignore_cache, &mut skipped)?;
+        if !has_more {
+            prune_deleted_cached_paths(cache, &all)?;
+        }
+
+        let next_cursor = has_more
+            .then(|| build_index_cursor(meta.incarnation, &last_path))
+            .transpose()?;
+        encode_fixed_envelope(
+            &IndexData {
+                checked,
+                indexed,
+                skipped,
+                next_cursor,
+            },
+            has_more,
+            budget,
+        )
+    }
+
+    fn index_batch(
+        &self,
+        cache: &mut WorktreeCache,
+        page: &[(String, Option<String>)],
+        now_secs: i64,
+        ignore_cache: &mut RepoIgnoreCache,
+        skipped: &mut SkippedCounts,
+    ) -> Result<(u32, u32, String), DomainError> {
+        let mut checked = 0u32;
+        let mut last_path = String::new();
+        let mut pending = Vec::with_capacity(page.len());
+
+        for (rel_path, oid) in page {
+            checked = checked.saturating_add(1);
+            last_path = rel_path.clone();
+            let target = RefreshTarget {
+                rel_path,
+                index_oid: oid.as_deref(),
+                now_secs,
+            };
+            if let Some(item) = self.prepare_batch_item(cache, target, ignore_cache, skipped)? {
+                pending.push(item);
+            }
+        }
+
+        let outcome = cache.publish_file_symbols_batch(&pending)?;
+        skipped.busy = skipped.busy.saturating_add(outcome.busy_or_raced);
+        Ok((checked, outcome.published, last_path))
+    }
+
+    fn prepare_batch_item(
+        &self,
+        cache: &mut WorktreeCache,
+        target: RefreshTarget<'_>,
+        ignore_cache: &mut RepoIgnoreCache,
+        skipped: &mut SkippedCounts,
+    ) -> Result<Option<PendingFilePublish>, DomainError> {
+        let Some(lang) = language_for_path(target.rel_path) else {
+            return Ok(None);
+        };
+        let initial_existing = cache.get_file(target.rel_path)?;
+        if can_stat_skip_bulk_file(
+            &self.root,
+            target.rel_path,
+            target.index_oid,
+            initial_existing.as_ref(),
+            target.now_secs,
+        ) {
+            return Ok(None);
+        }
+
+        let resolved_key =
+            match resolve_confined_spelling_with_cache(&self.root, target.rel_path, ignore_cache) {
+                Ok(k) => k,
+                Err(reason) => {
+                    if reason != FileSkipReason::Missing {
+                        reason.record(skipped);
+                    }
+                    if let Some(ex) = initial_existing {
+                        let _ = cache.remove_file_fenced(target.rel_path, ex.file_gen)?;
+                    }
+                    return Ok(None);
+                }
+            };
+
+        let existing = if resolved_key == target.rel_path {
+            initial_existing
+        } else {
+            cache.get_file(&resolved_key)?
+        };
+        let expected_gen = existing.as_ref().map(|r| r.file_gen);
+
+        let read =
+            match read_confined_file_with_cache(&self.root, &resolved_key, true, ignore_cache) {
+                Ok(r) => r,
+                Err(reason) => {
+                    if reason != FileSkipReason::Missing {
+                        reason.record(skipped);
+                    }
+                    if let Some(fg) = expected_gen {
+                        let _ = cache.remove_file_fenced(&resolved_key, fg)?;
+                    }
+                    return Ok(None);
+                }
+            };
+        if read.path_key != resolved_key {
+            skipped.busy += 1;
+            return Ok(None);
+        }
+
+        let blob_id = hash_working_blob(self.git.blob_alg, &read.bytes);
+        if is_cached_row_unchanged(existing.as_ref(), &read, &blob_id, target.index_oid) {
+            return Ok(None);
+        }
+        let Ok(text) = std::str::from_utf8(&read.bytes) else {
+            skipped.non_utf8 += 1;
+            return Ok(None);
+        };
+        let extracted = match extract_symbols(lang, text) {
+            Ok(s) => s,
+            Err(reason) => {
+                reason.record(skipped);
+                if let Some(fg) = expected_gen {
+                    let _ = cache.remove_file_fenced(&read.path_key, fg)?;
+                }
+                return Ok(None);
+            }
+        };
+        let (file, symbols) = build_cached_rows(
+            &read,
+            &blob_id,
+            target.index_oid,
+            expected_gen,
+            target.now_secs,
+            extracted,
+        );
+        Ok(Some(PendingFilePublish {
+            expected_file_gen: expected_gen,
+            file,
+            symbols,
+        }))
+    }
+}
+
+fn prune_deleted_cached_paths(
+    cache: &mut WorktreeCache,
+    live_entries: &[(String, Option<String>)],
+) -> Result<(), DomainError> {
+    let live_set: BTreeSet<&str> = live_entries.iter().map(|(p, _)| p.as_str()).collect();
+    for (cached_path, file_gen) in cache.list_cached_path_gens()? {
+        if !live_set.contains(cached_path.as_str()) {
+            let _ = cache.remove_file_fenced(&cached_path, file_gen)?;
+        }
+    }
+    Ok(())
+}
+
+fn preflight_worst_case_index_budget(
+    paged: bool,
+    full_sweep: bool,
+    budget: EffectiveBudget,
+) -> Result<(), DomainError> {
+    let worst_count = if full_sweep { 999_999 } else { 999 };
+    let worst_skips = SkippedCounts {
+        secret: worst_count,
+        too_large: worst_count,
+        parse_error: worst_count,
+        non_utf8: worst_count,
+        denied: worst_count,
+        busy: worst_count,
+        discovery_limit: worst_count,
+        needs_index: worst_count,
+    };
+    let _ = encode_fixed_envelope(
+        &IndexData {
+            checked: worst_count,
+            indexed: worst_count,
+            skipped: worst_skips,
+            next_cursor: paged.then(|| "X".repeat(384)),
+        },
+        paged,
+        budget,
+    )?;
+    Ok(())
+}
