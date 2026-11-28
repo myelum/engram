@@ -78,9 +78,12 @@ run_engram_req() {
 do_heartbeat() {
   local state="$1"
   local now="$2"
-  local claim_id run_id last_at beat_seq pending_seq pending_model
+  local force="${3:-0}"
+  local claim_id run_id last_at beat_seq pending_seq pending_model stored_root
   claim_id="$(printf '%s' "$state" | jq -r '.claimId // ""')"
   [ -n "$claim_id" ] || return 0
+  stored_root="$(printf '%s' "$state" | jq -r '.root // ""')"
+  [ -z "${ENGRAM_ROOT-}" ] && [ -n "$stored_root" ] && ROOT_DIR="$stored_root"
   run_id="$(printf '%s' "$state" | jq -r '.run')"
   last_at="$(printf '%s' "$state" | jq -r '.lastBeatAt // 0')"
   beat_seq="$(printf '%s' "$state" | jq -r '.beatSeq // 0')"
@@ -92,7 +95,7 @@ do_heartbeat() {
     send_seq="$pending_seq"
     send_model="${pending_model:-$MODEL_VAL}"
   else
-    if [ $((now - last_at)) -lt 20 ]; then
+    if [ "$force" != "1" ] && [ $((now - last_at)) -lt 20 ]; then
       return 0
     fi
     send_seq=$((beat_seq + 1))
@@ -122,8 +125,25 @@ do_heartbeat() {
   fi
 }
 
+release_fence() {
+  local claim_id="$1"
+  local run_id="$2"
+  local req_id req resp ok retryable attempt
+  req_id="$(deterministic_uuid "codex:release:${run_id}:${claim_id}")"
+  req="$(jq -cn --arg st "$STORY" --arg cid "$claim_id" --arg r "$run_id" --arg rid "$req_id" \
+    '{v:1,op:"release",args:{story:$st,claimId:$cid,run:$r,requestId:$rid}}')"
+  for attempt in 1 2 3; do
+    resp="$(run_engram_req "$req")"
+    ok="$(printf '%s' "$resp" | jq -r '.ok // false' 2>/dev/null || echo false)"
+    [ "$ok" = "true" ] && return 0
+    retryable="$(printf '%s' "$resp" | jq -r '.error.retryable // false' 2>/dev/null || echo false)"
+    [ "$retryable" = "true" ] || return 0
+    [ "$attempt" -lt 3 ] && sleep 0.1
+  done
+}
+
 handle_event() {
-  local now state run_id claim_id claim_attempt stored_model turn_id req_id req resp new_cid
+  local now state run_id claim_id claim_attempt stored_model stored_root turn_id req_id req resp new_cid
   now="$(date +%s)"
   if [ -f "$STATE_FILE" ]; then
     state="$(cat "$STATE_FILE")"
@@ -142,11 +162,19 @@ handle_event() {
       ;;
     UserPromptSubmit)
       claim_id="$(printf '%s' "$state" | jq -r '.claimId // ""')"
-      run_id="$(printf '%s' "$state" | jq -r '.run')"
-      claim_attempt="$(printf '%s' "$state" | jq -r '.claimAttempt // 0')"
       stored_model="$(printf '%s' "$state" | jq -r '.model // "unknown"')"
       [ "$MODEL_VAL" = "unknown" ] && MODEL_VAL="$stored_model"
+      if [ -n "$claim_id" ]; then
+        # Probe fence liveness on resume; if lease expired or was revoked, reacquire immediately below.
+        do_heartbeat "$state" "$now" "1"
+        [ -f "$STATE_FILE" ] && state="$(cat "$STATE_FILE")"
+        claim_id="$(printf '%s' "$state" | jq -r '.claimId // ""')"
+      fi
       if [ -z "$claim_id" ]; then
+        run_id="$(printf '%s' "$state" | jq -r '.run')"
+        claim_attempt="$(printf '%s' "$state" | jq -r '.claimAttempt // 0')"
+        stored_root="$(printf '%s' "$state" | jq -r '.root // ""')"
+        ROOT_DIR="${ENGRAM_ROOT:-${CWD_VAL:-${stored_root:-$PWD}}}"
         turn_id="${TURN_VAL:-turn-${now}-${claim_attempt}}"
         req_id="$(deterministic_uuid "codex:claim:${run_id}:${SESSION_ID}:${STORY}:${turn_id}:${claim_attempt}")"
         req="$(jq -cn --arg st "$STORY" --arg rid "$req_id" --arg r "$run_id" \
@@ -155,28 +183,26 @@ handle_event() {
         resp="$(run_engram_req "$req")"
         if [ "$(printf '%s' "$resp" | jq -r '.ok // false' 2>/dev/null || echo false)" = "true" ]; then
           new_cid="$(printf '%s' "$resp" | jq -r '.data.claimId')"
-          state="$(printf '%s' "$state" | jq -c --arg cid "$new_cid" --argjson t "$now" --arg m "$MODEL_VAL" \
-            '.claimId=$cid | .beatSeq=0 | .lastBeatAt=$t | .model=$m | .pendingBeatSeq=0 | .pendingBeatModel=""')"
+          state="$(printf '%s' "$state" | jq -c --arg cid "$new_cid" --argjson t "$now" \
+            --arg m "$MODEL_VAL" --arg root "$ROOT_DIR" \
+            '.claimId=$cid | .root=$root | .beatSeq=0 | .lastBeatAt=$t | .model=$m | .pendingBeatSeq=0 | .pendingBeatModel=""')"
           save_state "$state"
         fi
-      else
-        do_heartbeat "$state" "$now"
       fi
       ;;
     PreToolUse|PostToolUse|Stop|Interrupt)
       # Stop/Interrupt end a turn, NEVER release the claim (`ARCHITECTURE.md:124`).
       stored_model="$(printf '%s' "$state" | jq -r '.model // "unknown"')"
       [ "$MODEL_VAL" = "unknown" ] && MODEL_VAL="$stored_model"
-      do_heartbeat "$state" "$now"
+      do_heartbeat "$state" "$now" "0"
       ;;
     SessionEnd)
       claim_id="$(printf '%s' "$state" | jq -r '.claimId // ""')"
       run_id="$(printf '%s' "$state" | jq -r '.run // ""')"
+      stored_root="$(printf '%s' "$state" | jq -r '.root // ""')"
+      [ -z "${ENGRAM_ROOT-}" ] && [ -n "$stored_root" ] && ROOT_DIR="$stored_root"
       if [ -n "$claim_id" ] && [ -n "$run_id" ]; then
-        req_id="$(deterministic_uuid "codex:release:${run_id}:${claim_id}")"
-        req="$(jq -cn --arg st "$STORY" --arg cid "$claim_id" --arg r "$run_id" --arg rid "$req_id" \
-          '{v:1,op:"release",args:{story:$st,claimId:$cid,run:$r,requestId:$rid}}')"
-        _="$(run_engram_req "$req")"
+        release_fence "$claim_id" "$run_id"
       fi
       rm -f "$STATE_FILE"
       ;;

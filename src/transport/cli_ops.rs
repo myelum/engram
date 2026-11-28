@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use serde_json::json;
+use uuid::Uuid;
 
 use crate::app::{AppDispatcher, Capabilities, Clock, SystemClock};
 use crate::contract::{
@@ -84,24 +85,68 @@ pub fn read_bounded_stdin() -> Result<Vec<u8>, DomainError> {
     Ok(buf)
 }
 
+/// Generates a canonical lowercase hyphenated UUIDv4 for CLI write shorthands.
+#[must_use]
+pub fn new_uuid_v4() -> String {
+    Uuid::new_v4().hyphenated().to_string()
+}
+
 /// Reads a bounded UTF-8 notes file up to `limits::HANDOFF_NOTES` bytes (size-checked before screening).
 pub fn read_bounded_notes_file(path: &Path) -> Result<String, DomainError> {
-    let file = fs::File::open(path)
-        .map_err(|_| DomainError::new(ErrorCode::NotFound, "failed opening --notes-file"))?;
+    read_bounded_utf8_file(path, "--notes-file", "handoff.notes", limits::HANDOFF_NOTES)
+}
+
+/// Reads bounded UTF-8 notes from stdin up to `limits::HANDOFF_NOTES` bytes (size-checked before screening).
+pub fn read_bounded_notes_stdin() -> Result<String, DomainError> {
+    let stdin = io::stdin();
+    read_bounded_utf8_reader(
+        stdin.lock(),
+        "--notes-stdin",
+        "handoff.notes",
+        limits::HANDOFF_NOTES,
+    )
+}
+
+/// Reads a bounded UTF-8 memory text file up to `limits::MEMORY_TEXT` bytes (size-checked before screening).
+pub fn read_bounded_memory_text_file(path: &Path) -> Result<String, DomainError> {
+    read_bounded_utf8_file(path, "--text-file", "memory.text", limits::MEMORY_TEXT)
+}
+
+fn read_bounded_utf8_file(
+    path: &Path,
+    flag_name: &str,
+    field_name: &str,
+    max_bytes: usize,
+) -> Result<String, DomainError> {
+    let file = fs::File::open(path).map_err(|_| {
+        DomainError::new(ErrorCode::NotFound, format!("failed opening {flag_name}"))
+    })?;
+    read_bounded_utf8_reader(file, flag_name, field_name, max_bytes)
+}
+
+fn read_bounded_utf8_reader<R: Read>(
+    reader: R,
+    source_name: &str,
+    field_name: &str,
+    max_bytes: usize,
+) -> Result<String, DomainError> {
     let mut buf = Vec::new();
-    let max_bytes = limits::HANDOFF_NOTES;
-    let mut handle = file.take((max_bytes + 1) as u64);
-    handle
-        .read_to_end(&mut buf)
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed reading --notes-file"))?;
+    let mut handle = reader.take((max_bytes + 1) as u64);
+    handle.read_to_end(&mut buf).map_err(|_| {
+        DomainError::new(ErrorCode::IoError, format!("failed reading {source_name}"))
+    })?;
     if buf.len() > max_bytes {
         return Err(DomainError::new(
             ErrorCode::InvalidInput,
-            format!("handoff.notes must be <= {max_bytes} UTF-8 bytes"),
+            format!("{field_name} must be <= {max_bytes} UTF-8 bytes"),
         ));
     }
-    String::from_utf8(buf)
-        .map_err(|_| DomainError::new(ErrorCode::InvalidInput, "--notes-file must be valid UTF-8"))
+    String::from_utf8(buf).map_err(|_| {
+        DomainError::new(
+            ErrorCode::InvalidInput,
+            format!("{source_name} must be valid UTF-8"),
+        )
+    })
 }
 
 /// Reads optional `changes[]` JSON array from stdin for `engram commit` (empty if TTY or blank).
