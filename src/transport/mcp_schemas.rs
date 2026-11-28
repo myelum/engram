@@ -52,9 +52,9 @@ pub fn enabled_tool_specs(caps: Capabilities) -> Vec<McpToolSpec> {
     if caps.allow_cache_refresh {
         tools.push(tool(
             "engram_index",
-            "Refresh derived worktree code index for one file or page.",
+            "Refresh derived worktree code index for one file, one page, or full sweep (all:true).",
             obj(
-                json!({"path":{"type":"string"},"cursor":{"type":"string"}}),
+                json!({"path":{"type":"string"},"cursor":{"type":"string"},"all":{"type":"boolean"}}),
                 &[],
             ),
         ));

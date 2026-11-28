@@ -1,11 +1,15 @@
 //! Source eligibility policy: supported extensions, non-overridable VCS/secret/build exclusions,
 //! and uniform `.gitignore` / `.git/info/exclude` matching (`ARCHITECTURE.md:150, 176`).
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
 use crate::contract::detect_secret;
+
+/// Maximum cached directory policy entries per operation before resetting cache memory.
+const MAX_CACHED_DIR_ENTRIES: usize = 16_384;
 
 /// Supported compiled-in source languages (`ARCHITECTURE.md:156`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +102,212 @@ pub fn is_excluded_relative_path(rel_path: &str) -> bool {
     detect_secret(rel_path).is_some()
 }
 
+#[derive(Clone)]
+enum CachedDirPolicy {
+    Ignored,
+    Missing,
+    Ready {
+        dir_path: PathBuf,
+        matcher_ids: Vec<usize>,
+    },
+}
+
+/// Per-operation cached repository ignore evaluator (`.git/info/exclude` + nested `.gitignore`).
+///
+/// Parses each `.gitignore` / `info/exclude` file and checks each directory's metadata at most
+/// once per operation while preserving fail-closed, no-follow, and Git excluded-parent semantics
+/// (`ARCHITECTURE.md:150, 159, 176`). Bounded to `MAX_CACHED_DIR_ENTRIES` and dropped after use.
+pub struct RepoIgnoreCache {
+    root: PathBuf,
+    git_common_dir: Option<PathBuf>,
+    matchers: Vec<Gitignore>,
+    dir_cache: HashMap<String, CachedDirPolicy>,
+}
+
+impl RepoIgnoreCache {
+    /// Creates an empty per-operation ignore cache anchored at `root`.
+    #[must_use]
+    pub fn new(root: &Path, git_common_dir: Option<&Path>) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            git_common_dir: git_common_dir.map(Path::to_path_buf),
+            matchers: Vec::new(),
+            dir_cache: HashMap::new(),
+        }
+    }
+
+    /// Evaluates `.gitignore` and `.git/info/exclude` rules top-down along `rel_path` with
+    /// Git excluded-parent semantics, no-follow reads, and fail-closed error handling.
+    #[must_use]
+    pub fn is_ignored(&mut self, rel_path: &str) -> bool {
+        if is_excluded_relative_path(rel_path) {
+            return true;
+        }
+        let (parent_key, leaf) = match rel_path.rsplit_once('/') {
+            Some((parent, leaf)) => (parent, leaf),
+            None => ("", rel_path),
+        };
+        if !self.dir_cache.contains_key(parent_key) {
+            if self.dir_cache.len() >= MAX_CACHED_DIR_ENTRIES {
+                self.dir_cache.clear();
+                self.matchers.clear();
+            }
+            self.populate_dir_chain(parent_key);
+        }
+        let Some(policy) = self.dir_cache.get(parent_key) else {
+            return true;
+        };
+        match policy {
+            CachedDirPolicy::Ignored => true,
+            CachedDirPolicy::Missing => false,
+            CachedDirPolicy::Ready {
+                dir_path,
+                matcher_ids,
+            } => {
+                if matcher_ids.is_empty() {
+                    return false;
+                }
+                let mut full_path = dir_path.clone();
+                full_path.push(leaf);
+                eval_matchers(&self.matchers, matcher_ids, &full_path, false)
+            }
+        }
+    }
+
+    fn ensure_root_policy(&mut self) {
+        if self.dir_cache.contains_key("") {
+            return;
+        }
+        let mut matcher_ids = Vec::new();
+        if let Some(common) = self.git_common_dir.clone() {
+            match load_optional_gitignore(&self.root, &common.join("info").join("exclude")) {
+                Ok(Some(m)) => {
+                    matcher_ids.push(self.matchers.len());
+                    self.matchers.push(m);
+                }
+                Ok(None) => {}
+                Err(()) => {
+                    self.dir_cache
+                        .insert(String::new(), CachedDirPolicy::Ignored);
+                    return;
+                }
+            }
+        }
+        match load_optional_gitignore(&self.root, &self.root.join(".gitignore")) {
+            Ok(Some(m)) => {
+                matcher_ids.push(self.matchers.len());
+                self.matchers.push(m);
+            }
+            Ok(None) => {}
+            Err(()) => {
+                self.dir_cache
+                    .insert(String::new(), CachedDirPolicy::Ignored);
+                return;
+            }
+        }
+        self.dir_cache.insert(
+            String::new(),
+            CachedDirPolicy::Ready {
+                dir_path: self.root.clone(),
+                matcher_ids,
+            },
+        );
+    }
+
+    fn populate_dir_chain(&mut self, parent_key: &str) {
+        self.ensure_root_policy();
+        if parent_key.is_empty() {
+            return;
+        }
+        let mut prev_end = 0usize;
+        for (slash_idx, _) in parent_key.match_indices('/') {
+            let prev_key = if prev_end == 0 {
+                ""
+            } else {
+                &parent_key[..prev_end - 1]
+            };
+            let prefix = &parent_key[..slash_idx];
+            let comp = &parent_key[prev_end..slash_idx];
+            self.populate_dir_step(prev_key, prefix, comp);
+            prev_end = slash_idx + 1;
+        }
+        let prev_key = if prev_end == 0 {
+            ""
+        } else {
+            &parent_key[..prev_end - 1]
+        };
+        let comp = &parent_key[prev_end..];
+        self.populate_dir_step(prev_key, parent_key, comp);
+    }
+
+    fn populate_dir_step(&mut self, prev_key: &str, prefix: &str, comp: &str) {
+        if self.dir_cache.contains_key(prefix) {
+            return;
+        }
+        let Some(prev) = self.dir_cache.get(prev_key).cloned() else {
+            self.dir_cache
+                .insert(prefix.to_owned(), CachedDirPolicy::Ignored);
+            return;
+        };
+        let (dir_path, mut matcher_ids) = match prev {
+            CachedDirPolicy::Ignored => {
+                self.dir_cache
+                    .insert(prefix.to_owned(), CachedDirPolicy::Ignored);
+                return;
+            }
+            CachedDirPolicy::Missing => {
+                self.dir_cache
+                    .insert(prefix.to_owned(), CachedDirPolicy::Missing);
+                return;
+            }
+            CachedDirPolicy::Ready {
+                dir_path,
+                matcher_ids,
+            } => (dir_path, matcher_ids),
+        };
+        let mut next_path = dir_path;
+        next_path.push(comp);
+        if eval_matchers(&self.matchers, &matcher_ids, &next_path, true) {
+            // Git excluded-parent semantics: ignored parent cannot be un-ignored by children.
+            self.dir_cache
+                .insert(prefix.to_owned(), CachedDirPolicy::Ignored);
+            return;
+        }
+        match std::fs::symlink_metadata(&next_path) {
+            Ok(m) if !is_reparse_or_symlink(&m) && m.is_dir() => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.dir_cache
+                    .insert(prefix.to_owned(), CachedDirPolicy::Missing);
+                return;
+            }
+            _ => {
+                self.dir_cache
+                    .insert(prefix.to_owned(), CachedDirPolicy::Ignored);
+                return;
+            }
+        }
+        match load_optional_gitignore(&next_path, &next_path.join(".gitignore")) {
+            Ok(Some(m)) => {
+                matcher_ids.push(self.matchers.len());
+                self.matchers.push(m);
+            }
+            Ok(None) => {}
+            Err(()) => {
+                self.dir_cache
+                    .insert(prefix.to_owned(), CachedDirPolicy::Ignored);
+                return;
+            }
+        }
+        self.dir_cache.insert(
+            prefix.to_owned(),
+            CachedDirPolicy::Ready {
+                dir_path: next_path,
+                matcher_ids,
+            },
+        );
+    }
+}
+
 /// Evaluates repository `.gitignore` and `.git/info/exclude` rules top-down along `rel_path`
 /// with Git excluded-parent semantics, no-follow reads, and fail-closed error handling so direct
 /// reads and discovery agree identically (`ARCHITECTURE.md:150, 159, 176`).
@@ -107,48 +317,33 @@ pub fn is_ignored_by_repo_policy(
     git_common_dir: Option<&Path>,
     rel_path: &str,
 ) -> bool {
-    if is_excluded_relative_path(rel_path) {
-        return true;
-    }
-    let mut active_matchers: Vec<Gitignore> = Vec::new();
-    if let Some(common) = git_common_dir {
-        match load_optional_gitignore(root, &common.join("info").join("exclude")) {
-            Ok(Some(m)) => active_matchers.push(m),
-            Ok(None) => {}
-            Err(()) => return true,
-        }
-    }
+    let mut cache = RepoIgnoreCache::new(root, git_common_dir);
+    cache.is_ignored(rel_path)
+}
 
-    let components: Vec<&str> = rel_path.split('/').collect();
-    let mut cur_dir = root.to_path_buf();
-    for (idx, comp) in components.iter().enumerate() {
-        // Load `.gitignore` at this directory level BEFORE testing `comp`.
-        match load_optional_gitignore(&cur_dir, &cur_dir.join(".gitignore")) {
-            Ok(Some(m)) => active_matchers.push(m),
-            Ok(None) => {}
-            Err(()) => return true,
-        }
-        cur_dir.push(comp);
-        let is_dir = idx + 1 < components.len();
-        let mut ignored = false;
-        for m in &active_matchers {
-            apply_match(&mut ignored, m.matched(&cur_dir, is_dir));
-        }
-        if ignored {
-            // Git excluded-parent semantics: once a parent directory is ignored, a nested
-            // `.gitignore` inside it cannot re-include descendants.
-            return true;
-        }
-        if is_dir {
-            // Refuse symlinked or non-directory intermediate components before descending to nested `.gitignore`.
-            match std::fs::symlink_metadata(&cur_dir) {
-                Ok(m) if !m.file_type().is_symlink() && m.is_dir() => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
-                _ => return true,
-            }
+fn eval_matchers(matchers: &[Gitignore], matcher_ids: &[usize], path: &Path, is_dir: bool) -> bool {
+    let mut ignored = false;
+    for &id in matcher_ids {
+        if let Some(m) = matchers.get(id) {
+            apply_match(&mut ignored, m.matched(path, is_dir));
         }
     }
-    false
+    ignored
+}
+
+/// Returns true when metadata indicates a symlink or Windows reparse point/junction.
+pub(crate) fn is_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
 }
 
 fn apply_match(ignored: &mut bool, m: ignore::Match<&ignore::gitignore::Glob>) {
@@ -167,7 +362,7 @@ fn load_optional_gitignore(base_dir: &Path, ignore_file: &Path) -> Result<Option
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(()),
     };
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 262_144 {
+    if is_reparse_or_symlink(&meta) || !meta.is_file() || meta.len() > 262_144 {
         return Err(());
     }
     let content = read_nofollow_text(ignore_file)?;
@@ -205,5 +400,104 @@ fn read_nofollow_text(path: &Path) -> Result<String, ()> {
     #[cfg(not(unix))]
     {
         std::fs::read_to_string(path).map_err(|_| ())
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "unit tests may panic on fixture setup failure"
+)]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn repo_ignore_cache_matches_direct_policy_across_nested_negation_excluded_parent_and_exclude()
+    {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("repo");
+        let git_common = tmp.path().join("git_common");
+        fs::create_dir_all(git_common.join("info")).unwrap();
+        fs::create_dir_all(root.join("src/nested")).unwrap();
+        fs::create_dir_all(root.join("ignored_dir/sub")).unwrap();
+        fs::create_dir_all(root.join("neg_dir")).unwrap();
+
+        fs::write(git_common.join("info/exclude"), "src/excluded_by_info.rs\n").unwrap();
+        fs::write(
+            root.join(".gitignore"),
+            "*.gen.rs\nignored_dir/\nneg_dir/*.rs\n",
+        )
+        .unwrap();
+        fs::write(root.join("src/nested/.gitignore"), "local_skip.rs\n").unwrap();
+        fs::write(root.join("ignored_dir/.gitignore"), "!try_reinclude.rs\n").unwrap();
+        fs::write(root.join("neg_dir/.gitignore"), "!keep.rs\n").unwrap();
+
+        let paths = [
+            "src/main.rs",
+            "src/foo.gen.rs",
+            "src/excluded_by_info.rs",
+            "src/nested/ok.rs",
+            "src/nested/local_skip.rs",
+            "ignored_dir/try_reinclude.rs",
+            "ignored_dir/sub/deep.rs",
+            "neg_dir/drop.rs",
+            "neg_dir/keep.rs",
+            "missing_dir/ghost.rs",
+            "ignored_dir/missing_sub/ghost.rs",
+            "target/debug.rs",
+            ".env.local",
+        ];
+
+        let mut cache = RepoIgnoreCache::new(&root, Some(&git_common));
+        // Query twice to exercise both cache-miss and cache-hit paths!
+        for _ in 0..2 {
+            for rel in paths {
+                let direct = is_ignored_by_repo_policy(&root, Some(&git_common), rel);
+                let cached = cache.is_ignored(rel);
+                assert_eq!(
+                    cached, direct,
+                    "RepoIgnoreCache mismatch vs direct policy for {rel}"
+                );
+            }
+        }
+        assert!(!cache.is_ignored("src/main.rs"));
+        assert!(cache.is_ignored("src/foo.gen.rs"));
+        assert!(cache.is_ignored("src/excluded_by_info.rs"));
+        assert!(cache.is_ignored("src/nested/local_skip.rs"));
+        assert!(!cache.is_ignored("src/nested/ok.rs"));
+        assert!(
+            cache.is_ignored("ignored_dir/try_reinclude.rs"),
+            "excluded-parent directory cannot be re-included by child .gitignore"
+        );
+        assert!(cache.is_ignored("neg_dir/drop.rs"));
+        assert!(!cache.is_ignored("neg_dir/keep.rs"));
+        assert!(!cache.is_ignored("missing_dir/ghost.rs"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repo_ignore_cache_fails_closed_on_symlinked_gitignore_and_symlink_dir() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("repo");
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("rules"), "!anything.rs\n").unwrap();
+        std::os::unix::fs::symlink(outside.join("rules"), root.join("sub/.gitignore")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("sym_dir")).unwrap();
+
+        let mut cache = RepoIgnoreCache::new(&root, None);
+        for rel in ["sub/a.rs", "sub/b.rs", "sym_dir/escape.rs"] {
+            assert!(
+                is_ignored_by_repo_policy(&root, None, rel),
+                "direct must fail closed for {rel}"
+            );
+            assert!(cache.is_ignored(rel), "cache must fail closed for {rel}");
+        }
     }
 }

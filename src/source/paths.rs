@@ -11,8 +11,11 @@ use std::time::UNIX_EPOCH;
 
 use crate::contract::{DomainError, ErrorCode, SkippedCounts, limits};
 pub(crate) use crate::source::policy::EXCLUDED_DIRS;
+#[cfg(not(unix))]
+use crate::source::policy::is_reparse_or_symlink;
 pub use crate::source::policy::{
-    SourceLanguage, is_excluded_relative_path, is_ignored_by_repo_policy, language_for_path,
+    RepoIgnoreCache, SourceLanguage, is_excluded_relative_path, is_ignored_by_repo_policy,
+    language_for_path,
 };
 #[cfg(not(unix))]
 use crate::store::path_fs_identity;
@@ -129,8 +132,31 @@ impl RootHandle {
     }
 }
 
+enum IgnoreCheck<'a> {
+    Skip,
+    Direct(Option<&'a Path>),
+    Cached(&'a mut RepoIgnoreCache),
+}
+
+impl<'a> IgnoreCheck<'a> {
+    fn from_option(opt: Option<Option<&'a Path>>) -> Self {
+        match opt {
+            Some(common) => Self::Direct(common),
+            None => Self::Skip,
+        }
+    }
+
+    fn is_ignored(&mut self, root: &Path, exact_key: &str) -> bool {
+        match self {
+            Self::Skip => false,
+            Self::Direct(common) => is_ignored_by_repo_policy(root, *common, exact_key),
+            Self::Cached(cache) => cache.is_ignored(exact_key),
+        }
+    }
+}
+
 /// Reads and verifies a root-confined source file from an open `RootHandle`, enforcing uniform
-/// ignore policy (when `git_common_dir_for_ignore` is `Some`), symlink/FIFO/reparse rejection,
+/// ignore policy (when `ignore_policy` is `Some`), symlink/FIFO/reparse rejection,
 /// 1 MiB cap, and before/after handle identity checks (`ARCHITECTURE.md:159, 176`).
 pub fn read_confined_file(
     root: &RootHandle,
@@ -138,15 +164,44 @@ pub fn read_confined_file(
     require_utf8: bool,
     ignore_policy: Option<Option<&Path>>,
 ) -> Result<VerifiedFileRead, FileSkipReason> {
+    read_confined_file_inner(
+        root,
+        rel_path,
+        require_utf8,
+        IgnoreCheck::from_option(ignore_policy),
+    )
+}
+
+/// Reads and verifies a root-confined source file using a per-operation `RepoIgnoreCache`.
+pub(crate) fn read_confined_file_with_cache(
+    root: &RootHandle,
+    rel_path: &str,
+    require_utf8: bool,
+    ignore_cache: &mut RepoIgnoreCache,
+) -> Result<VerifiedFileRead, FileSkipReason> {
+    read_confined_file_inner(
+        root,
+        rel_path,
+        require_utf8,
+        IgnoreCheck::Cached(ignore_cache),
+    )
+}
+
+fn read_confined_file_inner(
+    root: &RootHandle,
+    rel_path: &str,
+    require_utf8: bool,
+    ignore_check: IgnoreCheck<'_>,
+) -> Result<VerifiedFileRead, FileSkipReason> {
     validate_rel_path_syntax(rel_path)?;
 
     #[cfg(unix)]
     {
-        read_confined_unix(root, rel_path, require_utf8, ignore_policy)
+        read_confined_unix(root, rel_path, require_utf8, ignore_check)
     }
     #[cfg(not(unix))]
     {
-        read_confined_fallback(root, rel_path, require_utf8, ignore_policy)
+        read_confined_fallback(root, rel_path, require_utf8, ignore_check)
     }
 }
 
@@ -156,23 +211,40 @@ pub fn resolve_confined_spelling(
     rel_path: &str,
     ignore_policy: Option<Option<&Path>>,
 ) -> Result<String, FileSkipReason> {
+    resolve_confined_spelling_inner(root, rel_path, IgnoreCheck::from_option(ignore_policy))
+}
+
+/// Resolves exact OS directory-entry spelling using a per-operation `RepoIgnoreCache`.
+pub(crate) fn resolve_confined_spelling_with_cache(
+    root: &RootHandle,
+    rel_path: &str,
+    ignore_cache: &mut RepoIgnoreCache,
+) -> Result<String, FileSkipReason> {
+    resolve_confined_spelling_inner(root, rel_path, IgnoreCheck::Cached(ignore_cache))
+}
+
+fn resolve_confined_spelling_inner(
+    root: &RootHandle,
+    rel_path: &str,
+    mut ignore_check: IgnoreCheck<'_>,
+) -> Result<String, FileSkipReason> {
     validate_rel_path_syntax(rel_path)?;
 
     #[cfg(unix)]
     {
         let (_, _, exact_key) = walk_to_parent_unix(&root.dir_fd, rel_path)?;
-        check_resolved_key(&exact_key, root.path(), ignore_policy)?;
+        check_resolved_key(&exact_key, root.path(), &mut ignore_check)?;
         Ok(exact_key)
     }
     #[cfg(not(unix))]
     {
         let (_, exact_key) = resolve_confined_fallback(root.path(), rel_path)?;
-        check_resolved_key(&exact_key, root.path(), ignore_policy)?;
+        check_resolved_key(&exact_key, root.path(), &mut ignore_check)?;
         Ok(exact_key)
     }
 }
 
-fn validate_rel_path_syntax(rel_path: &str) -> Result<(), FileSkipReason> {
+pub(crate) fn validate_rel_path_syntax(rel_path: &str) -> Result<(), FileSkipReason> {
     if rel_path.is_empty()
         || rel_path.len() > limits::PATH
         || rel_path.starts_with('/')
@@ -197,14 +269,12 @@ fn validate_rel_path_syntax(rel_path: &str) -> Result<(), FileSkipReason> {
 fn check_resolved_key(
     exact_key: &str,
     root: &Path,
-    ignore_policy: Option<Option<&Path>>,
+    ignore_check: &mut IgnoreCheck<'_>,
 ) -> Result<(), FileSkipReason> {
     if exact_key.len() > limits::PATH || is_excluded_relative_path(exact_key) {
         return Err(FileSkipReason::Denied);
     }
-    if let Some(git_common) = ignore_policy
-        && is_ignored_by_repo_policy(root, git_common, exact_key)
-    {
+    if ignore_check.is_ignored(root, exact_key) {
         return Err(FileSkipReason::Denied);
     }
     Ok(())
@@ -215,12 +285,12 @@ fn read_confined_unix(
     root: &RootHandle,
     rel_path: &str,
     require_utf8: bool,
-    ignore_policy: Option<Option<&Path>>,
+    mut ignore_check: IgnoreCheck<'_>,
 ) -> Result<VerifiedFileRead, FileSkipReason> {
     use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
 
     let (parent_fd, leaf_name, exact_key) = walk_to_parent_unix(&root.dir_fd, rel_path)?;
-    check_resolved_key(&exact_key, root.path(), ignore_policy)?;
+    check_resolved_key(&exact_key, root.path(), &mut ignore_check)?;
 
     // Open leaf relative to opened parent directory FD: never follow symlinks, never block on FIFO.
     let leaf_fd = openat(
@@ -397,10 +467,10 @@ fn read_confined_fallback(
     root: &RootHandle,
     rel_path: &str,
     require_utf8: bool,
-    ignore_policy: Option<Option<&Path>>,
+    mut ignore_check: IgnoreCheck<'_>,
 ) -> Result<VerifiedFileRead, FileSkipReason> {
     let (full_path, exact_key) = resolve_confined_fallback(root.path(), rel_path)?;
-    check_resolved_key(&exact_key, root.path(), ignore_policy)?;
+    check_resolved_key(&exact_key, root.path(), &mut ignore_check)?;
     let meta_path = fs::symlink_metadata(&full_path).map_err(map_io_to_skip)?;
     if is_reparse_or_symlink(&meta_path) || !meta_path.is_file() {
         return Err(FileSkipReason::Denied);
@@ -497,22 +567,6 @@ fn recover_os_entry_name_path(parent: &Path, requested: &str) -> Result<String, 
     } else {
         Err(FileSkipReason::Denied)
     }
-}
-
-#[cfg(not(unix))]
-fn is_reparse_or_symlink(meta: &Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
-    false
 }
 
 /// Stable file handle identity string (`unix:<dev>:<ino>` on Unix).

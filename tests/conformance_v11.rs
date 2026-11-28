@@ -939,3 +939,381 @@ fn v11_structured_handoff_clean_session_250k_loop_and_auto_resolve() {
     assert_eq!(rc, 0, "{old_ho}");
     assert!(old_ho["data"]["items"][0]["resolvedAt"].is_null());
 }
+
+#[test]
+fn v11_index_all_sweeps_over_64_files_prunes_deleted_and_rejects_conflicts() {
+    let (_tmp, paths, _clock, mut disp, _genesis) = open_fixture(1_795_700_000);
+    for idx in 0..75_u32 {
+        fs::write(
+            paths.root_path.join(format!("src/file_{idx:03}.rs")),
+            format!("pub fn sweep_fn_{idx:03}() -> u32 {{ {idx} }}\n"),
+        )
+        .unwrap();
+    }
+
+    // `index --all` via JSON RequestV1 indexes all 75 files (> INDEX_PAGE_SIZE=64) in ONE call!
+    let (res_all, rc) = send(&mut disp, json!({"v":1,"op":"index","args":{"all":true}}));
+    assert_eq!(rc, 0, "{res_all}");
+    assert_eq!(res_all["data"]["checked"], 75, "{res_all}");
+    assert_eq!(res_all["data"]["indexed"], 75, "{res_all}");
+    assert!(res_all["data"]["nextCursor"].is_null(), "{res_all}");
+    assert_eq!(res_all["truncated"], false, "{res_all}");
+
+    // Verify last file (#74, beyond page 1) is searchable via recall immediately!
+    let (rec_last, rc) = send(
+        &mut disp,
+        json!({"v":1,"op":"recall","args":{"query":"sweep_fn_074"}}),
+    );
+    assert_eq!(rc, 0, "{rec_last}");
+    assert_eq!(rec_last["data"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(rec_last["data"]["items"][0]["name"], "sweep_fn_074");
+
+    // Delete 3 files and run CLI `engram index --all` -> prunes deleted rows from cache.db!
+    for idx in [0_u32, 35, 74] {
+        fs::remove_file(paths.root_path.join(format!("src/file_{idx:03}.rs"))).unwrap();
+    }
+    let (cli_all, cli_rc) = run_cli(&paths.root_path, &paths.data_dir, &["index", "--all"], None);
+    assert_eq!(cli_rc, 0, "{cli_all}");
+    assert_eq!(cli_all["data"]["checked"], 72, "{cli_all}");
+    assert!(cli_all["data"]["nextCursor"].is_null(), "{cli_all}");
+
+    {
+        let conn = Connection::open(&paths.cache_db).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 72, "deleted files must be pruned after index --all");
+    }
+
+    // Mutually exclusive: all + path and all + cursor must fail with InvalidInput!
+    let err_path = decode_and_validate_request(
+        br#"{"v":1,"op":"index","args":{"all":true,"path":"src/file_001.rs"}}"#,
+    )
+    .unwrap_err();
+    assert_eq!(err_path.code, engram::contract::ErrorCode::InvalidInput);
+
+    let err_cursor = decode_and_validate_request(
+        br#"{"v":1,"op":"index","args":{"all":true,"cursor":"opaque"}}"#,
+    )
+    .unwrap_err();
+    assert_eq!(err_cursor.code, engram::contract::ErrorCode::InvalidInput);
+
+    let (cli_conflict_p, rc_p) = run_cli(
+        &paths.root_path,
+        &paths.data_dir,
+        &["index", "--all", "--path", "src/file_001.rs"],
+        None,
+    );
+    assert_eq!(rc_p, 2, "{cli_conflict_p}");
+    assert_eq!(cli_conflict_p["error"]["code"], "invalid_input");
+
+    let (cli_conflict_c, rc_c) = run_cli(
+        &paths.root_path,
+        &paths.data_dir,
+        &["index", "--all", "--cursor", "opaque"],
+        None,
+    );
+    assert_eq!(rc_c, 2, "{cli_conflict_c}");
+    assert_eq!(cli_conflict_c["error"]["code"], "invalid_input");
+
+    // Verify paged `index` across 2 pages (72 -> delete 1 -> 71 files: 64 + 7) keeps page 1 rows
+    // intact AND prunes the deleted file on page 2 while reusing the single enumeration!
+    fs::remove_file(paths.root_path.join("src/file_005.rs")).unwrap();
+    let (p1, rc1) = send(&mut disp, json!({"v":1,"op":"index","args":{}}));
+    assert_eq!(rc1, 0, "{p1}");
+    assert_eq!(p1["data"]["checked"], 64, "{p1}");
+    let next_cur = p1["data"]["nextCursor"]
+        .as_str()
+        .expect("71 files paged must emit nextCursor on page 1")
+        .to_owned();
+    let (p2, rc2) = send(
+        &mut disp,
+        json!({"v":1,"op":"index","args":{"cursor":next_cur}}),
+    );
+    assert_eq!(rc2, 0, "{p2}");
+    assert_eq!(p2["data"]["checked"], 7, "{p2}");
+    assert!(p2["data"]["nextCursor"].is_null(), "{p2}");
+    {
+        let conn = Connection::open(&paths.cache_db).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            count, 71,
+            "final page prune must remove deleted file without losing page 1 rows"
+        );
+    }
+
+    // Verify MCP tool schema exposes boolean `all` property on `engram_index`!
+    let specs = engram::transport::mcp_schemas::enabled_tool_specs(Capabilities {
+        allow_cache_refresh: true,
+        allow_write: false,
+    });
+    let idx_tool = specs
+        .iter()
+        .find(|t| t.name == "engram_index")
+        .expect("engram_index must be listed when allow_cache_refresh=true");
+    assert_eq!(
+        idx_tool.input_schema["properties"]["args"]["properties"]["all"]["type"],
+        "boolean"
+    );
+}
+
+#[test]
+fn v11_non_racy_stat_skip_and_explicit_path_always_rehashes() {
+    use std::fs::File;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let now_secs = 1_800_000_000_i64;
+    let (_tmp, paths, _clock, mut disp, _genesis) = open_fixture(now_secs);
+
+    let old_path = paths.root_path.join("src/old_file.rs");
+    let fresh_path = paths.root_path.join("src/fresh_file.rs");
+    let old_v1 = "pub fn old_symbol_v1() -> u32 { 1 }\n";
+    let old_v2 = "pub fn old_symbol_v2() -> u32 { 2 }\n";
+    let fresh_v1 = "pub fn fresh_symbol_v1() -> u32 { 1 }\n";
+    let fresh_v2 = "pub fn fresh_symbol_v2() -> u32 { 2 }\n";
+    assert_eq!(old_v1.len(), old_v2.len());
+    assert_eq!(fresh_v1.len(), fresh_v2.len());
+
+    let old_mtime = UNIX_EPOCH + Duration::from_secs((now_secs - 60) as u64);
+    let same_sec_mtime = UNIX_EPOCH + Duration::from_secs(now_secs as u64);
+
+    fs::write(&old_path, old_v1).unwrap();
+    File::options()
+        .write(true)
+        .open(&old_path)
+        .unwrap()
+        .set_modified(old_mtime)
+        .unwrap();
+
+    fs::write(&fresh_path, fresh_v1).unwrap();
+    File::options()
+        .write(true)
+        .open(&fresh_path)
+        .unwrap()
+        .set_modified(same_sec_mtime)
+        .unwrap();
+
+    // First full sweep indexes both files.
+    let (idx1, rc1) = send(&mut disp, json!({"v":1,"op":"index","args":{"all":true}}));
+    assert_eq!(rc1, 0, "{idx1}");
+    assert_eq!(idx1["data"]["checked"], 2);
+    assert_eq!(idx1["data"]["indexed"], 2);
+
+    // Direct check of `can_stat_skip_bulk_file`: old file (< now_secs) skips, same-sec does NOT!
+    {
+        let root_fs_id = engram::store::path_fs_identity(&paths.root_path).unwrap();
+        let root_handle =
+            engram::source::paths::RootHandle::open(paths.root_path.clone(), &root_fs_id).unwrap();
+        let cache = match engram::store::cache::WorktreeCache::open_existing(
+            &paths.cache_db,
+            disp.ledger().unwrap().project_id(),
+            &paths.root_id,
+            true,
+        )
+        .unwrap()
+        {
+            engram::store::cache::CacheOpenResult::Ready(c) => c,
+            _ => panic!("expected ready cache"),
+        };
+        let old_row = cache.get_file("src/old_file.rs").unwrap().unwrap();
+        let fresh_row = cache.get_file("src/fresh_file.rs").unwrap().unwrap();
+        assert!(engram::source::discovery::can_stat_skip_bulk_file(
+            &root_handle,
+            "src/old_file.rs",
+            None,
+            Some(&old_row),
+            now_secs,
+        ));
+        assert!(
+            !engram::source::discovery::can_stat_skip_bulk_file(
+                &root_handle,
+                "src/old_file.rs",
+                Some("deadbeef"),
+                Some(&old_row),
+                now_secs,
+            ),
+            "index_oid mismatch must disable stat-skip"
+        );
+        assert!(
+            !engram::source::discovery::can_stat_skip_bulk_file(
+                &root_handle,
+                "src/fresh_file.rs",
+                None,
+                Some(&fresh_row),
+                now_secs,
+            ),
+            "same-second mtime must NEVER stat-skip"
+        );
+    }
+
+    // Same-size, same-mtime edit on BOTH files:
+    // - `old_file.rs` keeps mtime = now_secs - 60 -> bulk sweep stat-skips it without hashing!
+    // - `fresh_file.rs` keeps mtime = now_secs -> bulk sweep MUST re-hash and re-index it!
+    fs::write(&old_path, old_v2).unwrap();
+    File::options()
+        .write(true)
+        .open(&old_path)
+        .unwrap()
+        .set_modified(old_mtime)
+        .unwrap();
+
+    fs::write(&fresh_path, fresh_v2).unwrap();
+    File::options()
+        .write(true)
+        .open(&fresh_path)
+        .unwrap()
+        .set_modified(same_sec_mtime)
+        .unwrap();
+
+    let (idx2, rc2) = send(&mut disp, json!({"v":1,"op":"index","args":{"all":true}}));
+    assert_eq!(rc2, 0, "{idx2}");
+    assert_eq!(idx2["data"]["checked"], 2);
+    assert_eq!(
+        idx2["data"]["indexed"], 1,
+        "only same-second fresh_file.rs must be re-indexed; old_file.rs is stat-skipped: {idx2}"
+    );
+    {
+        let conn = Connection::open(&paths.cache_db).unwrap();
+        let has_fresh_v2: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM symbols WHERE name = 'fresh_symbol_v2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let has_old_v1: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM symbols WHERE name = 'old_symbol_v1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(has_fresh_v2, 1, "same-second edit must be re-indexed");
+        assert_eq!(
+            has_old_v1, 1,
+            "non-racy old file must have been stat-skipped without reading bytes"
+        );
+    }
+
+    // Explicit `index --path src/old_file.rs` MUST NEVER stat-skip: always hashes live bytes!
+    let (idx_path, rc_path) = send(
+        &mut disp,
+        json!({"v":1,"op":"index","args":{"path":"src/old_file.rs"}}),
+    );
+    assert_eq!(rc_path, 0, "{idx_path}");
+    assert_eq!(idx_path["data"]["indexed"], 1, "{idx_path}");
+    {
+        let conn = Connection::open(&paths.cache_db).unwrap();
+        let has_old_v2: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM symbols WHERE name = 'old_symbol_v2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            has_old_v2, 1,
+            "explicit index --path must always hash live bytes"
+        );
+    }
+}
+
+#[test]
+fn v11_batched_publish_fences_per_row_and_advances_generation_once() {
+    use engram::store::cache::{CacheOpenResult, CachedFileRow, CachedSymbolRow, WorktreeCache};
+    use engram::store::cache_ops::PendingFilePublish;
+
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("cache/cache.db");
+    let mut cache = match WorktreeCache::open_or_rebuild_quiesced(&db_path, "p1", "r1").unwrap() {
+        CacheOpenResult::Ready(c) => c,
+        _ => panic!("expected ready cache"),
+    };
+    let gen0 = cache.read_meta().unwrap().generation;
+
+    let make_item =
+        |path: &str, blob: &str, sym: &str, expected_gen: Option<u64>| PendingFilePublish {
+            expected_file_gen: expected_gen,
+            file: CachedFileRow {
+                path_key: path.to_owned(),
+                display_path: path.to_owned(),
+                handle_identity: format!("unix:1:{}", path.len()),
+                size: 32,
+                mtime_ns: 1_795_700_000_000_000_000,
+                index_oid: None,
+                blob_id: blob.to_owned(),
+                parser_version: 1,
+                state: "ok".to_owned(),
+                file_gen: expected_gen.unwrap_or(0),
+                indexed_at: 1_795_700_000,
+                payload_bytes: 128,
+            },
+            symbols: vec![CachedSymbolRow {
+                rowid: 0,
+                path_key: path.to_owned(),
+                blob_id: blob.to_owned(),
+                parser_version: 1,
+                kind: "fn".to_owned(),
+                is_call: false,
+                name: sym.to_owned(),
+                enclosing_symbol: None,
+                signature: format!("pub fn {sym}()"),
+                first_line: 1,
+                last_line: 1,
+                ordinal: 0,
+            }],
+        };
+
+    let batch1 = vec![
+        make_item("src/a.rs", "sha256:aaa1", "fn_a1", None),
+        make_item("src/b.rs", "sha256:bbb1", "fn_b1", None),
+        make_item("src/c.rs", "sha256:ccc1", "fn_c1", None),
+    ];
+    let res1 = cache.publish_file_symbols_batch(&batch1).unwrap();
+    assert_eq!(res1.published, 3);
+    assert_eq!(res1.busy_or_raced, 0);
+    assert_eq!(res1.root_generation, Some(gen0 + 1));
+    assert_eq!(
+        cache.read_meta().unwrap().generation,
+        gen0 + 1,
+        "batch commit must advance cache_meta.generation exactly once"
+    );
+
+    let fg_a = cache.get_file("src/a.rs").unwrap().unwrap().file_gen;
+    let fg_b = cache.get_file("src/b.rs").unwrap().unwrap().file_gen;
+    let fg_c = cache.get_file("src/c.rs").unwrap().unwrap().file_gen;
+    assert!(fg_a < fg_b && fg_b < fg_c, "file_gen must be monotonic");
+
+    // Batch 2: valid update on a.rs, stale/raced fence on b.rs, duplicate on a.rs, new d.rs!
+    let batch2 = vec![
+        make_item("src/a.rs", "sha256:aaa2", "fn_a2", Some(fg_a)),
+        make_item(
+            "src/b.rs",
+            "sha256:bbb_stale",
+            "fn_b_stale",
+            Some(fg_b + 99),
+        ),
+        make_item("src/a.rs", "sha256:aaa_dup", "fn_a_dup", Some(fg_a)),
+        make_item("src/d.rs", "sha256:ddd1", "fn_d1", None),
+    ];
+    let res2 = cache.publish_file_symbols_batch(&batch2).unwrap();
+    assert_eq!(res2.published, 2);
+    assert_eq!(res2.busy_or_raced, 2);
+    assert_eq!(res2.root_generation, Some(gen0 + 2));
+
+    assert_eq!(
+        cache.get_file("src/a.rs").unwrap().unwrap().blob_id,
+        "sha256:aaa2"
+    );
+    assert_eq!(
+        cache.get_file("src/b.rs").unwrap().unwrap().blob_id,
+        "sha256:bbb1",
+        "raced file b.rs must retain its untouched prior blob"
+    );
+    assert_eq!(
+        cache.get_file("src/d.rs").unwrap().unwrap().blob_id,
+        "sha256:ddd1"
+    );
+}

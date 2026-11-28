@@ -291,9 +291,11 @@ fn map_source_and_write_cmd(command: Command) -> Result<OperationV1, DomainError
             path_pos,
             path_flag,
             cursor,
+            all,
         } => Ok(OperationV1::Index(IndexArgs {
             path: path_pos.or(path_flag),
             cursor,
+            all,
         })),
         Command::Commit {
             message,

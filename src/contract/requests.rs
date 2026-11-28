@@ -182,6 +182,8 @@ pub struct OutlineArgs {
 pub struct IndexArgs {
     pub path: Option<String>,
     pub cursor: Option<String>,
+    #[serde(default)]
+    pub all: bool,
 }
 
 /// Optional atomic release fence carried on `commit`.

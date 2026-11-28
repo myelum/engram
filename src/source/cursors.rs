@@ -24,44 +24,32 @@ pub(super) enum IndexResumeKey {
 }
 
 impl IndexResumeKey {
-    /// Slices sorted items strictly AFTER this resume key; returns `StaleCursor` if a hashed
-    /// long-path anchor disappeared from the worktree between pages.
-    pub(super) fn slice_after<T>(
+    /// Returns the first slice index in `sorted` strictly AFTER this resume key; returns
+    /// `StaleCursor` if a hashed long-path anchor disappeared from the worktree between pages.
+    pub(super) fn start_index_after<T>(
         &self,
-        sorted: Vec<(String, T)>,
-    ) -> Result<Vec<(String, T)>, DomainError> {
+        sorted: &[(String, T)],
+    ) -> Result<usize, DomainError> {
         match self {
-            Self::Exact(last) => Ok(sorted
-                .into_iter()
-                .filter(|(p, _)| p.as_str() > last.as_str())
-                .collect()),
-            Self::Hashed(target_hex) => slice_after_hashed(sorted, target_hex),
+            Self::Exact(last) => Ok(sorted.partition_point(|(p, _)| p.as_str() <= last.as_str())),
+            Self::Hashed(target_hex) => start_index_after_hashed(sorted, target_hex),
         }
     }
 }
 
-fn slice_after_hashed<T>(
-    sorted: Vec<(String, T)>,
+fn start_index_after_hashed<T>(
+    sorted: &[(String, T)],
     target_hex: &str,
-) -> Result<Vec<(String, T)>, DomainError> {
-    let mut found = false;
-    let mut out = Vec::new();
-    for (p, v) in sorted {
-        if found {
-            out.push((p, v));
-            continue;
-        }
+) -> Result<usize, DomainError> {
+    for (idx, (p, _)) in sorted.iter().enumerate() {
         if hex::encode(Sha256::digest(p.as_bytes())) == target_hex {
-            found = true;
+            return Ok(idx + 1);
         }
     }
-    if !found {
-        return Err(DomainError::new(
-            ErrorCode::StaleCursor,
-            "index resume anchor disappeared; restart index from page 1",
-        ));
-    }
-    Ok(out)
+    Err(DomainError::new(
+        ErrorCode::StaleCursor,
+        "index resume anchor disappeared; restart index from page 1",
+    ))
 }
 
 /// Validates an optional `index` discovery cursor against the current cache incarnation.
