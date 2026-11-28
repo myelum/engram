@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 
 use crate::contract::{
     BootData, BootFocus, BootHandoffHint, BootHotItem, BootReadyItem, DomainError, EffectiveBudget,
-    EnvelopeMeasurement, EnvelopeOk, ErrorCode, ErrorDetails, MemoryKind, WIRE_VERSION,
-    count_tokens, encode_envelope_with_lf, fits, format_utc_timestamp,
+    EnvelopeMeasurement, EnvelopeOk, ErrorCode, ErrorDetails, MIN_BUDGET_BYTES, MIN_BUDGET_TOKENS,
+    MemoryKind, WIRE_VERSION, count_tokens, encode_envelope_with_lf, fits, format_utc_timestamp,
 };
 use crate::core::heat::{BOOT_MIN_HEAT, PIN_HEAT, compute_heat};
 
@@ -93,9 +93,65 @@ pub fn pack_boot_envelope(input: BootPackInput) -> Result<String, DomainError> {
         || input.latest_handoff.is_some()
         || !ordinary.is_empty();
 
-    let mut st = init_mandatory_pack(input.snapshot, as_of, pins, has_optional, input.budget)?;
+    let mut st = init_mandatory_pack(
+        input.snapshot.clone(),
+        as_of.clone(),
+        pins.clone(),
+        has_optional,
+        input.budget,
+    )?;
+    let init_truncated = st.truncated;
+    let fallbacks = pack_optional_items(
+        &mut st,
+        input.focus.clone(),
+        input.ready_stories.clone(),
+        input.latest_handoff.as_ref(),
+        &ordinary,
+    )?;
+    if !st.truncated {
+        return Ok(st.best_encoded);
+    }
+    if init_truncated {
+        return finalize_truncated_boot(st.data, pin_count, fallbacks, st.budget);
+    }
+    // An omission is required, so the final envelope carries truncated:true. Repack in strict
+    // priority order with that final flag: an item that failed only because truncated:false
+    // costs one extra byte must be reconsidered instead of silently dropped.
+    let final_data = BootData {
+        snapshot: input.snapshot,
+        as_of,
+        hot: pins,
+        ready: Vec::new(),
+        focus: None,
+        latest_handoff: None,
+    };
+    let best_encoded = try_fit_boot(&final_data, true, input.budget)?.unwrap_or_default();
+    let mut final_st = PackState {
+        data: final_data,
+        best_encoded,
+        truncated: true,
+        budget: input.budget,
+    };
+    let fallbacks = pack_optional_items(
+        &mut final_st,
+        input.focus,
+        input.ready_stories,
+        input.latest_handoff.as_ref(),
+        &ordinary,
+    )?;
+    finalize_truncated_boot(final_st.data, pin_count, fallbacks, input.budget)
+}
 
-    if let Some(focus) = input.focus {
+/// Greedy optional-item packing in strict priority order, measuring with the state's current
+/// `truncated` flag; returns the unused handoff degradation tiers for final fallback.
+fn pack_optional_items(
+    st: &mut PackState,
+    focus: Option<BootFocus>,
+    ready_stories: Vec<BootReadyItem>,
+    latest_handoff: Option<&BootHandoffCandidate>,
+    ordinary: &[BootHotItem],
+) -> Result<Vec<BootHandoffHint>, DomainError> {
+    if let Some(focus) = focus {
         st.data.focus = Some(focus);
         if let Some(enc) = try_fit_boot(&st.data, st.truncated, st.budget)? {
             st.best_encoded = enc;
@@ -105,16 +161,32 @@ pub fn pack_boot_envelope(input: BootPackInput) -> Result<String, DomainError> {
         }
     }
 
-    let mut ready_iter = input.ready_stories.into_iter();
+    let mut ready_iter = ready_stories.into_iter();
     if let Some(first_ready) = ready_iter.next() {
-        try_push_ready(&mut st, first_ready)?;
+        try_push_ready(st, first_ready)?;
     }
-    let handoff_fallbacks = pack_handoff_hint(&mut st, input.latest_handoff.as_ref())?;
+    let handoff_fallbacks = pack_handoff_hint(st, latest_handoff)?;
     for ready in ready_iter {
-        try_push_ready(&mut st, ready)?;
+        try_push_ready(st, ready)?;
     }
     for item in ordinary {
-        st.data.hot.push(item);
+        // O(1) byte pre-check: a candidate whose serialized bytes cannot fit the remaining byte
+        // cap is skipped without cloning or retokenizing the nearly-full envelope. The -1 keeps
+        // the bound sound when the stored best encoding still carries truncated:false.
+        let item_bytes = serde_json::to_string(item)
+            .map_err(|_| DomainError::new(ErrorCode::InternalError, "boot item encode failed"))?
+            .len();
+        if st
+            .best_encoded
+            .len()
+            .saturating_add(item_bytes)
+            .saturating_sub(1)
+            > st.budget.bytes
+        {
+            st.truncated = true;
+            continue;
+        }
+        st.data.hot.push(item.clone());
         if let Some(enc) = try_fit_boot(&st.data, st.truncated, st.budget)? {
             st.best_encoded = enc;
         } else {
@@ -122,12 +194,7 @@ pub fn pack_boot_envelope(input: BootPackInput) -> Result<String, DomainError> {
             st.truncated = true;
         }
     }
-
-    if st.truncated {
-        finalize_truncated_boot(st.data, pin_count, handoff_fallbacks, st.budget)
-    } else {
-        Ok(st.best_encoded)
-    }
+    Ok(handoff_fallbacks)
 }
 
 fn init_mandatory_pack(
@@ -356,8 +423,8 @@ fn budget_too_small_error(needed_tokens: usize, needed_bytes: usize) -> DomainEr
         "mandatory boot envelope exceeds budget",
     )
     .with_details(ErrorDetails {
-        needed_tokens: Some(needed_tokens),
-        needed_bytes: Some(needed_bytes),
+        needed_tokens: Some(needed_tokens.max(MIN_BUDGET_TOKENS)),
+        needed_bytes: Some(needed_bytes.max(MIN_BUDGET_BYTES)),
         ..ErrorDetails::default()
     })
 }
@@ -365,8 +432,8 @@ fn budget_too_small_error(needed_tokens: usize, needed_bytes: usize) -> DomainEr
 fn pins_over_budget_error(needed_tokens: usize, needed_bytes: usize) -> DomainError {
     DomainError::new(ErrorCode::PinsOverBudget, "active pins exceed boot budget").with_details(
         ErrorDetails {
-            needed_tokens: Some(needed_tokens),
-            needed_bytes: Some(needed_bytes),
+            needed_tokens: Some(needed_tokens.max(MIN_BUDGET_TOKENS)),
+            needed_bytes: Some(needed_bytes.max(MIN_BUDGET_BYTES)),
             ..ErrorDetails::default()
         },
     )
@@ -484,8 +551,200 @@ fn classify_ordinary_memory(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contract::{TicketKind, count_tokens};
+    use crate::contract::{MIN_BUDGET_BYTES, MIN_BUDGET_TOKENS, TicketKind, count_tokens};
     use proptest::prelude::*;
+
+    fn base_input() -> BootPackInput {
+        BootPackInput {
+            snapshot: "a".repeat(64),
+            as_of_secs: 1_795_700_000,
+            scope: BootScope::Global,
+            focus: None,
+            latest_handoff: None,
+            ready_stories: Vec::new(),
+            active_memories: Vec::new(),
+            budget: EffectiveBudget {
+                tokens: 32_768,
+                bytes: 262_144,
+            },
+        }
+    }
+
+    fn pin_candidate(text: String) -> BootCandidate {
+        BootCandidate {
+            id: "P1".to_owned(),
+            kind: MemoryKind::Invariant,
+            text,
+            pinned: true,
+            last_touch: 1_795_700_000,
+            story: None,
+            evidence_path: None,
+        }
+    }
+
+    #[test]
+    fn budget_error_retry_hints_clamp_to_wire_floors_in_both_dimensions() {
+        // Byte-only overflow: token-cheap but byte-heavy pin overflows a 512-byte cap while
+        // its measured token need stays below the 128-token wire floor.
+        let mut byte_only = base_input();
+        byte_only.active_memories = vec![pin_candidate("a".repeat(400))];
+        byte_only.budget = EffectiveBudget {
+            tokens: 32_768,
+            bytes: 512,
+        };
+        let err = pack_boot_envelope(byte_only.clone()).unwrap_err();
+        assert_eq!(err.code, ErrorCode::PinsOverBudget);
+        let d = err.details.as_ref().unwrap();
+        assert!(
+            d.needed_tokens.unwrap() >= MIN_BUDGET_TOKENS,
+            "byte-only overflow must not suggest sub-floor neededTokens: {d:?}"
+        );
+        assert!(d.needed_bytes.unwrap() > 512);
+        let mut retry = byte_only;
+        retry.budget = EffectiveBudget {
+            tokens: d.needed_tokens.unwrap(),
+            bytes: d.needed_bytes.unwrap(),
+        };
+        assert!(pack_boot_envelope(retry).is_ok());
+
+        // Token-only overflow: dense punctuation pin overflows a 128-token cap while its
+        // measured byte need stays below the 512-byte wire floor.
+        let mut token_only = base_input();
+        token_only.active_memories = vec![pin_candidate("!@#$%^&*()".repeat(26))];
+        token_only.budget = EffectiveBudget {
+            tokens: 128,
+            bytes: 2_000,
+        };
+        let err = pack_boot_envelope(token_only.clone()).unwrap_err();
+        assert_eq!(err.code, ErrorCode::PinsOverBudget);
+        let d = err.details.as_ref().unwrap();
+        assert!(d.needed_tokens.unwrap() > 128);
+        assert!(
+            d.needed_bytes.unwrap() >= MIN_BUDGET_BYTES,
+            "token-only overflow must not suggest sub-floor neededBytes: {d:?}"
+        );
+        let mut retry = token_only;
+        retry.budget = EffectiveBudget {
+            tokens: d.needed_tokens.unwrap(),
+            bytes: d.needed_bytes.unwrap(),
+        };
+        assert!(pack_boot_envelope(retry).is_ok());
+
+        // BudgetTooSmall (empty envelope cannot fit) also clamps both retry dimensions.
+        let mut tiny = base_input();
+        tiny.budget = EffectiveBudget {
+            tokens: 10,
+            bytes: 50,
+        };
+        let err = pack_boot_envelope(tiny.clone()).unwrap_err();
+        assert_eq!(err.code, ErrorCode::BudgetTooSmall);
+        let d = err.details.as_ref().unwrap();
+        assert!(d.needed_tokens.unwrap() >= MIN_BUDGET_TOKENS);
+        assert!(d.needed_bytes.unwrap() >= MIN_BUDGET_BYTES);
+        tiny.budget = EffectiveBudget {
+            tokens: d.needed_tokens.unwrap(),
+            bytes: d.needed_bytes.unwrap(),
+        };
+        assert!(pack_boot_envelope(tiny).is_ok());
+    }
+
+    /// Exact byte budget of `data` encoded with the final `truncated: true` flag.
+    fn true_flag_boundary_budget(data: &BootData) -> EffectiveBudget {
+        let meas = measure_boot(data, true).unwrap();
+        EffectiveBudget {
+            tokens: 32_768,
+            bytes: meas.bytes,
+        }
+    }
+
+    #[test]
+    fn optional_items_failing_by_one_byte_under_false_are_kept_under_final_true() {
+        let t0 = 1_795_700_000;
+        let snapshot = "a".repeat(64);
+        let as_of = format_utc_timestamp(t0);
+
+        // Focus: fits with truncated:true but exceeds the cap by exactly 1 byte with false.
+        let focus = BootFocus {
+            kind: TicketKind::Story,
+            id: "S1".to_owned(),
+            title: "Boundary focus story".to_owned(),
+        };
+        let with_focus = BootData {
+            snapshot: snapshot.clone(),
+            as_of: as_of.clone(),
+            hot: Vec::new(),
+            ready: Vec::new(),
+            focus: Some(focus.clone()),
+            latest_handoff: None,
+        };
+        let mut input = base_input();
+        input.focus = Some(focus);
+        input.budget = true_flag_boundary_budget(&with_focus);
+        let enc = pack_boot_envelope(input).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&enc).unwrap();
+        assert_eq!(v["truncated"], true);
+        assert_eq!(
+            v["data"]["focus"]["id"], "S1",
+            "focus failing by 1 byte under truncated:false must be kept under final true: {enc}"
+        );
+        assert_eq!(enc.len(), true_flag_boundary_budget(&with_focus).bytes);
+
+        // First ready story: same 1-byte boundary.
+        let ready = BootReadyItem {
+            id: "S2".to_owned(),
+            title: "Boundary ready story".to_owned(),
+            epic: "E1".to_owned(),
+            priority: 2,
+        };
+        let with_ready = BootData {
+            snapshot: snapshot.clone(),
+            as_of: as_of.clone(),
+            hot: Vec::new(),
+            ready: vec![ready.clone()],
+            focus: None,
+            latest_handoff: None,
+        };
+        let mut input = base_input();
+        input.ready_stories = vec![ready];
+        input.budget = true_flag_boundary_budget(&with_ready);
+        let enc = pack_boot_envelope(input).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&enc).unwrap();
+        assert_eq!(v["truncated"], true);
+        assert_eq!(
+            v["data"]["ready"][0]["id"], "S2",
+            "first ready failing by 1 byte under false must be kept under final true: {enc}"
+        );
+
+        // Rich handoff hint: same 1-byte boundary.
+        let cand = BootHandoffCandidate {
+            id: "7".to_owned(),
+            at: as_of.clone(),
+            story: None,
+            branch: None,
+            summary: "Boundary handoff summary".to_owned(),
+            next_steps: vec!["next".to_owned()],
+            verification: Some("ok".to_owned()),
+        };
+        let (rich, _) = build_handoff_tiers(&cand);
+        let with_hint = BootData {
+            snapshot,
+            as_of,
+            hot: Vec::new(),
+            ready: Vec::new(),
+            focus: None,
+            latest_handoff: Some(rich),
+        };
+        let mut input = base_input();
+        input.latest_handoff = Some(cand);
+        input.budget = true_flag_boundary_budget(&with_hint);
+        let enc = pack_boot_envelope(input).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&enc).unwrap();
+        assert_eq!(v["truncated"], true);
+        assert_eq!(
+            v["data"]["latestHandoff"]["id"], "7",
+            "rich hint failing by 1 byte under false must be kept under final true: {enc}"
+        );
+    }
 
     #[test]
     fn boot_story_scope_excludes_other_stories_and_enforces_exact_budget() {
@@ -656,6 +915,60 @@ mod tests {
         assert!(hint_str.len() <= BOOT_HANDOFF_MAX_BYTES);
         assert!(hint["summary"].as_str().unwrap().len() <= BOOT_HANDOFF_SUMMARY_FALLBACK_BYTES);
         assert!(hint.get("nextSteps").is_none());
+    }
+
+    #[test]
+    fn hot_loop_byte_impossible_candidates_are_skipped_without_losing_fitting_items() {
+        // Nearly-full packet: pins fill the byte budget so every 500-byte hot candidate is
+        // byte-impossible; a final tiny candidate must still be considered and packed.
+        let mut input = base_input();
+        input.active_memories = vec![pin_candidate("a".repeat(3_000))];
+        for i in 0..50 {
+            input.active_memories.push(BootCandidate {
+                id: format!("H{i:02}"),
+                kind: MemoryKind::Finding,
+                text: "b".repeat(500),
+                pinned: false,
+                last_touch: input.as_of_secs,
+                story: None,
+                evidence_path: None,
+            });
+        }
+        input.active_memories.push(BootCandidate {
+            id: "H_TINY".to_owned(),
+            kind: MemoryKind::Finding,
+            text: "tiny".to_owned(),
+            pinned: false,
+            last_touch: input.as_of_secs,
+            story: None,
+            evidence_path: None,
+        });
+        let pins_only = BootData {
+            snapshot: input.snapshot.clone(),
+            as_of: format_utc_timestamp(input.as_of_secs),
+            hot: vec![BootHotItem {
+                id: "P1".to_owned(),
+                kind: MemoryKind::Invariant,
+                text: "a".repeat(3_000),
+                heat: crate::core::heat::PIN_HEAT,
+                path: None,
+            }],
+            ready: Vec::new(),
+            focus: None,
+            latest_handoff: None,
+        };
+        let pins_bytes = measure_boot(&pins_only, true).unwrap().bytes;
+        input.budget = EffectiveBudget {
+            tokens: 32_768,
+            bytes: pins_bytes + 60,
+        };
+        let enc = pack_boot_envelope(input).unwrap();
+        assert!(enc.len() <= pins_bytes + 60);
+        assert!(
+            enc.contains("H_TINY"),
+            "tiny fitting candidate must survive byte pruning: {enc}"
+        );
+        assert!(!enc.contains("H00"));
     }
 
     proptest! {
