@@ -23,6 +23,7 @@ import {
   linearBarPercent,
 } from "../lib/benchmark-data.ts";
 import { formatBucharestTime, formatNumber } from "../lib/format.ts";
+import { CodingBenchmarkSection } from "./CodingBenchmarkSection.tsx";
 import { ParetoFrontierChart } from "./ParetoFrontierChart.tsx";
 
 type BenchmarksActProps = {
@@ -45,17 +46,28 @@ export function BenchmarksAct({ overview }: BenchmarksActProps) {
       <header className="bench-header">
         <p className="eyebrow mono">Benchmarks</p>
         <h2 id="benchmarks-heading" className="act-heading">
-          Resuming work with Engram
+          Resuming and shipping work with Engram
         </h2>
         <p className="bench-lead">
-          Across 105 identical-task runs on one Rust monorepo with three models, moving from Engram
-          v1.0 (<code className="mono">boot</code>) through v1.3 (
-          <code className="mono">resume</code>) to v1.4 (<code className="mono">brief</code>) cut
-          median prompt tokens by 87% on Qwen 4 Max, 75% on DeepSeek v4.1 Flash, and 35% on Gemini 4
-          Neon Medium. On static tasks with no drift to check, a freshly written handoff can still
-          be cheaper, as preserved in the v1.0 static baseline tab.
+          Two separate benchmark suites on one 40-crate Rust monorepo across three models: 105
+          read-only resume runs comparing v1.0 (<code className="mono">boot</code>), v1.3 (
+          <code className="mono">resume</code>), and v1.4 (<code className="mono">brief</code>),
+          followed by 30 end-to-end Rust coding runs independently verified with{" "}
+          <code className="mono">cargo test</code>, <code className="mono">clippy</code>, and hidden
+          specification tests.
         </p>
       </header>
+
+      <div className="bench-part__header bench-part__header--first">
+        <p className="eyebrow mono">Part 1 · Read-only resume &amp; orientation (105 runs)</p>
+        <p className="bench-part__lead">
+          Read-only tasks only (no code edits): agents check file drift, verify whether prior tests
+          are stale, locate target code, and return the crate&apos;s scoped rule. Moving from v1.0
+          to v1.4 cut median prompt tokens by 87% on Qwen 4 Max, 75% on DeepSeek v4.1 Flash, and 35%
+          on Gemini 4 Neon Medium. On static tasks with no drift, a fresh written handoff can still
+          be cheaper (preserved in the v1.0 static baseline tab).
+        </p>
+      </div>
 
       <div className="bench-stack">
         {/* 1. Primary Comparison: single 0-based linear horizontal bar chart across all 5 methods */}
@@ -63,7 +75,7 @@ export function BenchmarksAct({ overview }: BenchmarksActProps) {
           <div className="bench-card__head">
             <div>
               <h3 id="bench-tokens-title" className="bench-card__title">
-                Median prompt tokens per session
+                Median prompt tokens per session (read-only resume)
               </h3>
               <p className="bench-card__sub mono">{active.subtitle}</p>
             </div>
@@ -192,7 +204,7 @@ export function BenchmarksAct({ overview }: BenchmarksActProps) {
         {/* 4. Strict apples-to-apples identical-task progression table across all 3 models */}
         <article className="bench-card glass-panel" aria-labelledby="bench-history-title">
           <h3 id="bench-history-title" className="bench-card__title">
-            Identical-task progression: v1.0 → v1.3 → v1.4
+            Identical-task read-only progression: v1.0 → v1.3 → v1.4
           </h3>
 
           <div className="bench-table-scroll">
@@ -271,6 +283,9 @@ export function BenchmarksAct({ overview }: BenchmarksActProps) {
             v1.0 static baseline tab for the original 2026-11-28 static-orientation experiment.
           </p>
         </article>
+
+        {/* Part 2: End-to-End Rust Coding & Verification (30 runs across 3 models) */}
+        <CodingBenchmarkSection />
 
         {/* 5. Secondary Measurement: compact indexing table */}
         <article className="bench-card glass-panel" aria-labelledby="bench-index-title">

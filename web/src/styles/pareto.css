@@ -239,6 +239,10 @@
   gap: var(--s-4);
 }
 
+.bench-scenarios--two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .bench-scenario {
   padding: var(--s-4);
   border-radius: var(--r-sm);

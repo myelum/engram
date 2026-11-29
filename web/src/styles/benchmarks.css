@@ -19,6 +19,40 @@
   line-height: 1.65;
 }
 
+.bench-part {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+  padding-top: var(--s-6);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.bench-part__header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  max-width: 68ch;
+}
+
+.bench-part__header--first {
+  margin-bottom: var(--s-5);
+}
+
+.bench-part__heading {
+  font-family: var(--font-display);
+  font-size: clamp(1.35rem, 2.2vw, 1.8rem);
+  font-weight: 700;
+  line-height: 1.18;
+  letter-spacing: -0.025em;
+  color: var(--text-primary);
+}
+
+.bench-part__lead {
+  color: var(--text-secondary);
+  font-size: var(--t-14);
+  line-height: 1.6;
+}
+
 .bench-stack {
   display: flex;
   flex-direction: column;

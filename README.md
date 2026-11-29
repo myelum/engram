@@ -102,9 +102,11 @@ In-process `gix` + `tree-sitter` indexes declarations and call sites into SQLite
 
 ---
 
-## Measured benchmarks (105 identical-task runs, `v1.0` → `v1.4`)
+## Measured benchmarks (105 read-only runs + 30 end-to-end Rust coding runs)
 
-Measured apples-to-apples on the **exact same 3 drift + scoped-rule scenarios** against an isolated 40-crate Rust monorepo (`4,593` indexed files, `engram 1.4.0` commit `0f55958`), comparing all five workflows across three models:
+### 1. Read-only resume & orientation (105 identical-task runs, `v1.0` → `v1.4`)
+
+Measured apples-to-apples on the **exact same 3 read-only drift + scoped-rule scenarios** against an isolated 40-crate Rust monorepo (`4,593` indexed files, `engram 1.4.0` commit `0f55958`, no code edits):
 
 | Model & runs | Start from scratch | Written handoff | v1.0 (`boot`) | v1.3 (`resume`) | v1.4 (`brief`) | v1.0 → v1.4 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -112,10 +114,20 @@ Measured apples-to-apples on the **exact same 3 drift + scoped-rule scenarios** 
 | **DeepSeek v4.1 Flash** (`pi`, 45 runs) | 38,150 tok (`8/9`) | 27,350 tok (`9/9`) | 73,417 tok (`9/9`) | 34,972 tok (`9/9`) | **18,498 tok (`9/9`, 11.2 s)** | **−75% tok · 3.3× faster** |
 | **Gemini 4 Neon Medium** (`agy`, 15 runs) | 71,738 tok (`3/3`) | 67,266 tok (`3/3`) | 69,611 tok (`3/3`) | 46,579 tok (`3/3`) | **45,592 tok (`3/3`, 24.8 s)** | **−35% tok · 8 → 2 calls** |
 
-- **Indexing & command latency (`v1.4.0`):** `5.88 s` first index (empty cache), `0.47 s` median repeat index (unchanged checkout), `31.0 ms` median `engram brief --story ID`.
-- **Honest scope note:** On static tasks where no drift or rule check is required (original `v1.0` baseline: `14,812` handoff vs `25,060` Engram vs `230,617` scratch), a freshly written handoff can still be cheaper. Once files drift, dependencies close, or domain rules are scoped by path, `v1.0` (`boot`) struggles (`48k–73k` tok), `v1.3` (`resume`) halves token usage, and `v1.4` (`brief`) beats every baseline on every model.
+### 2. End-to-end Rust coding & verification (30 runs, `cargo test` + `clippy` + hidden spec test)
 
-Explore the interactive Pareto frontier and identical-task ablation at [engram.erzago.duckdns.org/#benchmarks](https://engram.erzago.duckdns.org/#benchmarks) or read the complete logs in [docs/BENCHMARK-REPORT.md](docs/BENCHMARK-REPORT.md).
+Two real Rust bugs (SQLite internal table filter + 64 KiB UTF-8 char-boundary truncation), independently verified post-run with `cargo test`, `cargo clippy --all-targets -- -D warnings`, a hidden specification test, and a new `#[test]` in `git diff`:
+
+| Model & runs | Engram v1.4 (`brief`) | Written handoff | Start from scratch | Engram vs Scratch |
+| --- | --- | --- | --- | --- |
+| **DeepSeek v4.1 Flash** (`pi`, 12 runs) | **171,395 tok · 68.7 s (`4/4`)** | 381,315 tok · 114.2 s (`4/4`) | 370,566 tok · 94.3 s (`4/4`) | **−54% tok · 1.4× faster** |
+| **Qwen 4 Max** (`pi`, 12 runs) | **212,141 tok · 136.5 s (`3/4`)** | 237,265 tok · 160.3 s (`4/4`) | 421,073 tok · 197.5 s (`2/4`) | **−50% tok · 1.4× faster** |
+| **Gemini 4 Neon Medium** (`agy`, 6 runs) | **294,481 tok · 104.0 s (`2/2`)** | 404,913 tok · 133.8 s (`2/2`) | 310,921 tok* · 140.8 s (`1/2`) | **2/2 pass vs 1/2 · 1.4× faster** |
+
+- **Indexing & command latency (`v1.4.0`):** `5.88 s` first index (empty cache), `0.47 s` median repeat index (unchanged checkout), `31.0 ms` median `engram brief --story ID`.
+- **Honest scope note:** On static read-only tasks with no drift (original `v1.0` baseline: `14,812` handoff vs `25,060` Engram vs `230,617` scratch), a fresh written handoff can still be cheaper. On end-to-end coding, written handoffs passed `10/10` (at +12% to +122% higher token cost), Engram v1.4 passed `9/10` (1 timeout on Qwen 4 UTF-8), and starting from scratch passed `7/10` (3 timeouts).
+
+Explore both interactive suites (read-only + end-to-end coding) and Pareto frontiers at [engram.erzago.duckdns.org/#benchmarks](https://engram.erzago.duckdns.org/#benchmarks) or read the complete logs in [docs/BENCHMARK-REPORT.md](docs/BENCHMARK-REPORT.md).
 
 ---
 

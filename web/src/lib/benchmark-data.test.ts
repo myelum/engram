@@ -17,6 +17,7 @@ import {
   niceAxisMax,
   percentReduction,
 } from "./benchmark-data.ts";
+import { CODING_DATASETS, CODING_SCENARIOS, getCodingDataset } from "./coding-benchmark-data.ts";
 
 describe("105-run identical-task ablation datasets", () => {
   it("preserves all three identical-task models plus historical v1.0 baseline in ascending bar order", () => {
@@ -104,5 +105,27 @@ describe("v1.4 indexing table and report link", () => {
     expect(INDEXING_ROWS[1]?.time).toBe("0.47 s median");
     expect(INDEXING_ROWS[2]?.time).toBe("31.0 ms median");
     expect(BENCHMARK_REPORT_URL).toContain("BENCHMARK-REPORT.md");
+  });
+});
+
+describe("30-run end-to-end Rust coding benchmark", () => {
+  it("covers all three models in ascending bar order with Engram lowest on tokens", () => {
+    expect(CODING_DATASETS.map((ds) => ds.id)).toEqual(["deepseek", "qwen4", "neon"]);
+    expect(CODING_DATASETS.reduce((acc, ds) => acc + ds.runsCount, 0)).toBe(30);
+    expect(CODING_SCENARIOS).toHaveLength(2);
+
+    for (const ds of CODING_DATASETS) {
+      expect(ds.bars).toHaveLength(3);
+      for (let i = 1; i < ds.bars.length; i += 1) {
+        expect(ds.bars[i - 1]?.tokens ?? 0).toBeLessThanOrEqual(ds.bars[i]?.tokens ?? 0);
+      }
+      expect(ds.bars[0]?.kind).toBe("engram-latest");
+      expect(computeParetoFrontier(ds.paretoPoints)[0]?.arm).toBe("engram-v14");
+    }
+
+    const ds = getCodingDataset("deepseek");
+    expect(Math.round(percentReduction(ds.scratchTokens, ds.engramTokens))).toBe(54);
+    const qwen = getCodingDataset("qwen4");
+    expect(Math.round(percentReduction(qwen.scratchTokens, qwen.engramTokens))).toBe(50);
   });
 });
