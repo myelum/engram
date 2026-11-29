@@ -1,16 +1,18 @@
-//! Ledger `resume` read operation: story-scoped handoff baseline, dependency diff,
-//! live worktree file/check drift verification, and bounded packet packing.
+//! Ledger `resume` and `brief` read operations: story-scoped handoff baseline, dependency diff,
+//! segment-aware scoped invariant filtering, live worktree file/check drift verification, and
+//! bounded packet packing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Transaction, TransactionBehavior};
 
 use crate::contract::{
-    BootHotItem, DependencyChange, DomainError, EffectiveBudget, ErrorCode, EvidenceFreshness,
-    HandoffItem, MemoryKind, ResumeArgs, ResumeBaseline, ResumeFileStatus, ResumeMemoryItem,
-    ResumeStory, StoryStatus, TicketKind, TicketNeighbor, format_utc_timestamp,
-    parse_utc_timestamp,
+    BootHotItem, BriefArgs, DependencyChange, DomainError, EffectiveBudget, ErrorCode,
+    EvidenceFreshness, HandoffItem, MemoryKind, ResumeArgs, ResumeBaseline, ResumeCheckStatus,
+    ResumeFileStatus, ResumeMemoryItem, ResumeStory, ScopedRuleItem, StoryStatus, TicketKind,
+    TicketNeighbor, format_utc_timestamp, parse_utc_timestamp,
 };
+use crate::core::brief::{BriefPackInput, pack_brief, scope_matches_story_paths};
 use crate::core::heat::{PIN_HEAT, compute_heat, floor_to_minute_secs};
 use crate::core::resume::{ResumePackInput, evaluate_resume_checks, pack_resume};
 use crate::core::tickets::TicketRecord;
@@ -21,27 +23,140 @@ use crate::store::ledger_sets::{
     IdSetKind, load_edge_set, load_id_set_map, load_memory_rev, load_ticket_rev,
 };
 
+struct StoryReadQuery<'a> {
+    story_id: &'a str,
+    snapshot: Option<&'a str>,
+    as_of: Option<&'a str>,
+    now_secs: i64,
+    current_git_head: Option<String>,
+}
+
+struct CollectedStoryState {
+    head: String,
+    at: String,
+    current_git_head: Option<String>,
+    story: ResumeStory,
+    baseline: Option<ResumeBaseline>,
+    dependency_changes: Vec<DependencyChange>,
+    tracked_files: Vec<ResumeFileStatus>,
+    checks: Vec<ResumeCheckStatus>,
+    constraints: Vec<BootHotItem>,
+    scoped_rules: Vec<ScopedRuleItem>,
+    excluded_scoped_rules: usize,
+    memories: Vec<ResumeMemoryItem>,
+}
+
 impl LedgerStore {
     /// Builds a story-scoped `resume` packet combining story objective, dependencies,
     /// latest handoff baseline, dependency changes since handoff, live worktree file/check
-    /// freshness, and applicable constraints/memories.
+    /// freshness, and applicable (global + matching path-scoped) constraints/memories.
     pub fn resume<F>(
         &mut self,
         args: &ResumeArgs,
         now_secs: i64,
         current_git_head: Option<String>,
         budget: EffectiveBudget,
-        mut verify_file_fn: F,
+        verify_file_fn: F,
     ) -> Result<String, DomainError>
     where
         F: FnMut(&str, &str) -> EvidenceFreshness,
     {
+        let st = self.collect_story_state(
+            StoryReadQuery {
+                story_id: &args.story,
+                snapshot: args.snapshot.as_deref(),
+                as_of: args.as_of.as_deref(),
+                now_secs,
+                current_git_head,
+            },
+            verify_file_fn,
+        )?;
+        pack_resume(
+            ResumePackInput {
+                head: st.head,
+                at: st.at,
+                current_git_head: st.current_git_head,
+                story: st.story,
+                baseline: st.baseline,
+                dependency_changes: st.dependency_changes,
+                tracked_files: st.tracked_files,
+                checks: st.checks,
+                constraints: st.constraints,
+                memories: st.memories,
+            },
+            budget,
+        )
+    }
+
+    /// Builds a delegated subagent `brief` packet derived from the exact same live story state
+    /// as `resume`, filtering invariants by path scope and deriving expected return evidence.
+    pub fn brief<F>(
+        &mut self,
+        args: &BriefArgs,
+        now_secs: i64,
+        current_git_head: Option<String>,
+        budget: EffectiveBudget,
+        verify_file_fn: F,
+    ) -> Result<String, DomainError>
+    where
+        F: FnMut(&str, &str) -> EvidenceFreshness,
+    {
+        let st = self.collect_story_state(
+            StoryReadQuery {
+                story_id: &args.story,
+                snapshot: args.snapshot.as_deref(),
+                as_of: args.as_of.as_deref(),
+                now_secs,
+                current_git_head,
+            },
+            verify_file_fn,
+        )?;
+        let (handoff_summary, next_steps, open_questions) = match st.baseline {
+            Some(b) => (Some(b.summary), b.next_steps, b.open_questions),
+            None => (None, Vec::new(), Vec::new()),
+        };
+        pack_brief(
+            BriefPackInput {
+                head: st.head,
+                at: st.at,
+                current_git_head: st.current_git_head,
+                story: st.story,
+                handoff_summary,
+                applicable_rules: st.scoped_rules,
+                excluded_scoped_rules: st.excluded_scoped_rules,
+                input_files: st.tracked_files,
+                prior_checks: st.checks,
+                dependency_changes: st.dependency_changes,
+                next_steps,
+                open_questions,
+                memories: st.memories,
+                include_markdown: args.markdown,
+            },
+            budget,
+        )
+    }
+
+    fn collect_story_state<F>(
+        &mut self,
+        query: StoryReadQuery<'_>,
+        mut verify_file_fn: F,
+    ) -> Result<CollectedStoryState, DomainError>
+    where
+        F: FnMut(&str, &str) -> EvidenceFreshness,
+    {
+        let StoryReadQuery {
+            story_id,
+            snapshot,
+            as_of,
+            now_secs,
+            current_git_head,
+        } = query;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Deferred)
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed starting resume read tx"))?;
-        let snap = resolve_snapshot_tx(&tx, args.snapshot.as_deref())?;
-        let as_of_secs = match &args.as_of {
+        let snap = resolve_snapshot_tx(&tx, snapshot)?;
+        let as_of_secs = match as_of {
             Some(s) => parse_utc_timestamp(s, "asOf")?,
             None => floor_to_minute_secs(now_secs),
         };
@@ -49,16 +164,15 @@ impl LedgerStore {
         let (ticket_map, _) = load_id_set_map(&tx, IdSetKind::Ticket, &snap.ticket_set)?;
         let tickets = load_ticket_records(&tx, &ticket_map)?;
         let story_rec = tickets
-            .get(&args.story)
+            .get(story_id)
             .filter(|t| t.kind == TicketKind::Story)
             .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "story not found"))?;
         let (edges, _) = load_edge_set(&tx, &snap.edge_set)?;
         let story = build_resume_story(story_rec, &tickets, &edges);
 
         let epoch = load_current_epoch_tx(&tx)?;
-        let handoff = load_latest_story_handoff_tx(&tx, epoch, &args.story, &snap.hash)?;
+        let handoff = load_latest_story_handoff_tx(&tx, epoch, story_id, &snap.hash)?;
         let dep_ids: BTreeSet<String> = story.blocked_by.iter().map(|n| n.id.clone()).collect();
-
         let dependency_changes = match handoff.as_ref() {
             Some(h) => compute_dependency_changes(&tx, &h.snapshot, &dep_ids, &tickets)?,
             None => Vec::new(),
@@ -71,30 +185,51 @@ impl LedgerStore {
             &mut verify_file_fn,
         );
 
-        let (constraints, memories) = load_story_constraints_and_memories(
-            &tx,
-            &snap.active_memory_set,
-            &args.story,
-            as_of_secs,
-            &mut verify_file_fn,
-        )?;
+        let mut story_paths = collect_handoff_paths(handoff.as_ref());
+        let (constraints, scoped_rules, excluded_scoped_rules, memories) =
+            load_story_constraints_and_memories(
+                &tx,
+                &snap.active_memory_set,
+                story_id,
+                as_of_secs,
+                &mut story_paths,
+                &mut verify_file_fn,
+            )?;
 
-        pack_resume(
-            ResumePackInput {
-                head: hex::encode(snap.hash),
-                at: format_utc_timestamp(as_of_secs),
-                current_git_head,
-                story,
-                baseline,
-                dependency_changes,
-                tracked_files,
-                checks,
-                constraints,
-                memories,
-            },
-            budget,
-        )
+        Ok(CollectedStoryState {
+            head: hex::encode(snap.hash),
+            at: format_utc_timestamp(as_of_secs),
+            current_git_head,
+            story,
+            baseline,
+            dependency_changes,
+            tracked_files,
+            checks,
+            constraints,
+            scoped_rules,
+            excluded_scoped_rules,
+            memories,
+        })
     }
+}
+
+fn collect_handoff_paths(handoff: Option<&HandoffItem>) -> BTreeSet<String> {
+    let mut paths = BTreeSet::new();
+    let Some(h) = handoff else {
+        return paths;
+    };
+    for p in &h.touched_files {
+        paths.insert(p.clone());
+    }
+    for tf in &h.tracked_files {
+        paths.insert(tf.path.clone());
+    }
+    for ch in &h.checks {
+        for p in &ch.files {
+            paths.insert(p.clone());
+        }
+    }
+    paths
 }
 
 fn load_ticket_records(
@@ -188,7 +323,7 @@ fn evaluate_handoff_baseline<F>(
 ) -> (
     Option<ResumeBaseline>,
     Vec<ResumeFileStatus>,
-    Vec<crate::contract::ResumeCheckStatus>,
+    Vec<ResumeCheckStatus>,
 )
 where
     F: FnMut(&str, &str) -> EvidenceFreshness,
@@ -233,32 +368,68 @@ where
     (Some(baseline), tracked_files, checks)
 }
 
+#[expect(
+    clippy::type_complexity,
+    reason = "internal tuple returning constraints, scoped rules, excluded count, and story memories"
+)]
 fn load_story_constraints_and_memories<F>(
     tx: &Transaction<'_>,
     active_memory_set: &[u8; 32],
     story_id: &str,
     as_of_secs: i64,
+    story_paths: &mut BTreeSet<String>,
     verify_file_fn: &mut F,
-) -> Result<(Vec<BootHotItem>, Vec<ResumeMemoryItem>), DomainError>
+) -> Result<
+    (
+        Vec<BootHotItem>,
+        Vec<ScopedRuleItem>,
+        usize,
+        Vec<ResumeMemoryItem>,
+    ),
+    DomainError,
+>
 where
     F: FnMut(&str, &str) -> EvidenceFreshness,
 {
     let (active_map, _) = load_id_set_map(tx, IdSetKind::ActiveMemory, active_memory_set)?;
-    let mut constraints = Vec::new();
-    let mut memories = Vec::new();
+    let mut loaded = Vec::with_capacity(active_map.len());
     for rev in active_map.values() {
         let m = load_memory_rev(tx, rev)?;
+        if m.story.as_deref() == Some(story_id)
+            && let Some(ev) = &m.evidence
+        {
+            story_paths.insert(ev.path.clone());
+        }
+        loaded.push(m);
+    }
+
+    let mut constraints = Vec::new();
+    let mut scoped_rules = Vec::new();
+    let mut excluded_scoped_rules = 0usize;
+    let mut memories = Vec::new();
+
+    for m in loaded {
         if m.pinned {
-            let path = (m.kind == MemoryKind::File)
-                .then(|| m.evidence.as_ref().map(|e| e.path.clone()))
-                .flatten();
-            constraints.push(BootHotItem {
-                id: m.id,
-                kind: m.kind,
-                text: m.text,
-                heat: PIN_HEAT,
-                path,
-            });
+            if scope_matches_story_paths(&m.scope_paths, story_paths) {
+                let path = (m.kind == MemoryKind::File)
+                    .then(|| m.evidence.as_ref().map(|e| e.path.clone()))
+                    .flatten();
+                constraints.push(BootHotItem {
+                    id: m.id.clone(),
+                    kind: m.kind,
+                    text: m.text.clone(),
+                    heat: PIN_HEAT,
+                    path,
+                });
+                scoped_rules.push(ScopedRuleItem {
+                    id: m.id,
+                    kind: m.kind,
+                    scope_paths: m.scope_paths,
+                    text: m.text,
+                });
+            } else {
+                excluded_scoped_rules = excluded_scoped_rules.saturating_add(1);
+            }
             continue;
         }
         if m.story.as_deref() == Some(story_id) {
@@ -281,10 +452,11 @@ where
         }
     }
     constraints.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
+    scoped_rules.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
     memories.sort_by(|a, b| {
         b.heat
             .cmp(&a.heat)
             .then_with(|| a.id.as_bytes().cmp(b.id.as_bytes()))
     });
-    Ok((constraints, memories))
+    Ok((constraints, scoped_rules, excluded_scoped_rules, memories))
 }

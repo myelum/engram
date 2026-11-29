@@ -66,6 +66,7 @@ pub struct MemoryRevPreimage {
     pub evidence: Option<EvidenceRef>,
     pub supersedes: Vec<String>,
     pub contradicts: Vec<String>,
+    pub scope_paths: Vec<String>,
 }
 
 /// Computes canonical SHA-256 revision digest for a `memory_rev` row (never uses local `textId`).
@@ -88,7 +89,7 @@ pub fn hash_memory_rev(m: &MemoryRevPreimage) -> [u8; 32] {
     sup.sort();
     let mut con = m.contradicts.clone();
     con.sort();
-    let val = canonical_obj([
+    let mut val = canonical_obj([
         ("archived", CanonicalValue::Bool(m.archived)),
         (
             "contradicts",
@@ -116,7 +117,31 @@ pub fn hash_memory_rev(m: &MemoryRevPreimage) -> [u8; 32] {
             CanonicalValue::String(m.verification_status.as_str().to_owned()),
         ),
     ]);
+    if !m.scope_paths.is_empty()
+        && let CanonicalValue::Object(map) = &mut val
+    {
+        let mut scopes = normalize_scope_paths(&m.scope_paths);
+        scopes.sort();
+        scopes.dedup();
+        map.insert(
+            "scopePaths".to_owned(),
+            CanonicalValue::Array(scopes.into_iter().map(CanonicalValue::String).collect()),
+        );
+    }
     hash_domain("engram.v1.memory_rev", &val)
+}
+
+/// Normalizes repo-relative scope prefixes (strips trailing `/`, sorts, deduplicates).
+#[must_use]
+pub fn normalize_scope_paths(paths: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = paths
+        .iter()
+        .map(|p| p.trim_end_matches('/').to_owned())
+        .filter(|p| !p.is_empty())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Immutable ticket revision inputs hashed into `ticket_rev.rev`.
@@ -488,6 +513,7 @@ fn memory_put_canonical(c: &ChangeOp) -> CanonicalValue {
         evidence,
         supersedes,
         contradicts,
+        scope_paths,
     } = c
     else {
         return CanonicalValue::Null;
@@ -504,7 +530,7 @@ fn memory_put_canonical(c: &ChangeOp) -> CanonicalValue {
             ),
         ])
     });
-    canonical_obj([
+    let mut obj = canonical_obj([
         (
             "contradicts",
             CanonicalValue::Array(
@@ -540,7 +566,17 @@ fn memory_put_canonical(c: &ChangeOp) -> CanonicalValue {
             "verificationStatus",
             CanonicalValue::String(verification_status.as_str().to_owned()),
         ),
-    ])
+    ]);
+    if !scope_paths.is_empty()
+        && let CanonicalValue::Object(map) = &mut obj
+    {
+        let scopes = normalize_scope_paths(scope_paths);
+        map.insert(
+            "scopePaths".to_owned(),
+            CanonicalValue::Array(scopes.into_iter().map(CanonicalValue::String).collect()),
+        );
+    }
+    obj
 }
 
 fn ticket_put_canonical(c: &ChangeOp) -> CanonicalValue {
@@ -671,6 +707,7 @@ mod tests {
             evidence: None,
             supersedes: vec![],
             contradicts: vec![],
+            scope_paths: vec![],
         });
         let expected_rev_preimage = format!(
             "engram.v1.memory_rev\0{{\"archived\":false,\"contradicts\":[],\"evidence\":null,\"id\":\"D17\",\"kind\":\"decision\",\"lastTouch\":1795700000,\"origin\":\"agent\",\"pinned\":false,\"story\":\"S42\",\"supersedes\":[],\"textHash\":\"{}\",\"verificationStatus\":\"unverified\"}}",

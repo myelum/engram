@@ -14,7 +14,7 @@ pub use crate::store::backup_restore::{
 pub const LEDGER_APPLICATION_ID: i32 = 0x454E_4752;
 
 /// Current supported ledger schema `PRAGMA user_version`.
-pub const LEDGER_USER_VERSION: i32 = 4;
+pub const LEDGER_USER_VERSION: i32 = 5;
 
 /// One embedded SQL schema migration.
 pub struct Migration {
@@ -39,6 +39,10 @@ pub const LEDGER_MIGRATIONS: &[Migration] = &[
     Migration {
         version: 4,
         sql: MIGRATION_V4_SQL,
+    },
+    Migration {
+        version: 5,
+        sql: MIGRATION_V5_SQL,
     },
 ];
 
@@ -307,6 +311,10 @@ const MIGRATION_V4_SQL: &str = r#"
 ALTER TABLE handoffs ADD COLUMN git_head TEXT;
 ALTER TABLE handoffs ADD COLUMN tracked_files_json TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE handoffs ADD COLUMN checks_json TEXT NOT NULL DEFAULT '[]';
+"#;
+
+const MIGRATION_V5_SQL: &str = r#"
+ALTER TABLE memory_rev ADD COLUMN scope_paths_json TEXT NOT NULL DEFAULT '[]';
 "#;
 
 /// Computes SHA-256 checksum for an embedded SQL migration script.

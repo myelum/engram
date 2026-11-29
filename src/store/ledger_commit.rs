@@ -422,6 +422,7 @@ fn apply_memory_put(
         evidence,
         supersedes,
         contradicts,
+        scope_paths,
     } = op
     else {
         return Ok(());
@@ -449,6 +450,7 @@ fn apply_memory_put(
             evidence: evidence.clone(),
             supersedes: supersedes.clone(),
             contradicts: contradicts.clone(),
+            scope_paths: crate::core::ledger::normalize_scope_paths(scope_paths),
         },
         text_id,
     )?;
@@ -478,6 +480,7 @@ pub fn preimage_from_stored(
         evidence: m.evidence.clone(),
         supersedes: m.supersedes.clone(),
         contradicts: m.contradicts.clone(),
+        scope_paths: m.scope_paths.clone(),
     }
 }
 
@@ -513,7 +516,7 @@ fn validate_pins_on_commit(
     let mut pins: Vec<BootHotItem> = Vec::new();
     for rev in active_map.values() {
         let m = load_memory_rev(tx, rev)?;
-        if !m.pinned {
+        if !m.pinned || !m.scope_paths.is_empty() {
             continue;
         }
         let path = (m.kind == MemoryKind::File)

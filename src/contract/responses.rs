@@ -8,8 +8,9 @@ pub use crate::contract::responses_activity::{
     StatusHealth,
 };
 pub use crate::contract::responses_resume::{
-    CheckOutcome, DependencyChange, DriftStatus, HandoffCheck, ResumeBaseline, ResumeCheckStatus,
-    ResumeData, ResumeFileStatus, ResumeMemoryItem, ResumeOmitted, ResumeStory, TrackedFileRef,
+    BriefData, CheckOutcome, DependencyChange, DriftStatus, ExpectedEvidenceItem, HandoffCheck,
+    ResumeBaseline, ResumeCheckStatus, ResumeData, ResumeFileStatus, ResumeMemoryItem,
+    ResumeOmitted, ResumeStory, ScopedRuleItem, TrackedFileRef,
 };
 use crate::contract::types::{
     EvidenceRef, MemoryKind, StoryStatus, TicketKind, VerificationStatus,

@@ -32,6 +32,7 @@ pub struct StoredMemoryRev {
     pub evidence: Option<EvidenceRef>,
     pub supersedes: Vec<String>,
     pub contradicts: Vec<String>,
+    pub scope_paths: Vec<String>,
 }
 
 /// Full hydrated ticket revision row read from `ticket_rev`.
@@ -448,6 +449,9 @@ pub fn insert_memory_rev(
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "links encode failed"))?;
     let con_json = serde_json::to_string(&con)
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "links encode failed"))?;
+    let scopes = crate::core::ledger::normalize_scope_paths(&preimage.scope_paths);
+    let scopes_json = serde_json::to_string(&scopes)
+        .map_err(|_| DomainError::new(ErrorCode::InternalError, "scope_paths encode failed"))?;
     let (ev_path, ev_sym, ev_blob) = match &preimage.evidence {
         Some(e) => (
             Some(e.path.as_str()),
@@ -460,8 +464,8 @@ pub fn insert_memory_rev(
         "INSERT OR IGNORE INTO memory_rev (
             rev, logical_id, kind, text_id, story, archived, pinned, last_touch, origin,
             verification_status, evidence_path, evidence_symbol, evidence_blob,
-            supersedes_json, contradicts_json
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            supersedes_json, contradicts_json, scope_paths_json
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
             rev.as_slice(),
             preimage.id,
@@ -478,6 +482,7 @@ pub fn insert_memory_rev(
             ev_blob,
             sup_json,
             con_json,
+            scopes_json,
         ],
     )
     .map_err(|_| DomainError::new(ErrorCode::IoError, "failed inserting memory_rev"))?;
@@ -524,7 +529,8 @@ pub fn load_memory_rev(conn: &Connection, rev: &[u8; 32]) -> Result<StoredMemory
     conn.query_row(
         "SELECT m.rev, m.logical_id, m.kind, m.text_id, t.text_hash, t.text, m.story, m.archived,
                 m.pinned, m.last_touch, m.origin, m.verification_status, m.evidence_path,
-                m.evidence_symbol, m.evidence_blob, m.supersedes_json, m.contradicts_json
+                m.evidence_symbol, m.evidence_blob, m.supersedes_json, m.contradicts_json,
+                m.scope_paths_json
          FROM memory_rev m JOIN memory_text t ON t.text_id = m.text_id
          WHERE m.rev = ?1",
         params![rev.as_slice()],
@@ -547,6 +553,7 @@ pub fn load_memory_rev(conn: &Connection, rev: &[u8; 32]) -> Result<StoredMemory
                 r.get::<_, Option<String>>(14)?,
                 r.get::<_, String>(15)?,
                 r.get::<_, String>(16)?,
+                r.get::<_, String>(17)?,
             ))
         },
     )
@@ -568,6 +575,8 @@ pub fn load_memory_rev(conn: &Connection, rev: &[u8; 32]) -> Result<StoredMemory
             .map_err(|_| DomainError::new(ErrorCode::Corrupt, "corrupt supersedes_json"))?;
         let contradicts: Vec<String> = serde_json::from_str(&row.16)
             .map_err(|_| DomainError::new(ErrorCode::Corrupt, "corrupt contradicts_json"))?;
+        let scope_paths: Vec<String> = serde_json::from_str(&row.17)
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "corrupt scope_paths_json"))?;
         Ok(StoredMemoryRev {
             rev: rev_h,
             id: row.1,
@@ -584,6 +593,7 @@ pub fn load_memory_rev(conn: &Connection, rev: &[u8; 32]) -> Result<StoredMemory
             evidence,
             supersedes,
             contradicts,
+            scope_paths,
         })
     })
 }

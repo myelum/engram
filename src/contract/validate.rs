@@ -6,8 +6,8 @@ use crate::contract::json::{
     CanonicalValue, StrictJsonError, canonical_to_serde_value, parse_strict_json,
 };
 use crate::contract::requests::{
-    ActivityArgs, BootArgs, ChangeOp, ClaimArgs, ClaimsArgs, CommitArgs, DecayArgs, DiffArgs,
-    HandoffArgs, HandoffSaveArgs, HeartbeatArgs, HistoryArgs, IndexArgs, InspectArgs,
+    ActivityArgs, BootArgs, BriefArgs, ChangeOp, ClaimArgs, ClaimsArgs, CommitArgs, DecayArgs,
+    DiffArgs, HandoffArgs, HandoffSaveArgs, HeartbeatArgs, HistoryArgs, IndexArgs, InspectArgs,
     MemorySearchArgs, OperationV1, OutlineArgs, ReadyArgs, RecallArgs, ReleaseArgs,
     ReleaseClaimSpec, RequestBudget, RequestV1, ResumeArgs, RollbackArgs,
 };
@@ -197,6 +197,7 @@ fn decode_operation(op_name: &str, args_val: CanonicalValue) -> Result<Operation
             sv, "handoff_save"
         )?))),
         "resume" => Ok(OperationV1::Resume(parse_args::<ResumeArgs>(sv, "resume")?)),
+        "brief" => Ok(OperationV1::Brief(parse_args::<BriefArgs>(sv, "brief")?)),
         _ => Err(DomainError::new(
             ErrorCode::InvalidInput,
             "unknown operation name",
@@ -286,11 +287,23 @@ pub fn validate_request(mut req: RequestV1) -> Result<RequestV1, DomainError> {
         OperationV1::Handoff(a) => validate_handoff(a)?,
         OperationV1::HandoffSave(a) => validate_handoff_save(a)?,
         OperationV1::Resume(a) => validate_resume(a)?,
+        OperationV1::Brief(a) => validate_brief(a)?,
     }
     Ok(req)
 }
 
 fn validate_resume(a: &ResumeArgs) -> Result<(), DomainError> {
+    validate_logical_id(&a.story, "story")?;
+    if let Some(s) = &a.snapshot {
+        validate_sha256_hex(s, "snapshot")?;
+    }
+    if let Some(t) = &a.as_of {
+        parse_utc_timestamp(t, "asOf")?;
+    }
+    Ok(())
+}
+
+fn validate_brief(a: &BriefArgs) -> Result<(), DomainError> {
     validate_logical_id(&a.story, "story")?;
     if let Some(s) = &a.snapshot {
         validate_sha256_hex(s, "snapshot")?;
@@ -460,6 +473,7 @@ fn validate_memory_put(change: &ChangeOp) -> Result<(), DomainError> {
         evidence,
         supersedes,
         contradicts,
+        scope_paths,
         ..
     } = change
     else {
@@ -470,6 +484,16 @@ fn validate_memory_put(change: &ChangeOp) -> Result<(), DomainError> {
     validate_text(origin, "memory.origin", limits::SHORT_LABEL, false, true)?;
     if let Some(st) = story {
         validate_logical_id(st, "memory.story")?;
+    }
+    if scope_paths.len() > 16 {
+        return Err(DomainError::new(
+            ErrorCode::InvalidInput,
+            "memory.scopePaths exceeds limit of 16 entries",
+        ));
+    }
+    for sp in scope_paths {
+        let trimmed = sp.trim_end_matches('/');
+        validate_relative_path(trimmed, "memory.scopePaths")?;
     }
     if *kind == MemoryKind::File && evidence.is_none() {
         return Err(DomainError::new(

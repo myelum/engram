@@ -253,6 +253,13 @@ impl AppDispatcher {
                     source.verify_evidence(p, b)
                 })
             }
+            OperationV1::Brief(a) => {
+                let source = &self.source;
+                let git_head = source.current_git_head();
+                ledger.brief(&a, now_fn(), git_head, budget, |p, b| {
+                    source.verify_evidence(p, b)
+                })
+            }
             OperationV1::Recall(_) | OperationV1::Outline(_) | OperationV1::Index(_) => {
                 Err(DomainError::new(
                     ErrorCode::InternalError,

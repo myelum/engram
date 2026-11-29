@@ -20,6 +20,7 @@ pub fn resolve_enabled_tool_op(tool_name: &str, caps: Capabilities) -> Option<&'
     let (op, needs_cache, needs_write) = match tool_name {
         "engram_boot" => ("boot", false, false),
         "engram_resume" => ("resume", false, false),
+        "engram_brief" => ("brief", false, false),
         "engram_memory_search" => ("memory_search", false, false),
         "engram_decay" => ("decay", false, false),
         "engram_ready" => ("ready", false, false),
@@ -87,6 +88,14 @@ fn ledger_read_tool_specs() -> Vec<McpToolSpec> {
             "Story-scoped resume packet with handoff baseline, dependency diff, and live worktree check drift.",
             obj(
                 json!({"story":{"type":"string"},"snapshot":{"type":"string"},"asOf":{"type":"string"}}),
+                &["story"],
+            ),
+        ),
+        tool(
+            "engram_brief",
+            "Delegated subagent work brief derived from live story resume state, path-scoped rules, and expected evidence.",
+            obj(
+                json!({"story":{"type":"string"},"snapshot":{"type":"string"},"asOf":{"type":"string"},"markdown":{"type":"boolean"}}),
                 &["story"],
             ),
         ),
