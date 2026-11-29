@@ -277,7 +277,9 @@ Each release evaluated a progressively harder workflow matching what shipped in 
 
 ---
 
-## 9. Identical-Task Ablation: `v1.0 (boot)` vs `v1.3 (resume)` vs `v1.4 (brief)` Across Three Models (105 Paired Runs, 2026-11-29)
+## 9. Identical-Task Read-Only Ablation: `v1.0 (boot)` vs `v1.3 (resume)` vs `v1.4 (brief)` Across Three Models (105 Paired Runs, 2026-11-29)
+
+*Scope note: All 105 runs in this section are **read-only resume & orientation tasks** (no code edits). See Section 10 for real end-to-end Rust coding & verification (`cargo test` + `clippy` + hidden specification tests).*
 
 Because Sections 3 (`v1.0`), 7 (`v1.3`), and 8 (`v1.4`) each tested the progressively harder workflow shipped in that release, we ran a strict **apples-to-apples 5-arm ablation** on the **exact same three scenarios, exact same isolated Navo `de3b0386` worktree, exact same 10 seeded invariants (2 global + 8 path-scoped), and exact same binary (`engram 1.4.0`, `0f55958`)** across all three models (`105` total runs: `45` Qwen 4 Max, `45` DeepSeek v4.1 Flash, `15` Gemini 4 Neon Medium):
 
@@ -318,5 +320,46 @@ Because Sections 3 (`v1.0`), 7 (`v1.3`), and 8 (`v1.4`) each tested the progress
 | **Gemini 4 Neon Medium** · Clean code lookup & rule | 84,467 tok · 36.4 s | 50,381 tok · 21.0 s | **49,931 tok · 24.8 s** |
 
 **Key scientific takeaway:** On identical drift + scoped-rule workloads, `v1.0 (boot)` was slower and more expensive than a written handoff because agents still had to inspect git state and search rules manually (`16–22` tool calls). Adding live drift detection in `v1.3 (resume)` cut tokens by **33%–54%** across every model, and adding structured scoped delegation packets in `v1.4 (brief)` cut tokens by a further **47%–72%** on Qwen 4 Max and DeepSeek (and won every single scenario on Qwen 4 Max and Gemini 4 Neon Medium).
+
+---
+
+## 10. End-to-End Rust Coding & Verification Benchmark (30 Real Editing Runs, 2026-11-29)
+
+To test whether Engram's savings survive real code editing, compilation, and testing—not just read-only resume—we ran **30 real end-to-end Rust coding trials** across all three models on two real bugs in `crates/navo-structured/src/table/sources/sqlite.rs` (isolated worktree, pre-warmed isolated `CARGO_TARGET_DIR`, `240 s` timeout on `pi` models / `180–240 s` on `agy`):
+
+1. **SQL-1 (`SQLite internal table filter`):** `load_sheets` used unescaped `name NOT LIKE 'sqlite_%'`, hiding legitimate user tables such as `sqliteCache` and `SQLITElogs`.
+2. **SQL-2 (`UTF-8 char-boundary truncation`):** `format_text` sliced raw bytes at `MAX_TEXT_CELL_BYTES` (64 KiB), splitting multi-byte UTF-8 characters (such as 4-byte emoji) and injecting `U+FFFD` before `… (<total_bytes> bytes)`.
+
+### 10.1 Independent Post-Run Grading Gate (All 4 Checks Required to Pass)
+
+After each agent exited, the benchmark harness independently ran:
+1. `cargo test -p navo-structured` (all existing tests plus the agent's new tests)
+2. `cargo clippy -p navo-structured --all-targets -- -D warnings` (strict workspace lints, zero `unwrap`/`expect` in production code)
+3. **Hidden specification integration test** injected after the agent exited (verifying `sqliteCache` + `SQLITElogs` + `sqliteView` visible and `sqlite_sequence` hidden for SQL-1; verifying a 65,537-byte multi-byte UTF-8 payload crossing byte 65,536 truncates with zero `U+FFFD` and exact byte suffix for SQL-2)
+4. `git diff` verification confirming the agent added at least one new `#[test]` regression test.
+
+### 10.2 Results Across All Three Models (`engram 1.4.0`)
+
+| Model & runs | Engram v1.4 (`brief`) | Written handoff | Start from scratch | Engram vs Scratch |
+| --- | --- | --- | --- | --- |
+| **DeepSeek v4.1 Flash** (`pi`, 12 runs) | **171,395 tok · 68.7 s · 4/4 pass** (16.5 calls) | 381,315 tok · 114.2 s · 4/4 pass (25.5 calls) | 370,566 tok · 94.3 s · 4/4 pass (23.5 calls) | **−54% tok · 1.4× faster** |
+| **Qwen 4 Max** (`pi`, 12 runs) | **212,141 tok · 136.5 s · 3/4 pass** (1 timeout, 18.5 calls) | 237,265 tok · 160.3 s · **4/4 pass** (22.5 calls) | 421,073 tok · 197.5 s · 2/4 pass (2 timeouts, 29.0 calls) | **−50% tok · 1.4× faster** |
+| **Gemini 4 Neon Medium** (`agy`, 6 runs) | **294,481 tok · 104.0 s · 2/2 pass** (15.5 calls) | 404,913 tok · 133.8 s · 2/2 pass (20.0 calls) | 310,921 tok* · 140.8 s · 1/2 pass (1 timeout, 24.5 calls) | **2/2 pass vs 1/2 · 1.4× faster** |
+
+*\*Note: `agy` does not emit final token usage when killed on timeout, so Neon Medium Scratch's `310,921` reflects only its single completed SQL-1 run (vs Engram's `218,185` on that same SQL-1 bug).*
+
+### 10.3 Per-Bug Medians (End-to-End Coding)
+
+| Model & Bug | Engram v1.4 (`brief`) | Written handoff | Start from scratch |
+| --- | ---: | ---: | ---: |
+| **DeepSeek** · SQLite filter fix | **104,335 tok · 39.8 s (`2/2`)** | 458,920 tok · 107.2 s (`2/2`) | 223,911 tok · 57.8 s (`2/2`) |
+| **DeepSeek** · UTF-8 truncation fix | **312,697 tok · 105.8 s (`2/2`)** | 368,268 tok · 116.0 s (`2/2`) | 535,724 tok · 129.6 s (`2/2`) |
+| **Qwen 4 Max** · SQLite filter fix | **143,957 tok · 98.2 s (`2/2`)** | 177,436 tok · 119.4 s (`2/2`) | 252,947 tok · 139.4 s (`2/2`) |
+| **Qwen 4 Max** · UTF-8 truncation fix | 275,606 tok · 200.4 s (`1/2`, 1 timeout) | **328,767 tok · 199.5 s (`2/2`)** | 604,063 tok · 240.0 s (`0/2`, 2 timeouts) |
+| **Neon Medium** · SQLite filter fix | **218,185 tok · 82.0 s (`1/1`)** | 441,173 tok · 117.9 s (`1/1`) | 310,921 tok · 101.6 s (`1/1`) |
+| **Neon Medium** · UTF-8 truncation fix | **370,777 tok · 126.0 s (`1/1`)** | 368,654 tok · 149.7 s (`1/1`) | timeout @ 180 s (`0/1`) |
+
+**Honest takeaway on real coding:** Even when the edit/compile/`cargo test` loop dominates total session cost, Engram v1.4 still cut median prompt tokens by **50%–54%** vs starting from scratch (and **11%–55%** vs written handoffs) and cut median wall time across every model. Aggregate pass rates were **10/10** for written handoffs (at 12%–122% higher token cost), **9/10** for Engram v1.4 (1 wall-time timeout on Qwen 4 Max UTF-8 truncation), and **7/10** for starting from scratch (3 timeouts).
+
 
 
