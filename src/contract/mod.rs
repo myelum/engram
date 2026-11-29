@@ -6,6 +6,7 @@ pub mod json;
 pub mod requests;
 pub mod responses;
 mod responses_activity;
+mod responses_resume;
 pub mod secrets;
 pub mod types;
 pub mod validate;
@@ -28,7 +29,7 @@ pub use responses::*;
 pub use secrets::{SecretMatch, detect_secret};
 pub use types::*;
 pub use validate::{decode_and_validate_request, decode_mcp_tool_call, validate_request};
-pub use validate_v11::validate_handoff_readable_within_server_max;
+pub use validate_v11::{MAX_HANDOFF_FILES, validate_handoff_readable_within_server_max};
 
 /// Serializes an error envelope guaranteed to fit within a budget ceiling (or server floor),
 /// dropping optional `details` and falling back to a short fixed message if needed.

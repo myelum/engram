@@ -9,7 +9,7 @@ use crate::contract::requests::{
     ActivityArgs, BootArgs, ChangeOp, ClaimArgs, ClaimsArgs, CommitArgs, DecayArgs, DiffArgs,
     HandoffArgs, HandoffSaveArgs, HeartbeatArgs, HistoryArgs, IndexArgs, InspectArgs,
     MemorySearchArgs, OperationV1, OutlineArgs, ReadyArgs, RecallArgs, ReleaseArgs,
-    ReleaseClaimSpec, RequestBudget, RequestV1, RollbackArgs,
+    ReleaseClaimSpec, RequestBudget, RequestV1, ResumeArgs, RollbackArgs,
 };
 use crate::contract::types::{
     DEFAULT_OUTLINE_LIMIT, DomainError, ErrorCode, EvidenceRef, InspectKind, InspectView,
@@ -191,10 +191,12 @@ fn decode_operation(op_name: &str, args_val: CanonicalValue) -> Result<Operation
         "handoff" => Ok(OperationV1::Handoff(parse_args::<HandoffArgs>(
             sv, "handoff",
         )?)),
-        "handoff_save" => Ok(OperationV1::HandoffSave(parse_args::<HandoffSaveArgs>(
-            sv,
-            "handoff_save",
-        )?)),
+        "handoff_save" => Ok(OperationV1::HandoffSave(Box::new(parse_args::<
+            HandoffSaveArgs,
+        >(
+            sv, "handoff_save"
+        )?))),
+        "resume" => Ok(OperationV1::Resume(parse_args::<ResumeArgs>(sv, "resume")?)),
         _ => Err(DomainError::new(
             ErrorCode::InvalidInput,
             "unknown operation name",
@@ -283,8 +285,20 @@ pub fn validate_request(mut req: RequestV1) -> Result<RequestV1, DomainError> {
         OperationV1::Inspect(a) => validate_inspect(a)?,
         OperationV1::Handoff(a) => validate_handoff(a)?,
         OperationV1::HandoffSave(a) => validate_handoff_save(a)?,
+        OperationV1::Resume(a) => validate_resume(a)?,
     }
     Ok(req)
+}
+
+fn validate_resume(a: &ResumeArgs) -> Result<(), DomainError> {
+    validate_logical_id(&a.story, "story")?;
+    if let Some(s) = &a.snapshot {
+        validate_sha256_hex(s, "snapshot")?;
+    }
+    if let Some(t) = &a.as_of {
+        parse_utc_timestamp(t, "asOf")?;
+    }
+    Ok(())
 }
 
 fn validate_boot(a: &BootArgs) -> Result<(), DomainError> {

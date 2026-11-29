@@ -113,6 +113,9 @@ pub(super) struct CliRememberArgs {
     /// Optional explicit logical memory ID (defaults to `<KIND_PREFIX>-<8-hex>`).
     #[arg(long)]
     pub(super) id: Option<String>,
+    /// Optional story ID linked to this memory (included in `engram resume --story`).
+    #[arg(long)]
+    pub(super) story: Option<String>,
     /// Pin this memory into the mandatory boot prefix tier.
     #[arg(long)]
     pub(super) pin: bool,
@@ -186,6 +189,12 @@ pub(super) struct CliHandoffSaveArgs {
     /// Read optional multiline Markdown notes from stdin (<= 16384 bytes).
     #[arg(long = "notes-stdin", conflicts_with_all = ["notes", "notes_file", "stdin"])]
     pub(super) notes_stdin: bool,
+    /// Structured verification check: `name|pass|platform|file1,file2|coverage` (repeatable).
+    #[arg(long = "check")]
+    pub(super) check: Vec<String>,
+    /// Structured verification checks as a JSON array of HandoffCheck objects.
+    #[arg(long = "checks-json")]
+    pub(super) checks_json: Option<String>,
     /// Prior handoff ID superseded by this checkpoint.
     #[arg(long)]
     pub(super) supersedes_id: Option<String>,
@@ -214,6 +223,18 @@ pub(super) enum Command {
         story: Option<String>,
         #[arg(long)]
         epic: Option<String>,
+    },
+    /// Story-scoped resume packet with handoff baseline, dependency diffs, and live check drift.
+    Resume {
+        /// Target story ID to resume.
+        #[arg(long)]
+        story: String,
+        /// Optional snapshot SHA-256 hash (defaults to HEAD).
+        #[arg(long)]
+        snapshot: Option<String>,
+        /// Optional explicit UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
+        #[arg(long)]
+        as_of: Option<String>,
     },
     /// Search ledger memory text at a snapshot.
     #[command(name = "memory-search", alias = "memory_search")]

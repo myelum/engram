@@ -236,7 +236,23 @@ impl AppDispatcher {
                 ledger.inspect(&a, now_fn(), budget, |p, b| source.verify_evidence(p, b))
             }
             OperationV1::Handoff(a) => ledger.handoff(&a, budget),
-            OperationV1::HandoffSave(a) => ledger.handoff_save(&a, &now_fn, budget),
+            OperationV1::HandoffSave(a) => {
+                let source = &self.source;
+                ledger.handoff_save(&a, &now_fn, budget, |enriched| {
+                    crate::store::handoff_store::auto_populate_handoff_baseline(
+                        enriched,
+                        || source.current_git_head(),
+                        |p| source.hash_rel_file(p),
+                    );
+                })
+            }
+            OperationV1::Resume(a) => {
+                let source = &self.source;
+                let git_head = source.current_git_head();
+                ledger.resume(&a, now_fn(), git_head, budget, |p, b| {
+                    source.verify_evidence(p, b)
+                })
+            }
             OperationV1::Recall(_) | OperationV1::Outline(_) | OperationV1::Index(_) => {
                 Err(DomainError::new(
                     ErrorCode::InternalError,

@@ -27,7 +27,7 @@ pub const MAX_MCP_FRAME_BYTES: usize = 2_097_152;
 pub const MAX_RPC_ID_BYTES: usize = 64;
 
 /// Maximum tools returned per `tools/list` page.
-const TOOLS_PAGE_SIZE: usize = 12;
+const TOOLS_PAGE_SIZE: usize = 13;
 
 /// Per-connection MCP lifecycle handshake phase.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

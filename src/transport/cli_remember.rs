@@ -85,7 +85,7 @@ fn run_remember(
                 kind,
                 text,
                 pinned: args.pin,
-                story: None,
+                story: args.story,
                 origin: "agent".to_owned(),
                 verification_status,
                 evidence: primary_evidence,

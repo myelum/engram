@@ -7,6 +7,10 @@ pub use crate::contract::responses_activity::{
     HandoffData, HandoffItem, HandoffSaveData, HeartbeatData, ReleaseData, StatusData,
     StatusHealth,
 };
+pub use crate::contract::responses_resume::{
+    CheckOutcome, DependencyChange, DriftStatus, HandoffCheck, ResumeBaseline, ResumeCheckStatus,
+    ResumeData, ResumeFileStatus, ResumeMemoryItem, ResumeOmitted, ResumeStory, TrackedFileRef,
+};
 use crate::contract::types::{
     EvidenceRef, MemoryKind, StoryStatus, TicketKind, VerificationStatus,
 };

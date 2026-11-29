@@ -19,6 +19,7 @@ pub struct McpToolSpec {
 pub fn resolve_enabled_tool_op(tool_name: &str, caps: Capabilities) -> Option<&'static str> {
     let (op, needs_cache, needs_write) = match tool_name {
         "engram_boot" => ("boot", false, false),
+        "engram_resume" => ("resume", false, false),
         "engram_memory_search" => ("memory_search", false, false),
         "engram_decay" => ("decay", false, false),
         "engram_ready" => ("ready", false, false),
@@ -79,6 +80,14 @@ fn ledger_read_tool_specs() -> Vec<McpToolSpec> {
             obj(
                 json!({"snapshot":{"type":"string"},"asOf":{"type":"string"},"story":{"type":"string"},"epic":{"type":"string"}}),
                 &[],
+            ),
+        ),
+        tool(
+            "engram_resume",
+            "Story-scoped resume packet with handoff baseline, dependency diff, and live worktree check drift.",
+            obj(
+                json!({"story":{"type":"string"},"snapshot":{"type":"string"},"asOf":{"type":"string"}}),
+                &["story"],
             ),
         ),
         tool(
@@ -231,7 +240,7 @@ fn write_tool_specs() -> Vec<McpToolSpec> {
             "engram_handoff_save",
             "Persist a bounded structured session handoff for clean-session resume.",
             obj(
-                json!({"requestId":{"type":"string"},"story":{"type":"string"},"branch":{"type":"string"},"session":{"type":"string"},"harness":{"type":"string"},"model":{"type":"string"},"tokenCount":{"type":"integer"},"summary":{"type":"string"},"completed":{"type":"array"},"nextSteps":{"type":"array"},"touchedFiles":{"type":"array"},"openQuestions":{"type":"array"},"verification":{"type":"string"},"notes":{"type":"string"},"supersedesId":{"type":"string"}}),
+                json!({"requestId":{"type":"string"},"story":{"type":"string"},"branch":{"type":"string"},"session":{"type":"string"},"harness":{"type":"string"},"model":{"type":"string"},"tokenCount":{"type":"integer"},"summary":{"type":"string"},"completed":{"type":"array"},"nextSteps":{"type":"array"},"touchedFiles":{"type":"array"},"openQuestions":{"type":"array"},"verification":{"type":"string"},"notes":{"type":"string"},"gitHead":{"type":"string"},"trackedFiles":{"type":"array"},"checks":{"type":"array"},"supersedesId":{"type":"string"}}),
                 &["requestId", "summary"],
             ),
         ),

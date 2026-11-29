@@ -310,10 +310,65 @@ pub fn hash_handoff_save_request(args: &HandoffSaveArgs) -> [u8; 32] {
         ("touchedFiles", arr(&args.touched_files)),
         ("verification", opt_s(&args.verification)),
     ]);
-    if let (CanonicalValue::Object(map), Some(notes)) = (&mut val, &args.notes) {
-        map.insert("notes".to_owned(), CanonicalValue::String(notes.clone()));
+    if let CanonicalValue::Object(map) = &mut val {
+        if let Some(notes) = &args.notes {
+            map.insert("notes".to_owned(), CanonicalValue::String(notes.clone()));
+        }
+        if let Some(git_head) = &args.git_head {
+            map.insert(
+                "gitHead".to_owned(),
+                CanonicalValue::String(git_head.clone()),
+            );
+        }
+        if !args.tracked_files.is_empty() {
+            let tf = args
+                .tracked_files
+                .iter()
+                .map(|f| {
+                    canonical_obj([
+                        ("blob", CanonicalValue::String(f.blob.clone())),
+                        ("path", CanonicalValue::String(f.path.clone())),
+                    ])
+                })
+                .collect();
+            map.insert("trackedFiles".to_owned(), CanonicalValue::Array(tf));
+        }
+        if !args.checks.is_empty() {
+            let checks = args.checks.iter().map(handoff_check_canonical).collect();
+            map.insert("checks".to_owned(), CanonicalValue::Array(checks));
+        }
     }
     hash_domain("engram.v1.request.handoff_save", &val)
+}
+
+fn handoff_check_canonical(check: &crate::contract::HandoffCheck) -> CanonicalValue {
+    let opt_s = |v: &Option<String>| {
+        v.as_ref()
+            .map_or(CanonicalValue::Null, |s| CanonicalValue::String(s.clone()))
+    };
+    let outcome = match check.outcome {
+        crate::contract::CheckOutcome::Pass => "pass",
+        crate::contract::CheckOutcome::Fail => "fail",
+        crate::contract::CheckOutcome::Untested => "untested",
+    };
+    canonical_obj([
+        ("command", opt_s(&check.command)),
+        ("coverage", opt_s(&check.coverage)),
+        (
+            "files",
+            CanonicalValue::Array(
+                check
+                    .files
+                    .iter()
+                    .map(|p| CanonicalValue::String(p.clone()))
+                    .collect(),
+            ),
+        ),
+        ("name", CanonicalValue::String(check.name.clone())),
+        ("outcome", CanonicalValue::String(outcome.to_owned())),
+        ("platform", opt_s(&check.platform)),
+        ("reportedBy", opt_s(&check.reported_by)),
+    ])
 }
 
 /// Snapshot preimage fields (`ARCHITECTURE.md:101`).
@@ -683,6 +738,9 @@ mod tests {
             open_questions: vec![],
             verification: Some("ok".to_owned()),
             notes: None,
+            git_head: None,
+            tracked_files: vec![],
+            checks: vec![],
             supersedes_id: None,
         };
         let d_none = hash_handoff_save_request(&base);

@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 
 use crate::contract::{
     Coverage, DEFAULT_OUTLINE_LIMIT, DomainError, EffectiveBudget, ErrorCode, EvidenceFreshness,
-    EvidenceRef, OutlineArgs, SkippedCounts, validate_limit_with_default, validate_relative_path,
+    EvidenceRef, OutlineArgs, SkippedCounts, TrackedFileRef, validate_limit_with_default,
+    validate_relative_path,
 };
 use crate::source::cursors::{
     empty_partial_recall, read_live_with_retry, validate_blob_cursor, verify_live_blob,
@@ -67,6 +68,25 @@ impl SourceEngine {
             root_id,
             git,
             warm_cache: std::cell::RefCell::new(None),
+        })
+    }
+
+    /// Returns the current worktree Git HEAD commit hash as lowercase hex, if available.
+    #[must_use]
+    pub fn current_git_head(&self) -> Option<String> {
+        git::read_git_head_hex(self.root.path())
+    }
+
+    /// Computes the live working-byte blob digest for a repo-relative file under confinement.
+    /// Returns `None` if the path is missing, ignored, binary/oversize, or outside root.
+    #[must_use]
+    pub fn hash_rel_file(&self, rel_path: &str) -> Option<TrackedFileRef> {
+        let policy = Some(self.git.common_dir.as_deref());
+        let read = read_confined_file(&self.root, rel_path, false, policy).ok()?;
+        let blob = hash_working_blob(self.git.blob_alg, &read.bytes);
+        Some(TrackedFileRef {
+            path: read.path_key,
+            blob,
         })
     }
 

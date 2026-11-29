@@ -92,6 +92,22 @@ pub fn hash_working_blob(alg: BlobHashAlg, bytes: &[u8]) -> String {
     }
 }
 
+/// Reads the current Git HEAD commit hash as lowercase hex in-process via `gix`
+/// (returns `None` outside Git, on unborn HEAD, or if discovery fails).
+#[must_use]
+pub fn read_git_head_hex(canonical_root: &Path) -> Option<String> {
+    let repo = gix::discover(canonical_root).ok()?;
+    let is_worktree_root = repo
+        .workdir()
+        .and_then(|w| fs::canonicalize(w).ok())
+        .as_deref()
+        == Some(canonical_root);
+    if !is_worktree_root {
+        return None;
+    }
+    repo.head_id().ok().map(|id| id.to_hex().to_string())
+}
+
 /// Computes a lightweight baseline identifier for the current Git HEAD + index file state
 /// (or root dir mtime outside Git) so discovery invalidates its watermark when baseline changes.
 #[must_use]

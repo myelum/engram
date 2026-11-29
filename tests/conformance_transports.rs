@@ -208,8 +208,9 @@ fn golden_cli_and_mcp_yield_byte_identical_envelopes_and_enforce_capabilities() 
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 12);
+    assert_eq!(names.len(), 13);
     assert!(names.contains(&"engram_boot"));
+    assert!(names.contains(&"engram_resume"));
     assert!(names.contains(&"engram_handoff"));
     assert!(!names.contains(&"engram_commit"));
     assert!(!names.contains(&"engram_handoff_save"));
@@ -271,7 +272,7 @@ fn golden_cli_and_mcp_yield_byte_identical_envelopes_and_enforce_capabilities() 
         .chain(tools_c2["result"]["tools"].as_array().unwrap().iter())
         .map(|t| t["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names_c.len(), 13);
+    assert_eq!(names_c.len(), 14);
     assert!(names_c.contains(&"engram_index".to_owned()));
     assert!(!names_c.contains(&"engram_commit".to_owned()));
     assert!(!names_c.contains(&"engram_handoff_save".to_owned()));
@@ -297,7 +298,7 @@ fn golden_cli_and_mcp_yield_byte_identical_envelopes_and_enforce_capabilities() 
         .map(|t| t["name"].as_str().unwrap().to_owned())
         .collect();
     all_w.sort();
-    assert_eq!(all_w.len(), 18);
+    assert_eq!(all_w.len(), 19);
     assert!(all_w.contains(&"engram_commit".to_owned()));
     assert!(all_w.contains(&"engram_handoff_save".to_owned()));
     assert!(!all_w.contains(&"engram_index".to_owned()));
