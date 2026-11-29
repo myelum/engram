@@ -12,16 +12,17 @@ use crate::contract::{
     DomainError, ErrorCode, HandoffArgs, HandoffSaveArgs, HeartbeatArgs, HistoryArgs, IndexArgs,
     InspectArgs, InspectKind, InspectView, LeaseMode, MemorySearchArgs, MemorySetStatus,
     OperationV1, OutlineArgs, ReadyArgs, RecallArgs, ReleaseArgs, ReleaseClaimSpec, RequestBudget,
-    RequestV1, RollbackArgs, WIRE_VERSION, decode_and_validate_request, validate_request,
+    RequestV1, ResumeArgs, RollbackArgs, WIRE_VERSION, decode_and_validate_request,
+    validate_request,
 };
 use crate::transport::cli_args::{
     Cli, CliClaimState, CliInspectKind, CliInspectView, CliLeaseMode, CliMemStatus, Command,
 };
 use crate::transport::cli_ops::{
     cmd_backup, cmd_check, cmd_init, cmd_mcp, cmd_migrate, cmd_restore, cmd_revoke, cmd_status,
-    emit_domain_error, new_uuid_v4, read_bounded_notes_file, read_bounded_notes_stdin,
-    read_bounded_stdin, read_commit_changes_stdin, read_handoff_save_stdin, resolve_bound_paths,
-    write_stdout,
+    emit_domain_error, new_uuid_v4, parse_cli_handoff_checks, read_bounded_notes_file,
+    read_bounded_notes_stdin, read_bounded_stdin, read_commit_changes_stdin,
+    read_handoff_save_stdin, resolve_bound_paths, write_stdout,
 };
 use crate::transport::cli_remember::cmd_remember;
 
@@ -190,6 +191,7 @@ fn build_request_v1(
 fn command_to_operation(command: Command) -> Result<OperationV1, DomainError> {
     match command {
         Command::Boot { .. }
+        | Command::Resume { .. }
         | Command::MemorySearch { .. }
         | Command::Decay { .. }
         | Command::Ready { .. } => map_ledger_read_cmd(command),
@@ -214,6 +216,15 @@ fn map_ledger_read_cmd(command: Command) -> Result<OperationV1, DomainError> {
             as_of,
             story,
             epic,
+        })),
+        Command::Resume {
+            story,
+            snapshot,
+            as_of,
+        } => Ok(OperationV1::Resume(ResumeArgs {
+            story,
+            snapshot,
+            as_of,
         })),
         Command::MemorySearch {
             query_pos,
@@ -488,7 +499,9 @@ fn map_handoff_cmd(command: Command) -> Result<OperationV1, DomainError> {
         })),
         Command::HandoffSave(args) => {
             if args.stdin {
-                return Ok(OperationV1::HandoffSave(read_handoff_save_stdin()?));
+                return Ok(OperationV1::HandoffSave(Box::new(
+                    read_handoff_save_stdin()?
+                )));
             }
             let resolved_notes = if args.notes_stdin {
                 Some(read_bounded_notes_stdin()?)
@@ -498,7 +511,8 @@ fn map_handoff_cmd(command: Command) -> Result<OperationV1, DomainError> {
                     None => args.notes,
                 }
             };
-            Ok(OperationV1::HandoffSave(HandoffSaveArgs {
+            let checks = parse_cli_handoff_checks(&args.check, args.checks_json.as_deref())?;
+            Ok(OperationV1::HandoffSave(Box::new(HandoffSaveArgs {
                 request_id: args.request_id.unwrap_or_else(new_uuid_v4),
                 story: args.story,
                 branch: args.branch,
@@ -513,8 +527,11 @@ fn map_handoff_cmd(command: Command) -> Result<OperationV1, DomainError> {
                 open_questions: args.open_question,
                 verification: args.verification,
                 notes: resolved_notes,
+                git_head: None,
+                tracked_files: Vec::new(),
+                checks,
                 supersedes_id: args.supersedes_id,
-            }))
+            })))
         }
         _ => Err(DomainError::new(
             ErrorCode::InternalError,

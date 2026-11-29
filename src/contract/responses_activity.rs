@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
+use crate::contract::responses_resume::{HandoffCheck, TrackedFileRef};
 use crate::contract::types::{ClaimState, LeaseMode};
 
 /// Response payload for `claim`.
@@ -145,6 +146,12 @@ pub struct HandoffItem {
     pub verification: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_head: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tracked_files: Vec<TrackedFileRef>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<HandoffCheck>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub supersedes_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

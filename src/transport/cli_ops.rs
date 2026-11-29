@@ -12,9 +12,9 @@ use uuid::Uuid;
 
 use crate::app::{AppDispatcher, Capabilities, Clock, SystemClock};
 use crate::contract::{
-    ChangeOp, DomainError, EnvelopeOk, ErrorCode, HandoffSaveArgs, MAX_INPUT_BYTES, WIRE_VERSION,
-    canonical_to_serde_value, encode_envelope_with_lf, format_error_envelope, limits,
-    parse_positive_decimal_id, parse_strict_json,
+    ChangeOp, CheckOutcome, DomainError, EnvelopeOk, ErrorCode, HandoffCheck, HandoffSaveArgs,
+    MAX_INPUT_BYTES, WIRE_VERSION, canonical_to_serde_value, encode_envelope_with_lf,
+    format_error_envelope, limits, parse_positive_decimal_id, parse_strict_json,
 };
 use crate::source::git::inspect_git_worktree;
 use crate::store::ledger::LedgerStore;
@@ -385,4 +385,79 @@ pub fn cmd_mcp(root_arg: Option<&Path>, allow_cache_refresh: bool, allow_write: 
         return ExitCode::from(ErrorCode::IoError.exit_code());
     }
     ExitCode::SUCCESS
+}
+
+/// Parses `--check name|outcome[|platform[|file1,file2[|coverage]]]` flags and optional `--checks-json`.
+pub fn parse_cli_handoff_checks(
+    raw_flags: &[String],
+    raw_json: Option<&str>,
+) -> Result<Vec<HandoffCheck>, DomainError> {
+    let mut out = Vec::new();
+    if let Some(json_str) = raw_json {
+        let canonical = parse_strict_json(json_str.as_bytes()).map_err(|_| {
+            DomainError::new(
+                ErrorCode::InvalidInput,
+                "invalid JSON passed to --checks-json",
+            )
+        })?;
+        let val = canonical_to_serde_value(&canonical);
+        let parsed: Vec<HandoffCheck> = serde_json::from_value(val).map_err(|_| {
+            DomainError::new(
+                ErrorCode::InvalidInput,
+                "--checks-json must be an array of HandoffCheck objects",
+            )
+        })?;
+        out.extend(parsed);
+    }
+    for spec in raw_flags {
+        out.push(parse_one_check_spec(spec)?);
+    }
+    Ok(out)
+}
+
+fn parse_one_check_spec(spec: &str) -> Result<HandoffCheck, DomainError> {
+    let parts: Vec<&str> = spec.splitn(5, '|').collect();
+    if parts.len() < 2 || parts[0].trim().is_empty() {
+        return Err(DomainError::new(
+            ErrorCode::InvalidInput,
+            "--check requires `name|pass|fail|untested[|platform[|file1,file2[|coverage]]]`",
+        ));
+    }
+    let outcome = match parts[1].trim() {
+        "pass" => CheckOutcome::Pass,
+        "fail" => CheckOutcome::Fail,
+        "untested" => CheckOutcome::Untested,
+        _ => {
+            return Err(DomainError::new(
+                ErrorCode::InvalidInput,
+                "--check outcome must be one of pass, fail, or untested",
+            ));
+        }
+    };
+    let opt = |idx: usize| -> Option<String> {
+        parts
+            .get(idx)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let files = parts
+        .get(3)
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(HandoffCheck {
+        name: parts[0].trim().to_owned(),
+        platform: opt(2),
+        command: None,
+        outcome,
+        coverage: opt(4),
+        files,
+        reported_by: None,
+    })
 }

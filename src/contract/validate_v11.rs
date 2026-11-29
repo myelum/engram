@@ -9,7 +9,8 @@ use crate::contract::responses::{HandoffData, HandoffItem};
 use crate::contract::types::{
     DEFAULT_HANDOFF_LIMIT, DomainError, EnvelopeOk, ErrorCode, ErrorDetails, StoryStatus,
     TicketKind, WIRE_VERSION, limits, parse_positive_decimal_id, validate_limit_with_default,
-    validate_logical_id, validate_relative_path, validate_text, validate_uuid,
+    validate_logical_id, validate_relative_path, validate_tagged_blob, validate_text,
+    validate_uuid,
 };
 
 /// High-token placeholder 64-hex digest used to bound worst-case single-item read envelopes.
@@ -94,6 +95,10 @@ pub const MAX_HANDOFF_NEXT_STEPS: usize = 24;
 pub const MAX_HANDOFF_FILES: usize = 64;
 /// Maximum open questions in one handoff checkpoint.
 pub const MAX_HANDOFF_QUESTIONS: usize = 12;
+/// Maximum structured verification checks in one handoff checkpoint.
+pub const MAX_HANDOFF_CHECKS: usize = 32;
+/// Maximum tracked files per individual verification check.
+pub const MAX_CHECK_FILES: usize = 16;
 
 /// Validates `ChangeOp::TicketPatch` field constraints and secret screening.
 pub(super) fn validate_ticket_patch(change: &ChangeOp) -> Result<(), DomainError> {
@@ -230,8 +235,105 @@ pub(super) fn validate_handoff_save(a: &mut HandoffSaveArgs) -> Result<(), Domai
     if let Some(notes) = &a.notes {
         validate_text(notes, "handoff.notes", limits::HANDOFF_NOTES, true, true)?;
     }
+    if let Some(git_head) = &a.git_head {
+        validate_git_commit_hex(git_head)?;
+    }
+    validate_tracked_files(&a.tracked_files)?;
+    validate_handoff_checks(&a.checks)?;
     if let Some(sup) = &a.supersedes_id {
         parse_positive_decimal_id(sup, "handoff.supersedesId")?;
+    }
+    Ok(())
+}
+
+fn validate_git_commit_hex(val: &str) -> Result<(), DomainError> {
+    let valid_len = val.len() == 40 || val.len() == 64;
+    let valid_hex = val
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !valid_len || !valid_hex {
+        return Err(DomainError::new(
+            ErrorCode::InvalidInput,
+            "handoff.gitHead must be 40 or 64 lowercase hex characters",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_tracked_files(files: &[crate::contract::TrackedFileRef]) -> Result<(), DomainError> {
+    if files.len() > MAX_HANDOFF_FILES {
+        return Err(DomainError::new(
+            ErrorCode::InvalidInput,
+            format!("handoff.trackedFiles exceeds limit of {MAX_HANDOFF_FILES}"),
+        ));
+    }
+    for f in files {
+        validate_relative_path(&f.path, "handoff.trackedFiles.path")?;
+        validate_tagged_blob(&f.blob, "handoff.trackedFiles.blob")?;
+    }
+    Ok(())
+}
+
+fn validate_handoff_checks(checks: &[crate::contract::HandoffCheck]) -> Result<(), DomainError> {
+    if checks.len() > MAX_HANDOFF_CHECKS {
+        return Err(DomainError::new(
+            ErrorCode::InvalidInput,
+            format!("handoff.checks exceeds limit of {MAX_HANDOFF_CHECKS}"),
+        ));
+    }
+    for check in checks {
+        validate_text(
+            &check.name,
+            "handoff.checks.name",
+            limits::SHORT_LABEL,
+            false,
+            true,
+        )?;
+        if let Some(p) = &check.platform {
+            validate_text(
+                p,
+                "handoff.checks.platform",
+                limits::SHORT_LABEL,
+                false,
+                true,
+            )?;
+        }
+        if let Some(cmd) = &check.command {
+            validate_text(
+                cmd,
+                "handoff.checks.command",
+                limits::HANDOFF_ITEM,
+                false,
+                true,
+            )?;
+        }
+        if let Some(cov) = &check.coverage {
+            validate_text(
+                cov,
+                "handoff.checks.coverage",
+                limits::HANDOFF_ITEM,
+                false,
+                true,
+            )?;
+        }
+        if let Some(rep) = &check.reported_by {
+            validate_text(
+                rep,
+                "handoff.checks.reportedBy",
+                limits::SHORT_LABEL,
+                false,
+                true,
+            )?;
+        }
+        if check.files.len() > MAX_CHECK_FILES {
+            return Err(DomainError::new(
+                ErrorCode::InvalidInput,
+                format!("handoff.checks.files exceeds limit of {MAX_CHECK_FILES}"),
+            ));
+        }
+        for path in &check.files {
+            validate_relative_path(path, "handoff.checks.files")?;
+        }
     }
     Ok(())
 }
@@ -349,6 +451,9 @@ fn worst_case_handoff_item(args: &HandoffSaveArgs, max_id: &str, drifted: bool) 
         open_questions: args.open_questions.clone(),
         verification: args.verification.clone(),
         notes: args.notes.clone(),
+        git_head: args.git_head.clone(),
+        tracked_files: args.tracked_files.clone(),
+        checks: args.checks.clone(),
         supersedes_id: args.supersedes_id.clone(),
         resolved_at: Some("2099-12-31T23:59:59Z".to_owned()),
     }
@@ -375,6 +480,9 @@ mod tests {
             open_questions: Vec::new(),
             verification: None,
             notes: None,
+            git_head: None,
+            tracked_files: Vec::new(),
+            checks: Vec::new(),
             supersedes_id: None,
         }
     }

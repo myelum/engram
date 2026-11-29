@@ -16,6 +16,7 @@ pub mod ledger_commit;
 mod ledger_init;
 pub mod ledger_inspect;
 pub mod ledger_read;
+pub mod ledger_resume;
 pub mod ledger_sets;
 pub mod ledger_tx;
 pub mod migrations;

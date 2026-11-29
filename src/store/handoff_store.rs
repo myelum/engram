@@ -1,14 +1,14 @@
 //! Structured session handoff persistence, epoch-scoped reads, and auto-resolution on completion.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::contract::{
     CursorPayload, DEFAULT_HANDOFF_LIMIT, DomainError, EffectiveBudget, ErrorCode, HandoffArgs,
-    HandoffData, HandoffItem, HandoffSaveArgs, HandoffSaveData, StoryStatus, format_utc_timestamp,
-    parse_positive_decimal_id, validate_handoff_readable_within_server_max,
-    validate_limit_with_default,
+    HandoffCheck, HandoffData, HandoffItem, HandoffSaveArgs, HandoffSaveData, StoryStatus,
+    TrackedFileRef, format_utc_timestamp, parse_positive_decimal_id,
+    validate_handoff_readable_within_server_max, validate_limit_with_default,
 };
 use crate::core::heat::{BootHandoffCandidate, BootScope};
 use crate::core::ledger::hash_handoff_save_request;
@@ -23,12 +23,18 @@ use crate::store::{map_sqlite_read_err, map_sqlite_stmt_err};
 
 impl LedgerStore {
     /// Persists a bounded structured session handoff linked to HEAD and current epoch.
-    pub fn handoff_save(
+    /// When the write is not an idempotency replay, `enrich_baseline` captures live `git_head`
+    /// and working-byte hashes for any referenced files missing explicit digests.
+    pub fn handoff_save<F>(
         &mut self,
         args: &HandoffSaveArgs,
         clock_fn: &dyn Fn() -> i64,
         budget: EffectiveBudget,
-    ) -> Result<String, DomainError> {
+        mut enrich_baseline: F,
+    ) -> Result<String, DomainError>
+    where
+        F: FnMut(&mut HandoffSaveArgs),
+    {
         validate_handoff_readable_within_server_max(args)?;
         let req_digest = hash_handoff_save_request(args);
         let ledger_path = self.paths.ledger_db.clone();
@@ -43,19 +49,29 @@ impl LedgerStore {
                 return verify_receipt_fits(&replayed, budget);
             }
             enforce_storage_cap(tx, &ledger_path)?;
+            let mut enriched = args.clone();
+            enrich_baseline(&mut enriched);
+            validate_handoff_readable_within_server_max(&enriched)?;
             let head = load_head_snapshot_tx(tx)?;
             let epoch = load_current_epoch_tx(tx)?;
             verify_handoff_links_tx(
                 tx,
                 &head.ticket_set,
                 epoch,
-                args.story.as_deref(),
+                enriched.story.as_deref(),
                 supersedes_id,
                 now_secs,
             )?;
 
-            let handoff_id =
-                insert_handoff_row_tx(tx, args, &head.hash, epoch, now_secs, supersedes_id, &req_digest)?;
+            let handoff_id = insert_handoff_row_tx(
+                tx,
+                &enriched,
+                &head.hash,
+                epoch,
+                now_secs,
+                supersedes_id,
+                &req_digest,
+            )?;
             tx.execute(
                 "INSERT INTO activity_events (kind, at, snapshot, story, epoch, session, harness, model)
                  VALUES ('handoff', ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -364,6 +380,8 @@ fn insert_handoff_row_tx(
     let next_steps_json = encode_json_vec(&args.next_steps)?;
     let touched_files_json = encode_json_vec(&args.touched_files)?;
     let open_questions_json = encode_json_vec(&args.open_questions)?;
+    let tracked_files_json = encode_json_any(&args.tracked_files)?;
+    let checks_json = encode_json_any(&args.checks)?;
     let token_count = args
         .token_count
         .map(|n| i64::try_from(n).unwrap_or(i64::MAX));
@@ -372,8 +390,9 @@ fn insert_handoff_row_tx(
         "INSERT INTO handoffs (
             created_at, snapshot, epoch, story, branch, session, model, harness, token_count,
             summary, completed_json, next_steps_json, touched_files_json, open_questions_json,
-            verification, notes, supersedes_id, request_id, request_digest
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+            verification, notes, git_head, tracked_files_json, checks_json,
+            supersedes_id, request_id, request_digest
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
         params![
             now_secs,
             head_hash.as_slice(),
@@ -391,6 +410,9 @@ fn insert_handoff_row_tx(
             open_questions_json,
             args.verification,
             args.notes,
+            args.git_head,
+            tracked_files_json,
+            checks_json,
             supersedes_id,
             args.request_id,
             req_digest.as_slice(),
@@ -403,8 +425,30 @@ fn insert_handoff_row_tx(
 const SELECT_HANDOFF_COLS: &str =
     "SELECT handoff_id, created_at, snapshot, epoch, story, branch, session, model, harness,
         token_count, summary, completed_json, next_steps_json, touched_files_json,
-        open_questions_json, verification, notes, supersedes_id, resolved_at
+        open_questions_json, verification, notes, git_head, tracked_files_json, checks_json,
+        supersedes_id, resolved_at
  FROM handoffs";
+
+/// Loads the newest handoff for `story` in `epoch`, preferring unresolved checkpoints.
+pub(crate) fn load_latest_story_handoff_tx(
+    conn: &Connection,
+    epoch: i64,
+    story: &str,
+    head_hash: &[u8; 32],
+) -> Result<Option<HandoffItem>, DomainError> {
+    let sql = format!(
+        "{SELECT_HANDOFF_COLS}
+         WHERE epoch = ?1 AND story = ?2
+         ORDER BY (resolved_at IS NOT NULL) ASC, handoff_id DESC
+         LIMIT 1"
+    );
+    conn.query_row(&sql, params![epoch, story], |r| {
+        decode_handoff_row(r, head_hash)
+    })
+    .optional()
+    .map_err(|e| map_sqlite_read_err(&e, "failed querying latest story handoff"))?
+    .transpose()
+}
 
 fn load_single_handoff_tx(
     conn: &Connection,
@@ -508,10 +552,15 @@ fn decode_handoff_row(
     let open_questions_s: String = r.get(14)?;
     let verification: Option<String> = r.get(15)?;
     let notes: Option<String> = r.get(16)?;
-    let supersedes_id: Option<i64> = r.get(17)?;
-    let resolved_at: Option<i64> = r.get(18)?;
+    let git_head: Option<String> = r.get(17)?;
+    let tracked_files_s: String = r.get(18)?;
+    let checks_s: String = r.get(19)?;
+    let supersedes_id: Option<i64> = r.get(20)?;
+    let resolved_at: Option<i64> = r.get(21)?;
 
     Ok((|| {
+        let tracked_files: Vec<TrackedFileRef> = decode_json_any(&tracked_files_s)?;
+        let checks: Vec<HandoffCheck> = decode_json_any(&checks_s)?;
         Ok(HandoffItem {
             handoff_id: hid.to_string(),
             created_at: format_utc_timestamp(created_at),
@@ -531,10 +580,50 @@ fn decode_handoff_row(
             open_questions: decode_json_vec(&open_questions_s)?,
             verification,
             notes,
+            git_head,
+            tracked_files,
+            checks,
             supersedes_id: supersedes_id.map(|v| v.to_string()),
             resolved_at: resolved_at.map(format_utc_timestamp),
         })
     })())
+}
+
+/// Populates missing `git_head` and auto-hashes any referenced `touched_files` / `checks[].files`
+/// not already present in `tracked_files`.
+pub fn auto_populate_handoff_baseline<G, H>(
+    args: &mut HandoffSaveArgs,
+    mut read_git_head: G,
+    mut hash_file: H,
+) where
+    G: FnMut() -> Option<String>,
+    H: FnMut(&str) -> Option<TrackedFileRef>,
+{
+    if args.git_head.is_none() {
+        args.git_head = read_git_head();
+    }
+    let mut seen: BTreeSet<String> = args.tracked_files.iter().map(|f| f.path.clone()).collect();
+    let mut candidate_paths = Vec::new();
+    for p in &args.touched_files {
+        if seen.insert(p.clone()) {
+            candidate_paths.push(p.clone());
+        }
+    }
+    for check in &args.checks {
+        for p in &check.files {
+            if seen.insert(p.clone()) {
+                candidate_paths.push(p.clone());
+            }
+        }
+    }
+    for path in candidate_paths {
+        if args.tracked_files.len() >= crate::contract::MAX_HANDOFF_FILES {
+            break;
+        }
+        if let Some(tracked) = hash_file(&path) {
+            args.tracked_files.push(tracked);
+        }
+    }
 }
 
 fn validate_handoff_cursor(
@@ -559,11 +648,19 @@ fn validate_handoff_cursor(
 }
 
 fn encode_json_vec(items: &[String]) -> Result<String, DomainError> {
-    serde_json::to_string(items)
+    encode_json_any(items)
+}
+
+fn encode_json_any<T: serde::Serialize + ?Sized>(val: &T) -> Result<String, DomainError> {
+    serde_json::to_string(val)
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "handoff JSON encode failed"))
 }
 
 fn decode_json_vec(raw: &str) -> Result<Vec<String>, DomainError> {
+    decode_json_any(raw)
+}
+
+fn decode_json_any<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, DomainError> {
     serde_json::from_str(raw)
         .map_err(|_| DomainError::new(ErrorCode::Corrupt, "corrupt handoff list JSON"))
 }

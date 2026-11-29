@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::contract::budget::BudgetProfile;
+use crate::contract::responses_resume::{HandoffCheck, TrackedFileRef};
 use crate::contract::types::{
     ClaimState, EvidenceRef, InspectKind, InspectView, LeaseMode, MemoryKind, MemorySetStatus,
     StoryStatus, TicketKind, VerificationStatus,
@@ -45,7 +46,8 @@ pub enum OperationV1 {
     Activity(ActivityArgs),
     Inspect(InspectArgs),
     Handoff(HandoffArgs),
-    HandoffSave(HandoffSaveArgs),
+    HandoffSave(Box<HandoffSaveArgs>),
+    Resume(ResumeArgs),
 }
 
 impl OperationV1 {
@@ -72,6 +74,7 @@ impl OperationV1 {
             Self::Inspect(_) => "inspect",
             Self::Handoff(_) => "handoff",
             Self::HandoffSave(_) => "handoff_save",
+            Self::Resume(_) => "resume",
         }
     }
 
@@ -79,7 +82,7 @@ impl OperationV1 {
     #[must_use]
     pub const fn budget_profile(&self) -> BudgetProfile {
         match self {
-            Self::Boot(_) | Self::Decay(_) => BudgetProfile::BootOrDecay,
+            Self::Boot(_) | Self::Decay(_) | Self::Resume(_) => BudgetProfile::BootOrDecay,
             Self::Outline(_) => BudgetProfile::Outline,
             _ => BudgetProfile::Standard,
         }
@@ -424,5 +427,22 @@ pub struct HandoffSaveArgs {
     #[serde(default)]
     pub notes: Option<String>,
     #[serde(default)]
+    pub git_head: Option<String>,
+    #[serde(default)]
+    pub tracked_files: Vec<TrackedFileRef>,
+    #[serde(default)]
+    pub checks: Vec<HandoffCheck>,
+    #[serde(default)]
     pub supersedes_id: Option<String>,
+}
+
+/// Arguments for `resume` (story-scoped resume packet with live worktree and check drift).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResumeArgs {
+    pub story: String,
+    #[serde(default)]
+    pub snapshot: Option<String>,
+    #[serde(default)]
+    pub as_of: Option<String>,
 }
