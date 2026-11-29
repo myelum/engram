@@ -2,25 +2,42 @@
 
 # <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/hero-dark.svg"><img src="assets/readme/hero-light.svg" alt="engram. Pick up where the last agent stopped. Example memories cool over 120 days: their words grow thinner, and those below heat 32 stop reaching the next session." width="100%"></picture>
 
-**Local project memory for coding agents.** Start a new session in a different harness and pick up the same story: what was decided, who’s working on it, and where the relevant code lives now.
+**Local, verifiable project memory and code index for coding agents.** Start a new session in any harness and pick up the exact same story: what was decided, which checks are still valid against today’s files, which rules apply to this folder, and where the code lives right now.
 
-One Rust binary. Back up the project ledger (`engram.db`); rebuild each worktree’s code index (`cache.db`) from source. No account, cloud service, or background daemon required.
+One Rust binary. One auditable SQLite Merkle ledger (`engram.db`) and one disposable per-worktree code index (`cache.db`). No embeddings, no vector DB, no account, no cloud service, and no background daemon.
 
-**v1.0 architecture frozen** · Ready for implementation; no release to install yet. [Read the design](docs/ARCHITECTURE.md)
+**v1.4.0 shipped** · [Live showcase & benchmarks](https://engram.erzago.duckdns.org/) · [Benchmark report](docs/BENCHMARK-REPORT.md) · [Architecture](docs/ARCHITECTURE.md)
+
+---
+
+## Why we built this
+
+We build large multi-crate software across long sessions and multiple agent harnesses (Claude Code, Codex, Pi, Antigravity). Every handoff between sessions kept failing in the same three ways:
+
+1. **Starting from scratch burns context.** Re-reading a 40-crate workspace to orient a fresh agent routinely costs 45k–440k prompt tokens and triggers exploration timeouts before a single line is edited.
+2. **Prose handoffs silently go stale.** A markdown note looks cheap until someone edits a file locally, closes an upstream dependency, or runs a check on Linux while Windows stays untested. The next agent either trusts stale prose or spends 50k–190k tokens re-verifying git state by hand.
+3. **Global rule dumps blow up prompt budgets.** Pinning every subsystem’s invariants into every session crowds out actual work (or fails tight budgets outright), even when a worker only touches one crate.
+
+We did not want another cloud SaaS tracker or a fuzzy embedding RAG layer that guesses which chunks might still be true. We wanted **deterministic, hash-verified local state**: if a tracked file’s live bytes changed since the last handoff, Engram tells the next agent immediately that the prior passing check is stale; if a rule only applies to `crates/navo-fs/`, only stories touching `crates/navo-fs/` receive it.
+
+---
 
 ## A handoff, without the transcript
 
-Pi found a bug: an editor can change a file without changing its size or modification time. It recorded the decision to verify the bytes. Tomorrow, Codex gets story `S42`: write the regression test. It needs the decision and the current function, not yesterday’s conversation.
+One agent reproduces a bug, records the failing probe and the crate invariant, and saves a handoff. Tomorrow, a different harness picks up story `HEX-1`. It does not need yesterday’s 200-turn transcript—it needs the live brief:
 
 ```sh
-engram boot --story S42
-engram recall verify_blob
+engram brief --story HEX-1 --markdown
+engram recall durable_replace
 ```
 
-`boot` reads a **snapshot**. `recall` checks the **working file** before returning a line range. Roll back the decision and you can still find today’s function. Rename the function and you don’t lose the decision.
+- **`boot`** packs a bounded general orientation packet (global pinned invariants, ready stories, latest handoff).
+- **`resume --story ID`** compares saved handoff baselines (`git HEAD` + tracked file hashes + prior checks + dependency statuses) against your live working tree and marks drifted checks `needs_recheck`.
+- **`brief --story ID`** builds a delegation-ready packet for a worker: goal, path-scoped rules matching the story’s files, input files, check drift, dependency changes, and expected evidence.
+- **`recall` / `outline`** reads the local `gix` + `tree-sitter` index and verifies hits against live working bytes before returning a signature and line span.
 
 <details>
-<summary><strong>Inside the boot packet</strong> · example JSON CLI response</summary>
+<summary><strong>Inside the boot &amp; brief contract</strong> · example JSON CLI response</summary>
 
 ```json
 {
@@ -28,7 +45,7 @@ engram recall verify_blob
   "ok": true,
   "data": {
     "snapshot": "7d1424093163d5ac5fe49ee4e6e6fea22e35db28f769a42a6db542a36d49be81",
-    "asOf": "2026-11-26T12:00:00Z",
+    "asOf": "2026-11-29T12:00:00Z",
     "hot": [
       {
         "id": "D17",
@@ -44,68 +61,110 @@ engram recall verify_blob
 }
 ```
 
-Illustrative data, formatted for reading. The v1 contract uses compact JSON for both CLI and stdio MCP. The `cl100k_base` reference-token budget includes the envelope, not just the text inside `hot`.
+Illustrative data, formatted for reading. Both CLI and stdio MCP share the same compact JSON `RequestV1` envelope with strict `cl100k_base` token budgets.
 
 </details>
 
+---
+
 ## What survives a session
 
-### Decisions, with history
+### Decisions, with verifiable history
 
-Each commit names its parent. Rollback appends a new snapshot rather than erasing the intervening work. Search the decisions at a particular snapshot, or let `boot` select recent, relevant entries.
+Each commit names its parent and chains into a SHA-256 Merkle ledger (`engram check` verifies SQLite integrity, foreign keys, FTS5, and every snapshot hash). Rollback appends a new snapshot rather than erasing history.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/history-dark.svg">
   <img src="assets/readme/history-light.svg" alt="Snapshots A, B and C, then R. Rolling back to A adds R, which restores what was known at A. Nothing is erased and the files stay at version 3." width="100%">
 </picture>
 
-### Memories that cool
+### Memories that cool (and rules that stay scoped)
 
-Not everything stays worth reading. Each kind of memory loses half its heat on its own schedule, and `boot` leaves out anything below 32. Cooling changes what gets sent, never what is stored: `memory_search` still finds it. Pinned constraints never cool, and they are always in the packet.
+Not everything stays worth reading. Each memory kind loses half its heat on its own schedule, and `boot` omits entries below heat `32` while keeping them searchable via `memory-search`. Global pinned invariants never cool; **path-scoped invariants (`--scope <prefix>`)** stay out of global `boot` noise and load automatically in `resume` and `brief` only when a story touches those paths.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/cooling-dark.svg">
   <img src="assets/readme/cooling-light.svg" alt="Heat over 120 days. A file pointer halves every 2 days, an open blocker every 7, a finding every 14, a decision every 30 and an invariant every 90. A pinned memory never cools." width="100%">
 </picture>
 
-### Stories, with dependencies
+### Stories, dependencies, and fenced leases
 
-`ready` answers *what is unblocked?* A live claim answers *who is working on it?* A claim survives the end of a turn while an agent waits for your reply. The agent can hand it off explicitly or release it when the session ends. If heartbeats stop, the lease expires without marking the story done. Use `claims` for current holders and `activity` for transitions.
+`ready` answers *what is unblocked?* A fenced claim answers *who owns it right now?* Claims survive across turns while an agent works, renew via `heartbeat`, release cleanly or revoke atomically on `commit`, and expire automatically without marking work done if a worker dies.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/claims-dark.svg">
   <img src="assets/readme/claims-light.svg" alt="An agent claims story S42 with fence 81 and dies. Ninety seconds after its last heartbeat the claim is stale. A second agent claims it with fence 94, and the first agent's late release is refused." width="100%">
 </picture>
 
-### Code, by reference
+### Code by verified reference, across every harness
 
-Tree-sitter extracts declarations; SQLite FTS5 makes them searchable. Results point to a path, signature, blob and line span instead of dumping a file. If engram can’t verify a hit against the working bytes, it omits it and reports incomplete coverage.
+In-process `gix` + `tree-sitter` indexes declarations and call sites into SQLite FTS5 (`4,593` files in `5.88 s` cold, `0.47 s` median warm on a 40-crate Rust workspace). Claude Code, Codex, Pi, Antigravity, and CI all share the exact same **JSON CLI and stdio MCP** interface; linked Git worktrees share one ledger while keeping isolated code caches.
 
-### One contract for every harness
+---
 
-Claude Code, Codex, Pi, Gemini and CI use the same **JSON CLI or stdio MCP contract**. Linked worktrees share project decisions and tickets across branches; `boot --story` or `--epic` narrows the handoff. Each worktree indexes only its own files. The headless v1.0 targets Linux, Windows and macOS.
+## Measured benchmarks (`v1.0` → `v1.4`)
 
-## What would count as a win?
+Measured on an isolated 40-crate Rust monorepo (`4,593` indexed files, `engram 1.4.0` commit `0f55958`), comparing Engram against a written handoff note and starting from scratch across three models:
 
-The design target is **about 420 tokens to resume correctly**, versus **about 14,000 for a conventional handoff**. Neither figure is a measured result.
+| Release | Workflow tested | Model & runs | Engram | Written handoff | Start from scratch | Engram pass & time |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| **v1.4** | `brief` + `scopePaths` (drift + domain rules) | Qwen 4 Max (`pi`, 27 runs) | **6,150 tok** | 16,965 tok | 19,440 tok | **9/9 · 11.09 s** |
+| **v1.4** | `brief` + `scopePaths` (drift + domain rules) | DeepSeek v4.1 Flash (`pi`, 27 runs) | **18,498 tok** | 27,350 tok | 38,150 tok | **9/9 · 11.21 s** |
+| **v1.4** | `brief` + `scopePaths` (drift + domain rules) | Gemini 4 Neon Medium (`agy`, 9 runs) | **45,592 tok** | 67,266 tok | 71,738 tok | **3/3 · 24.79 s** |
+| **v1.3** | `resume` (live file drift + check staleness) | DeepSeek v4.1 Flash (`pi`, 27 runs) | **10,479 tok** | 52,096 tok | 45,313 tok | **9/9 · 9.10 s** |
+| **v1.0** | `boot` + `recall` (static orientation, no drift) | DeepSeek v4.1 Flash (`pi`, 27 runs) | 25,060 tok | **14,812 tok** | 230,617 tok | 7/9 literal · 12.36 s |
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/target-dark.svg">
-  <img src="assets/readme/target-light.svg" alt="Hypothesis, not measured: about 14,000 tokens for a normal handoff, about 420 with engram, drawn to scale." width="100%">
-</picture>
+- **Indexing & command latency (`v1.4.0`):** `5.88 s` first index (empty cache), `0.47 s` median repeat index (unchanged checkout), `31.0 ms` median `engram brief --story ID`.
+- **Honest scope note:** When no freshness check or scoped rule lookup is needed (like the static `v1.0` baseline), a freshly written handoff can still be cheaper and faster. Once files drift, dependencies close, or domain rules grow, `engram resume` and `engram brief` cut median prompt tokens by **36%–80%** and eliminate exploration timeouts.
 
-A small first reply doesn’t prove anything if the agent spends the next ten calls recovering missing context. Using checkpoints from Navo and the rest of the suite, the benchmark counts those reads, the cost of creating and maintaining memory, and whether the resulting change passes the same acceptance tests. It compares a normal handoff, unaided rediscovery, and direct engram retrieval. Only sanitized numeric counters may be published, never code, paths or secrets. [Read the benchmark protocol →](docs/ARCHITECTURE.md#benchmark-test-the-resume-claim-separately-from-the-cost-claim)
+Explore the interactive Pareto frontier and full progression at [engram.erzago.duckdns.org/#benchmarks](https://engram.erzago.duckdns.org/#benchmarks) or read the complete logs in [docs/BENCHMARK-REPORT.md](docs/BENCHMARK-REPORT.md).
 
-## Build sequence
+---
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/road-dark.svg">
-  <img src="assets/readme/road-light.svg" alt="Four stops: v0.1 Remember, v0.2 Coordinate, v0.3 Locate, v1.0 Hand off. All are drawn cold because none is built." width="100%">
-</picture>
+## Quick start
 
-1. **v0.1 · Remember.** Append-only snapshots, rollback, decay and bounded boot packets.
-2. **v0.2 · Coordinate.** Epics, stories, cycle rejection and the ready queue.
-3. **v0.3 · Locate.** Verified symbol outlines. Target: a warm refresh of a file ≤64 KiB in **under 50 ms at p95** on the owner’s Linux NVMe host with 2–4 agents. Report cold CLI latency separately.
-4. **v1.0 · Hand off.** Headless CLI and stdio MCP for memory, tickets and activity. A separate web UI follows after v1, using the same read APIs.
+```sh
+cargo build --release
+engram init
+engram index --all
 
-[Architecture and trade-offs](docs/ARCHITECTURE.md) · [Roadmap](docs/ROADMAP.md) · [Original Project RECON notes](docs/archive/recon/README.md)
+# Orient a fresh session
+engram boot
+
+# Save a scoped invariant for one subsystem
+engram remember --kind invariant --title "Atomic NTFS replace" \
+  --text "Use ReplaceFileW to preserve ADS and explicit DACLs." \
+  --scope crates/my-fs/ --pin
+
+# Resume or delegate a story with live drift & check staleness
+engram resume --story S42
+engram brief --story S42 --markdown
+
+# Verify ledger integrity
+engram check
+```
+
+---
+
+## What we want to build next
+
+What started as a weekend experiment to stop agents from forgetting yesterday’s decisions is now our daily memory layer:
+
+- **Shipped (`v1.0` → `v1.4`):** Merkle-verified SQLite ledger, cooling boot packets, fenced multi-agent leases, `gix` + `tree-sitter` live symbol index, `engram resume` drift & check staleness, path-scoped invariants (`scopePaths`), `engram brief` subagent packets, and a live telemetry showcase.
+- **Next (`v1.5+`):**
+  - **Explicit cross-repo links** — declare concrete contracts between repositories (*"this client depends on that API schema"*) while keeping each repo’s ledger and permissions independent.
+  - **Executable proof hooks** — tie verification records directly to commands, exit codes, and platform matrices (`Linux pass, Windows untested`) so stale checks surface automatically.
+  - **Native Windows & macOS runtime verification** — close the remaining untested platform edge cases on real hardware.
+  - **Richer multi-harness orchestration** — tighter adapters for parallel workers sharing one ledger across branches and models.
+
+<details>
+<summary><code>HEAD -> ?</code> · <em>After v1.5…</em></summary>
+
+> First we taught coding agents how to remember. Then we taught them how to notice when reality drifted behind their back.  
+> **Who knows what we will do after.** *(Probably still in Rust, still local-first, and still allergic to unnecessary daemons.)*
+
+</details>
+
+---
+
+[Live Showcase](https://engram.erzago.duckdns.org/) · [Architecture](docs/ARCHITECTURE.md) · [Benchmark Report](docs/BENCHMARK-REPORT.md) · [Roadmap](docs/ROADMAP.md) · [Original RECON notes](docs/archive/recon/README.md)
