@@ -39,9 +39,10 @@ export function BenchmarksAct({ overview }: BenchmarksActProps) {
           Resuming work with Engram
         </h2>
         <p className="bench-lead">
-          Across 27 runs on one Rust monorepo, Engram used 89% fewer prompt tokens than starting
-          from scratch. A freshly written handoff used the fewest tokens and was the fastest way to
-          resume.
+          Across 27 drift-aware resume runs on one Rust monorepo, Engram 1.3 (
+          <code className="mono">engram resume</code>) used 77% fewer prompt tokens than starting
+          from scratch and 80% fewer than re-verifying a written handoff. When no freshness check is
+          needed, a freshly written handoff can still be cheaper.
         </p>
       </header>
 
@@ -101,17 +102,22 @@ export function BenchmarksAct({ overview }: BenchmarksActProps) {
             <ul className="bench-details__list">
               <li>
                 Single 40-crate Rust monorepo and single model (
-                <code className="mono">deepseek-v4.1-flash-1017</code>). The experiment used Engram
-                v1.0.
-              </li>
-              <li>3 distinct tasks × 3 methods × 3 repeats = 27 runs.</li>
-              <li>
-                Literal pass score: Engram 7/9, fresh written handoff 6/9, start from scratch 5/9.
-                The written handoff answered 9/9 correctly semantically. Two no-memory runs hit the
-                90 s timeout.
+                <code className="mono">deepseek-v4.1-flash-1017</code>,{" "}
+                <code className="mono">--thinking max</code>). Measured on Engram 1.3.0 (
+                <code className="mono">4a28ecc</code>, 2026-11-29).
               </li>
               <li>
-                Full methodology, token definitions, and per-run tables:{" "}
+                3 distinct drift-aware resume tasks × 3 methods × 3 repeats = 27 runs (120 s limit):
+                unrelated commit, uncommitted local edit + dependency change, and clean symbol
+                lookup.
+              </li>
+              <li>
+                Pass score: Engram 9/9 (0 timeouts), written handoff 9/9 (0 timeouts; spent extra
+                tool calls checking whether the note had drifted), start from scratch 7/9 (2
+                timeouts on the uncommitted-edit task).
+              </li>
+              <li>
+                Full methodology, per-task medians, and historical v1.0 comparison:{" "}
                 <a
                   href={BENCHMARK_REPORT_URL}
                   target="_blank"
