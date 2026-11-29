@@ -275,3 +275,48 @@ Each release evaluated a progressively harder workflow matching what shipped in 
 | **v1.4** | `brief` + `scopePaths` (drift + scoped domain rules) | DeepSeek v4.1 Flash (27 runs) | **18,498** | 27,350 | 38,150 | 9/9 · 11.21 s |
 | **v1.4** | `brief` + `scopePaths` (drift + scoped domain rules) | Gemini 4 Neon Medium (9 runs, `agy`) | **45,592** | 67,266 | 71,738 | 3/3 · 24.79 s |
 
+---
+
+## 9. Identical-Task Ablation: `v1.0 (boot)` vs `v1.3 (resume)` vs `v1.4 (brief)` Across Three Models (105 Paired Runs, 2026-11-29)
+
+Because Sections 3 (`v1.0`), 7 (`v1.3`), and 8 (`v1.4`) each tested the progressively harder workflow shipped in that release, we ran a strict **apples-to-apples 5-arm ablation** on the **exact same three scenarios, exact same isolated Navo `de3b0386` worktree, exact same 10 seeded invariants (2 global + 8 path-scoped), and exact same binary (`engram 1.4.0`, `0f55958`)** across all three models (`105` total runs: `45` Qwen 4 Max, `45` DeepSeek v4.1 Flash, `15` Gemini 4 Neon Medium):
+
+- **Start from scratch:** No handoff, no Engram CLI; inspect files and git directly.
+- **Written handoff:** Fresh prose handoff note; verify freshness and find the crate's scoped rule manually.
+- **v1.0 workflow (`boot` + `recall`):** Restricted to `engram --read-only boot --story <ID>`, `memory-search`, `outline`/`recall` (no `resume` or `brief`).
+- **v1.3 workflow (`resume`):** Restricted to `engram --read-only resume --story <ID>` + `outline`/`recall` (no `brief`).
+- **v1.4 workflow (`brief` + `scopePaths`):** Full `engram --read-only brief --story <ID>` + `outline`/`recall`.
+
+### 9.1 Overall Medians on Identical Tasks (All 3 Models)
+
+| Model & harness | Start from scratch | Written handoff | v1.0 (`boot`) | v1.3 (`resume`) | v1.4 (`brief`) | v1.0 → v1.4 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Qwen 4 Max** (`pi`, 45 runs) | 19,440 tok · 25.4 s (`9/9`) | 16,965 tok · 22.6 s (`9/9`) | 48,545 tok · 88.5 s (`8/9`, 1 timeout) | 22,231 tok · 26.5 s (`9/9`) | **6,150 tok · 11.1 s (`9/9`)** | **−87% tok · 8.0× faster** |
+| **DeepSeek v4.1 Flash** (`pi`, 45 runs) | 38,150 tok · 15.9 s (`8/9`, 1 timeout) | 27,350 tok · 17.8 s (`9/9`) | 73,417 tok · 37.3 s (`9/9`) | 34,972 tok · 19.7 s (`9/9`) | **18,498 tok · 11.2 s (`9/9`)** | **−75% tok · 3.3× faster** |
+| **Gemini 4 Neon Medium** (`agy`, 15 runs) | 71,738 tok · 28.8 s (`3/3`) | 67,266 tok · 31.9 s (`3/3`) | 69,611 tok · 41.4 s (`3/3`) | 46,579 tok · 21.0 s (`3/3`) | **45,592 tok · 24.8 s (`3/3`)** | **−35% tok · 8 → 2 calls** |
+
+### 9.2 Tool Calls & Uncached Input Progression (`v1.0` → `v1.3` → `v1.4`)
+
+| Model | Median tool calls (`v1.0` → `v1.3` → `v1.4`) | Median uncached input (`v1.0` → `v1.3` → `v1.4`) |
+| --- | --- | --- |
+| **Qwen 4 Max** | `16` → `8` → **`4`** | `11,946` → `5,079` → **`2,097`** |
+| **DeepSeek v4.1 Flash** | `22` → `11` → **`9`** | `12,204` → `6,172` → **`4,544`** |
+| **Gemini 4 Neon Medium** (`agy`) | `8` → `2` → **`2`** | `24,145` → **`10,434`** → `19,947` |
+
+### 9.3 Per-Scenario Medians (`v1.0` vs `v1.3` vs `v1.4` on Identical Tasks)
+
+| Model & Scenario | v1.0 (`boot`) | v1.3 (`resume`) | v1.4 (`brief`) |
+| --- | ---: | ---: | ---: |
+| **Qwen 4 Max** · Unrelated commit & scoped rule | 41,050 tok · 45.0 s | 32,112 tok · 32.0 s | **6,150 tok · 11.1 s** |
+| **Qwen 4 Max** · Stale verification & dep change | 134,915 tok · 95.2 s (`2/3`) | 11,439 tok · 18.5 s | **3,102 tok · 7.0 s** |
+| **Qwen 4 Max** · Clean code lookup & rule | 246,091 tok · 100.8 s | 26,166 tok · 27.2 s | **6,836 tok · 12.8 s** |
+| **DeepSeek v4.1 Flash** · Unrelated commit & scoped rule | 47,350 tok · 27.0 s | 38,440 tok · 23.5 s | **33,167 tok · 18.9 s** |
+| **DeepSeek v4.1 Flash** · Stale verification & dep change | 137,428 tok · 58.8 s | 22,219 tok · 15.0 s | **14,555 tok · 11.1 s** |
+| **DeepSeek v4.1 Flash** · Clean code lookup & rule | 43,368 tok · 21.9 s | 89,566 tok · 30.9 s | **21,168 tok · 13.9 s** |
+| **Gemini 4 Neon Medium** · Unrelated commit & scoped rule | 66,599 tok · 41.4 s | 46,579 tok · 31.0 s | **45,592 tok · 32.6 s** |
+| **Gemini 4 Neon Medium** · Stale verification & dep change | 69,611 tok · 49.8 s | 29,742 tok · 15.3 s | **29,617 tok · 16.0 s** |
+| **Gemini 4 Neon Medium** · Clean code lookup & rule | 84,467 tok · 36.4 s | 50,381 tok · 21.0 s | **49,931 tok · 24.8 s** |
+
+**Key scientific takeaway:** On identical drift + scoped-rule workloads, `v1.0 (boot)` was slower and more expensive than a written handoff because agents still had to inspect git state and search rules manually (`16–22` tool calls). Adding live drift detection in `v1.3 (resume)` cut tokens by **33%–54%** across every model, and adding structured scoped delegation packets in `v1.4 (brief)` cut tokens by a further **47%–72%** on Qwen 4 Max and DeepSeek (and won every single scenario on Qwen 4 Max and Gemini 4 Neon Medium).
+
+

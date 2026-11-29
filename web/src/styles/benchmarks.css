@@ -156,6 +156,11 @@
   background: var(--accent);
 }
 
+.bench-bar-fill--prior {
+  background: var(--accent);
+  opacity: 0.42;
+}
+
 .bench-bar-fill--neutral {
   background: var(--heat-0);
 }

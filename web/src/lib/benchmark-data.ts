@@ -1,16 +1,17 @@
 /**
- * Measured resume-experiment, multi-model v1.4, Pareto frontier, and indexing data for `#benchmarks`.
- * Preserves v1.0, v1.3, and v1.4 (Qwen 4 Max, DeepSeek v4.1 Flash, Gemini 4 Neon Medium) datasets
- * with plain generalized scenario descriptions, strict 0-based linear scaling, and mathematical
- * Pareto frontier computation. Pure data & math; zero React or DOM imports.
+ * Apples-to-apples identical-task ablation (`v1.0 boot` vs `v1.3 resume` vs `v1.4 brief` vs
+ * Written Handoff vs Start from Scratch across 105 runs on 3 models) plus preserved historical
+ * `v1.0` static baseline and `v1.4.0` indexing timings. Pure data & math; zero React/DOM imports.
  */
+
+export type BarKind = "engram-latest" | "engram-prior" | "baseline";
 
 export type ResumeSessionBar = {
   readonly id: string;
   readonly label: string;
   readonly tokens: number;
   readonly medianSeconds: number;
-  readonly isEngram: boolean;
+  readonly kind: BarKind;
 };
 
 export type BenchmarkScenario = {
@@ -20,7 +21,7 @@ export type BenchmarkScenario = {
   readonly requirement: string;
 };
 
-export type ParetoArm = "engram" | "handoff" | "scratch";
+export type ParetoArm = "engram-v14" | "engram-v13" | "engram-v10" | "handoff" | "scratch";
 
 export type LabelAnchor = "tr" | "br" | "tl" | "bl";
 
@@ -36,30 +37,35 @@ export type ParetoPoint = {
   readonly labelPos?: LabelAnchor;
 };
 
-export type BenchmarkReleaseId =
-  | "v1.4-qwen4"
-  | "v1.4-deepseek"
-  | "v1.4-neon"
-  | "v1.3-deepseek"
-  | "v1.0-deepseek";
+export type ModelTrajectory = {
+  readonly id: string;
+  readonly modelLabel: string;
+  readonly pointIds: readonly [string, string, string];
+};
 
-export type BenchmarkExperiment = {
-  readonly id: BenchmarkReleaseId;
-  readonly tabLabel: string;
-  readonly release: string;
-  readonly command: string;
-  readonly scopeNote: string;
-  readonly model: string;
-  readonly harness: string;
+export type BenchmarkDatasetId = "qwen4" | "deepseek" | "neon" | "v1.0-static";
+
+export type IdenticalTaskRow = {
+  readonly id: Exclude<BenchmarkDatasetId, "v1.0-static">;
+  readonly modelLabel: string;
+  readonly harnessNote: string;
   readonly runsCount: number;
-  readonly commit: string;
-  readonly date: string;
+  readonly scratchTokens: number;
+  readonly handoffTokens: number;
+  readonly v10Tokens: number;
+  readonly v13Tokens: number;
+  readonly v14Tokens: number;
+  readonly v14PassAndTime: string;
+  readonly v10ToV14Delta: string;
+};
+
+export type BenchmarkDataset = {
+  readonly id: BenchmarkDatasetId;
+  readonly tabLabel: string;
+  readonly subtitle: string;
+  readonly isIdenticalSuite: boolean;
   readonly bars: readonly ResumeSessionBar[];
   readonly medianTimeSummary: string;
-  readonly engramTokens: number;
-  readonly handoffTokens: number;
-  readonly scratchTokens: number;
-  readonly engramPassAndTime: string;
   readonly scenarios: readonly BenchmarkScenario[];
   readonly paretoPoints: readonly ParetoPoint[];
   readonly paretoCaption: string;
@@ -80,80 +86,53 @@ function bar(
   label: string,
   tokens: number,
   medianSeconds: number,
-  isEngram = false,
+  kind: BarKind = "baseline",
 ): ResumeSessionBar {
-  return { id, label, tokens, medianSeconds, isEngram };
+  return { id, label, tokens, medianSeconds, kind };
 }
 
 function pt(
   id: string,
   arm: ParetoArm,
+  label: string,
   shortLabel: string,
-  scenario: BenchmarkScenario,
+  scenarioName: string,
   tokens: number,
   wallSeconds: number,
   passText: string,
+  labelPos?: LabelAnchor,
 ): ParetoPoint {
-  const prefix = arm === "engram" ? "Engram" : arm === "handoff" ? "Handoff" : "Scratch";
-  return {
-    id,
-    arm,
-    shortLabel,
-    scenarioName: scenario.name,
-    label: `${prefix} · ${scenario.shortLabel}`,
-    tokens,
-    wallSeconds,
-    passText,
-  };
+  return labelPos
+    ? { id, arm, label, shortLabel, scenarioName, tokens, wallSeconds, passText, labelPos }
+    : { id, arm, label, shortLabel, scenarioName, tokens, wallSeconds, passText };
 }
 
-const V14_UNRELATED: BenchmarkScenario = {
-  id: "unrelated-commit",
-  name: "Unrelated commit check & scoped rule",
-  shortLabel: "Unrelated commit",
-  requirement:
-    "A teammate committed an unrelated file after handoff. Confirm whether the target file changed, check whether the UI verification is still untested, and return the exact domain rule scoped to that crate.",
-};
-const V14_DRIFT: BenchmarkScenario = {
-  id: "stale-check-dep",
-  name: "Stale verification & dependency change",
-  shortLabel: "Drift + dep change",
-  requirement:
-    "The target file was edited locally without committing and an upstream dependency moved from in-progress to done. Determine whether the prior passing test is still valid, report the dependency's current state, and return the crate's domain rule.",
-};
-const V14_CLEAN: BenchmarkScenario = {
-  id: "clean-lookup",
-  name: "Clean code lookup & rule check",
-  shortLabel: "Clean code lookup",
-  requirement:
-    "Nothing changed since handoff. Locate the exact function name and line number matching a specific SQL filter bug, confirm zero file drift, and return the domain rule scoped to that crate.",
-};
-const V14_SCENARIOS: readonly BenchmarkScenario[] = [V14_UNRELATED, V14_DRIFT, V14_CLEAN];
+/** Exact three scenarios shared identically by all 5 methods across all 3 models (105 runs). */
+export const IDENTICAL_SCENARIOS: readonly BenchmarkScenario[] = [
+  {
+    id: "unrelated-commit",
+    name: "Unrelated commit check & scoped rule",
+    shortLabel: "Unrelated commit",
+    requirement:
+      "A teammate committed an unrelated file after handoff. Confirm whether the target file changed, check whether the UI verification is still untested, and return the exact domain rule scoped to that crate.",
+  },
+  {
+    id: "stale-check-dep",
+    name: "Stale verification & dependency change",
+    shortLabel: "Drift + dep change",
+    requirement:
+      "The target file was edited locally without committing and an upstream dependency moved from in-progress to done. Determine whether the prior passing test is still valid, report the dependency's current state, and return the crate's domain rule.",
+  },
+  {
+    id: "clean-lookup",
+    name: "Clean code lookup & rule check",
+    shortLabel: "Clean code lookup",
+    requirement:
+      "Nothing changed since handoff. Locate the exact function name and line number matching a specific SQL filter bug, confirm zero file drift, and return the domain rule scoped to that crate.",
+  },
+];
 
-const V13_UNRELATED: BenchmarkScenario = {
-  id: "unrelated-commit",
-  name: "Unrelated commit check",
-  shortLabel: "Unrelated commit",
-  requirement:
-    "An unrelated file was committed after handoff. Verify that the story's tracked file did not change and report that the GUI verification check is still untested.",
-};
-const V13_DRIFT: BenchmarkScenario = {
-  id: "stale-check-dep",
-  name: "Silent local edit & dependency transition",
-  shortLabel: "Drift + dep change",
-  requirement:
-    "The tracked source file was modified locally without committing and the upstream dependency moved to done. Detect that the prior passing unit check is now stale and report the updated dependency state.",
-};
-const V13_CLEAN: BenchmarkScenario = {
-  id: "clean-lookup",
-  name: "Clean resume & symbol line lookup",
-  shortLabel: "Clean code lookup",
-  requirement:
-    "Nothing changed since handoff. Confirm the file matches its handoff baseline and return the exact function name and line number for the target query.",
-};
-const V13_SCENARIOS: readonly BenchmarkScenario[] = [V13_UNRELATED, V13_DRIFT, V13_CLEAN];
-
-const V10_SCENARIOS: readonly BenchmarkScenario[] = [
+const V10_STATIC_SCENARIOS: readonly BenchmarkScenario[] = [
   {
     id: "decisions-status",
     name: "Prior architectural decisions & wave status",
@@ -177,304 +156,480 @@ const V10_SCENARIOS: readonly BenchmarkScenario[] = [
   },
 ];
 
-const V10_OVERALL: BenchmarkScenario = {
-  id: "v10-overall",
-  name: "Overall median across 3 static orientation tasks",
-  shortLabel: "Static orientation",
-  requirement: "Overall arm medians across all 27 baseline v1.0 runs.",
-};
-
-const QWEN4_V14_EXPERIMENT: BenchmarkExperiment = {
-  id: "v1.4-qwen4",
-  tabLabel: "v1.4 · Qwen 4 Max",
-  release: "v1.4",
-  command: "brief + scopePaths",
-  scopeNote: "Drift + scoped domain rules",
-  model: "qwen4-max",
-  harness: "pi (--thinking max)",
-  runsCount: 27,
-  commit: "0f55958",
-  date: "2026-11-29",
-  engramTokens: 6_150,
-  handoffTokens: 16_965,
-  scratchTokens: 19_440,
-  engramPassAndTime: "9/9 · 11.09 s",
-  scenarios: V14_SCENARIOS,
+const QWEN4_DATASET: BenchmarkDataset = {
+  id: "qwen4",
+  tabLabel: "Qwen 4 Max · 45 runs",
+  subtitle: "Identical 3 scenarios · 5 methods × 3 repeats · pi (--thinking max) · 0f55958",
+  isIdenticalSuite: true,
+  scenarios: IDENTICAL_SCENARIOS,
   bars: [
-    bar("engram-cli", "Engram CLI (brief)", 6_150, 11.09, true),
-    bar("written-handoff", "Written handoff", 16_965, 22.63),
-    bar("from-scratch", "Start from scratch", 19_440, 25.41),
+    bar("v14-brief", "Engram v1.4 (brief)", 6_150, 11.09, "engram-latest"),
+    bar("handoff", "Written handoff", 16_965, 22.63, "baseline"),
+    bar("scratch", "Start from scratch", 19_440, 25.41, "baseline"),
+    bar("v13-resume", "Engram v1.3 (resume)", 22_231, 26.53, "engram-prior"),
+    bar("v10-boot", "Engram v1.0 (boot)", 48_545, 88.52, "engram-prior"),
   ],
   medianTimeSummary:
-    "Median time to answer: 11.09 s with Engram, 22.63 s with a written handoff, 25.41 s from scratch.",
+    "Median wall time: 11.09 s with v1.4 (brief), 22.63 s written handoff, 25.41 s from scratch, 26.53 s v1.3 (resume), 88.52 s v1.0 (boot).",
   paretoPoints: [
-    pt("q4-c-t2", "engram", "Engram (Drift+dep)", V14_DRIFT, 3_102, 6.99, "3/3 pass"),
-    pt("q4-c-t1", "engram", "Engram (Unrelated)", V14_UNRELATED, 6_150, 11.09, "3/3 pass"),
-    pt("q4-c-t3", "engram", "Engram (Clean)", V14_CLEAN, 6_836, 12.81, "3/3 pass"),
-    pt("q4-a-t1", "handoff", "Handoff (Unrelated)", V14_UNRELATED, 12_185, 16.14, "3/3 pass"),
-    pt("q4-a-t3", "handoff", "Handoff (Clean)", V14_CLEAN, 13_394, 21.61, "3/3 pass"),
-    pt("q4-a-t2", "handoff", "Handoff (Drift+dep)", V14_DRIFT, 49_573, 38.58, "3/3 pass"),
-    pt("q4-b-t3", "scratch", "Scratch (Clean)", V14_CLEAN, 10_406, 20.98, "3/3 pass"),
-    pt("q4-b-t1", "scratch", "Scratch (Unrelated)", V14_UNRELATED, 16_070, 21.82, "3/3 pass"),
-    pt("q4-b-t2", "scratch", "Scratch (Drift+dep)", V14_DRIFT, 25_531, 33.22, "3/3 pass"),
+    pt(
+      "q4-v14",
+      "engram-v14",
+      "Engram v1.4 (brief)",
+      "v1.4 brief",
+      "All 3 scenarios (9 runs)",
+      6_150,
+      11.09,
+      "9/9 · 4 calls",
+      "tr",
+    ),
+    pt(
+      "q4-hand",
+      "handoff",
+      "Written handoff",
+      "Handoff",
+      "All 3 scenarios (9 runs)",
+      16_965,
+      22.63,
+      "9/9 · 8 calls",
+      "br",
+    ),
+    pt(
+      "q4-scr",
+      "scratch",
+      "Start from scratch",
+      "Scratch",
+      "All 3 scenarios (9 runs)",
+      19_440,
+      25.41,
+      "9/9 · 9 calls",
+      "tl",
+    ),
+    pt(
+      "q4-v13",
+      "engram-v13",
+      "Engram v1.3 (resume)",
+      "v1.3 resume",
+      "All 3 scenarios (9 runs)",
+      22_231,
+      26.53,
+      "9/9 · 8 calls",
+      "tr",
+    ),
+    pt(
+      "q4-v10",
+      "engram-v10",
+      "Engram v1.0 (boot)",
+      "v1.0 boot",
+      "All 3 scenarios (9 runs)",
+      48_545,
+      88.52,
+      "8/9 · 1 timeout",
+      "tl",
+    ),
   ],
   paretoCaption:
-    "Every scenario median on Qwen 4 Max (3 scenarios × 3 methods). Engram dominates all three tasks, occupying the bottom-left Pareto frontier (lowest tokens and lowest latency).",
+    "All 5 workflows on Qwen 4 Max across identical scenarios. v1.0 boot (48.5k tok, 88.5 s, 1 timeout) drops by 54% in v1.3 resume (22.2k) and by 87% in v1.4 brief (6.15k, 11.1 s), dominating every baseline.",
   methodologyBullets: [
-    "Single 40-crate Rust monorepo and single model (qwen4-max, --thinking max via pi). Measured on Engram 1.4.0 (0f55958, 2026-11-29).",
-    "3 scoped-brief & drift scenarios × 3 methods × 3 repeats = 27 runs (120 s limit), with 10 seeded invariants (2 global + 8 path-scoped).",
-    "Pass score: 9/9 across all three methods (0 timeouts). Engram won all three scenarios individually.",
-    "boot --budget 600 succeeded with all 10 rules seeded (7 unrelated domain rules excluded automatically per story).",
+    "Single 40-crate Rust monorepo (4,593 files) and single model (qwen4-max, --thinking max via pi) on Engram 1.4.0 (0f55958, 2026-11-29).",
+    "Exact same 3 drift + scoped-rule scenarios × 5 methods × 3 repeats = 45 paired runs (120 s limit, 10 seeded invariants: 2 global + 8 path-scoped).",
+    "Pass score: 9/9 on v1.4 brief, v1.3 resume, written handoff, and start from scratch; 8/9 (1 timeout) on v1.0 boot.",
+    "v1.4 brief won every scenario individually (6,150 / 3,102 / 6,836 tokens) and passed boot --budget 600 with all 10 rules seeded.",
   ],
 };
 
-/** All measured resume experiments from v1.0 through v1.4, each ordered ascending by prompt tokens. */
-export const BENCHMARK_EXPERIMENTS: readonly BenchmarkExperiment[] = [
-  QWEN4_V14_EXPERIMENT,
+const DEEPSEEK_DATASET: BenchmarkDataset = {
+  id: "deepseek",
+  tabLabel: "DeepSeek v4.1 · 45 runs",
+  subtitle: "Identical 3 scenarios · 5 methods × 3 repeats · pi (--thinking max) · 0f55958",
+  isIdenticalSuite: true,
+  scenarios: IDENTICAL_SCENARIOS,
+  bars: [
+    bar("v14-brief", "Engram v1.4 (brief)", 18_498, 11.21, "engram-latest"),
+    bar("handoff", "Written handoff", 27_350, 17.78, "baseline"),
+    bar("v13-resume", "Engram v1.3 (resume)", 34_972, 19.67, "engram-prior"),
+    bar("scratch", "Start from scratch", 38_150, 15.85, "baseline"),
+    bar("v10-boot", "Engram v1.0 (boot)", 73_417, 37.31, "engram-prior"),
+  ],
+  medianTimeSummary:
+    "Median wall time: 11.21 s with v1.4 (brief), 15.85 s from scratch, 17.78 s written handoff, 19.67 s v1.3 (resume), 37.31 s v1.0 (boot).",
+  paretoPoints: [
+    pt(
+      "ds-v14",
+      "engram-v14",
+      "Engram v1.4 (brief)",
+      "v1.4 brief",
+      "All 3 scenarios (9 runs)",
+      18_498,
+      11.21,
+      "9/9 · 9 calls",
+      "br",
+    ),
+    pt(
+      "ds-hand",
+      "handoff",
+      "Written handoff",
+      "Handoff",
+      "All 3 scenarios (9 runs)",
+      27_350,
+      17.78,
+      "9/9 · 14 calls",
+      "tl",
+    ),
+    pt(
+      "ds-v13",
+      "engram-v13",
+      "Engram v1.3 (resume)",
+      "v1.3 resume",
+      "All 3 scenarios (9 runs)",
+      34_972,
+      19.67,
+      "9/9 · 11 calls",
+      "tr",
+    ),
+    pt(
+      "ds-scr",
+      "scratch",
+      "Start from scratch",
+      "Scratch",
+      "All 3 scenarios (9 runs)",
+      38_150,
+      15.85,
+      "8/9 · 1 timeout",
+      "br",
+    ),
+    pt(
+      "ds-v10",
+      "engram-v10",
+      "Engram v1.0 (boot)",
+      "v1.0 boot",
+      "All 3 scenarios (9 runs)",
+      73_417,
+      37.31,
+      "9/9 · 22 calls",
+      "tl",
+    ),
+  ],
+  paretoCaption:
+    "All 5 workflows on DeepSeek v4.1 Flash across identical scenarios. Tokens drop monotonically from 73.4k (v1.0 boot) → 35.0k (v1.3 resume, −52%) → 18.5k (v1.4 brief, −75%) while cutting wall time 3.3×.",
+  methodologyBullets: [
+    "Single 40-crate Rust monorepo (4,593 files) and single model (deepseek-v4.1-flash-1017, --thinking max via pi) on Engram 1.4.0 (0f55958, 2026-11-29).",
+    "Exact same 3 drift + scoped-rule scenarios × 5 methods × 3 repeats = 45 paired runs (120 s limit).",
+    "Pass score: 9/9 on v1.4 brief, v1.3 resume, v1.0 boot, and written handoff; 8/9 (1 timeout) on start from scratch.",
+    "On identical tasks, v1.4 brief cut tool calls from 22 (v1.0) → 11 (v1.3) → 9 (v1.4) and beat both written handoff (−32%) and scratch (−52%).",
+  ],
+};
+
+const NEON_DATASET: BenchmarkDataset = {
+  id: "neon",
+  tabLabel: "Neon Medium · 15 runs",
+  subtitle: "Identical 3 scenarios · 5 methods × 1 repeat · agy (1× quota) · 0f55958",
+  isIdenticalSuite: true,
+  scenarios: IDENTICAL_SCENARIOS,
+  bars: [
+    bar("v14-brief", "Engram v1.4 (brief)", 45_592, 24.79, "engram-latest"),
+    bar("v13-resume", "Engram v1.3 (resume)", 46_579, 21.03, "engram-prior"),
+    bar("handoff", "Written handoff", 67_266, 31.91, "baseline"),
+    bar("v10-boot", "Engram v1.0 (boot)", 69_611, 41.35, "engram-prior"),
+    bar("scratch", "Start from scratch", 71_738, 28.82, "baseline"),
+  ],
+  medianTimeSummary:
+    "Median wall time: 21.03 s with v1.3 (resume, 2 calls), 24.79 s v1.4 (brief, 2 calls), 28.82 s scratch (6 calls), 31.91 s handoff (5 calls), 41.35 s v1.0 (boot, 8 calls).",
+  paretoPoints: [
+    pt(
+      "n-v14",
+      "engram-v14",
+      "Engram v1.4 (brief)",
+      "v1.4 brief",
+      "All 3 scenarios (3 runs)",
+      45_592,
+      24.79,
+      "3/3 · 2 calls",
+      "tl",
+    ),
+    pt(
+      "n-v13",
+      "engram-v13",
+      "Engram v1.3 (resume)",
+      "v1.3 resume",
+      "All 3 scenarios (3 runs)",
+      46_579,
+      21.03,
+      "3/3 · 2 calls",
+      "br",
+    ),
+    pt(
+      "n-hand",
+      "handoff",
+      "Written handoff",
+      "Handoff",
+      "All 3 scenarios (3 runs)",
+      67_266,
+      31.91,
+      "3/3 · 5 calls",
+      "tl",
+    ),
+    pt(
+      "n-v10",
+      "engram-v10",
+      "Engram v1.0 (boot)",
+      "v1.0 boot",
+      "All 3 scenarios (3 runs)",
+      69_611,
+      41.35,
+      "3/3 · 8 calls",
+      "tl",
+    ),
+    pt(
+      "n-scr",
+      "scratch",
+      "Start from scratch",
+      "Scratch",
+      "All 3 scenarios (3 runs)",
+      71_738,
+      28.82,
+      "3/3 · 6 calls",
+      "bl",
+    ),
+  ],
+  paretoCaption:
+    "All 5 workflows on Gemini 4 Neon Medium via agy (~19k base system prompt per turn). Moving from v1.0 boot (8 calls, 69.6k tok) to v1.3 resume and v1.4 brief (2 calls, 45.6k–46.6k tok) moves both onto the Pareto frontier.",
+  methodologyBullets: [
+    "Single 40-crate Rust monorepo (4,593 files) on gemini-4-neon-medium via the Antigravity CLI (agy, no --agent flag) on Engram 1.4.0 (0f55958, 2026-11-29).",
+    "Exact same 3 drift + scoped-rule scenarios × 5 methods × 1 paired repeat = 15 runs (120 s limit).",
+    "Pass score: 3/3 across all five methods (0 timeouts). Both v1.4 brief and v1.3 resume dropped tool calls from 8 (v1.0) down to 2.",
+    "Absolute token totals include agy's ~19k workspace/tool system prompt per turn; on Drift + dep change, v1.4 brief finished in 1 tool call (29,617 tok, 16.0 s).",
+  ],
+};
+
+const V10_STATIC_DATASET: BenchmarkDataset = {
+  id: "v1.0-static",
+  tabLabel: "v1.0 static baseline · 27 runs",
+  subtitle:
+    "Historical static-orientation experiment (no drift or scoped rules) · DeepSeek · 2026-11-28",
+  isIdenticalSuite: false,
+  scenarios: V10_STATIC_SCENARIOS,
+  bars: [
+    bar("handoff", "Fresh written handoff", 14_812, 7.32, "baseline"),
+    bar("v10-engram", "Engram v1.0 (boot + recall)", 25_060, 12.36, "engram-latest"),
+    bar("scratch", "Start from scratch", 230_617, 47.3, "baseline"),
+  ],
+  medianTimeSummary:
+    "Median wall time: 7.32 s with a fresh written handoff, 12.36 s with Engram v1.0, 47.30 s from scratch.",
+  paretoPoints: [
+    pt(
+      "s10-hand",
+      "handoff",
+      "Fresh written handoff",
+      "Fresh handoff",
+      "3 static orientation tasks",
+      14_812,
+      7.32,
+      "6/9 lit (9/9 sem)",
+      "br",
+    ),
+    pt(
+      "s10-v10",
+      "engram-v10",
+      "Engram v1.0 (boot + recall)",
+      "Engram v1.0",
+      "3 static orientation tasks",
+      25_060,
+      12.36,
+      "7/9 lit · 0 timeout",
+      "tr",
+    ),
+    pt(
+      "s10-scr",
+      "scratch",
+      "Start from scratch",
+      "Start from scratch",
+      "3 static orientation tasks",
+      230_617,
+      47.3,
+      "5/9 (2 timeouts)",
+      "tl",
+    ),
+  ],
+  paretoCaption:
+    "Preserved original v1.0 static-orientation baseline (no drift checks). When a handoff note is guaranteed fresh, prose stayed cheaper than v1.0 while Engram cut 89% vs starting from scratch.",
+  methodologyBullets: [
+    "Historical baseline run on Engram v1.0 (2026-11-28) using deepseek-v4.1-flash-1017 via pi.",
+    "3 static codebase orientation tasks × 3 methods × 3 repeats = 27 runs (different, simpler task suite than the 105-run identical ablation).",
+    "Literal pass score: Engram 7/9, written handoff 6/9 (9/9 semantically correct), start from scratch 5/9 (2 timeouts).",
+    "Preserved here for full transparency alongside the 105-run identical-task ablation.",
+  ],
+};
+
+/** All interactive benchmark datasets (3 identical-task models + historical v1.0 static baseline). */
+export const BENCHMARK_DATASETS: readonly BenchmarkDataset[] = [
+  QWEN4_DATASET,
+  DEEPSEEK_DATASET,
+  NEON_DATASET,
+  V10_STATIC_DATASET,
+];
+
+/** Strict apples-to-apples progression table (exact same 3 scenarios across all 3 models). */
+export const IDENTICAL_TASK_ROWS: readonly IdenticalTaskRow[] = [
   {
-    id: "v1.4-deepseek",
-    tabLabel: "v1.4 · DeepSeek",
-    release: "v1.4",
-    command: "brief + scopePaths",
-    scopeNote: "Drift + scoped domain rules",
-    model: "deepseek-v4.1-flash-1017",
-    harness: "pi (--thinking max)",
-    runsCount: 27,
-    commit: "0f55958",
-    date: "2026-11-29",
-    engramTokens: 18_498,
-    handoffTokens: 27_350,
+    id: "qwen4",
+    modelLabel: "Qwen 4 Max",
+    harnessNote: "pi · 45 runs",
+    runsCount: 45,
+    scratchTokens: 19_440,
+    handoffTokens: 16_965,
+    v10Tokens: 48_545,
+    v13Tokens: 22_231,
+    v14Tokens: 6_150,
+    v14PassAndTime: "9/9 · 11.1 s",
+    v10ToV14Delta: "−87% · 8.0× faster",
+  },
+  {
+    id: "deepseek",
+    modelLabel: "DeepSeek v4.1 Flash",
+    harnessNote: "pi · 45 runs",
+    runsCount: 45,
     scratchTokens: 38_150,
-    engramPassAndTime: "9/9 · 11.21 s",
-    scenarios: V14_SCENARIOS,
-    bars: [
-      bar("engram-cli", "Engram CLI (brief)", 18_498, 11.21, true),
-      bar("written-handoff", "Written handoff", 27_350, 17.78),
-      bar("from-scratch", "Start from scratch", 38_150, 15.85),
-    ],
-    medianTimeSummary:
-      "Median time to answer: 11.21 s with Engram, 17.78 s with a written handoff, 15.85 s from scratch.",
-    paretoPoints: [
-      pt("ds14-c-t2", "engram", "Engram (Drift+dep)", V14_DRIFT, 14_555, 11.08, "3/3 pass"),
-      pt("ds14-c-t3", "engram", "Engram (Clean)", V14_CLEAN, 21_168, 13.89, "3/3 pass"),
-      pt("ds14-c-t1", "engram", "Engram (Unrelated)", V14_UNRELATED, 33_167, 18.91, "3/3 pass"),
-      pt("ds14-a-t3", "handoff", "Handoff (Clean)", V14_CLEAN, 15_586, 11.44, "3/3 pass"),
-      pt("ds14-a-t1", "handoff", "Handoff (Unrelated)", V14_UNRELATED, 22_518, 13.96, "3/3 pass"),
-      pt("ds14-a-t2", "handoff", "Handoff (Drift+dep)", V14_DRIFT, 136_275, 28.54, "3/3 pass"),
-      pt("ds14-b-t3", "scratch", "Scratch (Clean)", V14_CLEAN, 13_601, 12.47, "3/3 pass"),
-      pt("ds14-b-t1", "scratch", "Scratch (Unrelated)", V14_UNRELATED, 38_150, 15.21, "3/3 pass"),
-      pt(
-        "ds14-b-t2",
-        "scratch",
-        "Scratch (Drift+dep)",
-        V14_DRIFT,
-        440_698,
-        96.15,
-        "2/3 (1 timeout)",
-      ),
-    ],
-    paretoCaption:
-      "Linear 0-based scatter on DeepSeek v4.1 Flash. Engram wins Drift + dep change by 9×–30× (preventing the 440k-token / 96 s spike), while direct reads stay competitive on clean lookups when DeepSeek double-checks files.",
-    methodologyBullets: [
-      "Single 40-crate Rust monorepo and single model (deepseek-v4.1-flash-1017, --thinking max via pi). Measured on Engram 1.4.0 (0f55958, 2026-11-29).",
-      "Exact same 3 scoped-brief & drift scenarios × 3 methods × 3 repeats = 27 runs (120 s limit).",
-      "Pass score: Engram 9/9 (0 timeouts), written handoff 9/9 (0 timeouts), start from scratch 8/9 (1 timeout on Drift + dep change).",
-      "On Drift + dep change, Engram used 14,555 tokens vs 136,275 (handoff) and 440,698 (scratch). On clean scenarios, DeepSeek ran extra git/read checks after brief, so handoff/scratch stayed cheaper on those two cells.",
-    ],
+    handoffTokens: 27_350,
+    v10Tokens: 73_417,
+    v13Tokens: 34_972,
+    v14Tokens: 18_498,
+    v14PassAndTime: "9/9 · 11.2 s",
+    v10ToV14Delta: "−75% · 3.3× faster",
   },
   {
-    id: "v1.4-neon",
-    tabLabel: "v1.4 · Neon Medium",
-    release: "v1.4",
-    command: "brief + scopePaths",
-    scopeNote: "Drift + scoped domain rules",
-    model: "gemini-4-neon-medium",
-    harness: "agy (1× quota)",
-    runsCount: 9,
-    commit: "0f55958",
-    date: "2026-11-29",
-    engramTokens: 45_592,
-    handoffTokens: 67_266,
+    id: "neon",
+    modelLabel: "Gemini 4 Neon Medium",
+    harnessNote: "agy · 15 runs",
+    runsCount: 15,
     scratchTokens: 71_738,
-    engramPassAndTime: "3/3 · 24.79 s",
-    scenarios: V14_SCENARIOS,
-    bars: [
-      bar("engram-cli", "Engram CLI (brief)", 45_592, 24.79, true),
-      bar("written-handoff", "Written handoff", 67_266, 31.91),
-      bar("from-scratch", "Start from scratch", 71_738, 28.82),
-    ],
-    medianTimeSummary:
-      "Median time to answer: 24.79 s with Engram (2 tool calls), 31.91 s with a written handoff (5 calls), 28.82 s from scratch (6 calls).",
-    paretoPoints: [
-      pt("n-c-t2", "engram", "Engram (Drift+dep)", V14_DRIFT, 29_617, 16.0, "1/1 · 1 call"),
-      pt("n-c-t1", "engram", "Engram (Unrelated)", V14_UNRELATED, 45_592, 32.58, "1/1 · 2 calls"),
-      pt("n-c-t3", "engram", "Engram (Clean)", V14_CLEAN, 49_931, 24.79, "1/1 · 3 calls"),
-      pt("n-a-t3", "handoff", "Handoff (Clean)", V14_CLEAN, 59_398, 21.77, "1/1 · 4 calls"),
-      pt("n-a-t1", "handoff", "Handoff (Unrelated)", V14_UNRELATED, 67_266, 31.91, "1/1 · 7 calls"),
-      pt("n-a-t2", "handoff", "Handoff (Drift+dep)", V14_DRIFT, 102_421, 56.16, "1/1 · 5 calls"),
-      pt("n-b-t2", "scratch", "Scratch (Drift+dep)", V14_DRIFT, 67_255, 28.82, "1/1 · 7 calls"),
-      pt("n-b-t3", "scratch", "Scratch (Clean)", V14_CLEAN, 71_738, 28.52, "1/1 · 6 calls"),
-      pt("n-b-t1", "scratch", "Scratch (Unrelated)", V14_UNRELATED, 71_752, 29.58, "1/1 · 5 calls"),
-    ],
-    paretoCaption:
-      "All 9 paired runs on Gemini 4 Neon Medium via agy (~19k base system prompt per turn). Engram uses the fewest tokens on every scenario and finishes Drift + dep change in 1 tool call (29.6k tok, 16.0 s).",
-    methodologyBullets: [
-      "Single 40-crate Rust monorepo on gemini-4-neon-medium via the Antigravity CLI (agy, no --agent flag). Measured on Engram 1.4.0 (0f55958, 2026-11-29).",
-      "3 scoped-brief & drift scenarios × 3 methods × 1 paired repeat = 9 runs (120 s limit).",
-      "Pass score: 3/3 across all three methods (0 timeouts). Engram used the fewest tokens on every scenario.",
-      "Absolute token totals include agy's ~19k workspace/tool system prompt per turn; cutting tool calls from 5–6 down to 2 drove the savings.",
-    ],
-  },
-  {
-    id: "v1.3-deepseek",
-    tabLabel: "v1.3 · DeepSeek",
-    release: "v1.3",
-    command: "resume",
-    scopeNote: "Live worktree drift + check staleness",
-    model: "deepseek-v4.1-flash-1017",
-    harness: "pi (--thinking max)",
-    runsCount: 27,
-    commit: "4a28ecc",
-    date: "2026-11-29",
-    engramTokens: 10_479,
-    handoffTokens: 52_096,
-    scratchTokens: 45_313,
-    engramPassAndTime: "9/9 · 9.10 s",
-    scenarios: V13_SCENARIOS,
-    bars: [
-      bar("engram-cli", "Engram CLI (resume)", 10_479, 9.1, true),
-      bar("from-scratch", "Start from scratch", 45_313, 22.48),
-      bar("written-handoff", "Written handoff", 52_096, 23.71),
-    ],
-    medianTimeSummary:
-      "Median time to answer: 9.10 s with Engram, 22.48 s from scratch, 23.71 s with a written handoff.",
-    paretoPoints: [
-      pt("ds13-c-t2", "engram", "Engram (Drift+dep)", V13_DRIFT, 5_458, 5.71, "3/3 pass"),
-      pt("ds13-c-t3", "engram", "Engram (Clean)", V13_CLEAN, 9_842, 8.39, "3/3 pass"),
-      pt("ds13-c-t1", "engram", "Engram (Unrelated)", V13_UNRELATED, 50_687, 29.11, "3/3 pass"),
-      pt("ds13-a-t3", "handoff", "Handoff (Clean)", V13_CLEAN, 14_007, 10.94, "3/3 pass"),
-      pt("ds13-a-t1", "handoff", "Handoff (Unrelated)", V13_UNRELATED, 82_455, 26.61, "3/3 pass"),
-      pt("ds13-a-t2", "handoff", "Handoff (Drift+dep)", V13_DRIFT, 191_365, 45.85, "3/3 pass"),
-      pt("ds13-b-t3", "scratch", "Scratch (Clean)", V13_CLEAN, 15_160, 11.69, "3/3 pass"),
-      pt("ds13-b-t1", "scratch", "Scratch (Unrelated)", V13_UNRELATED, 92_762, 24.22, "3/3 pass"),
-      pt(
-        "ds13-b-t2",
-        "scratch",
-        "Scratch (Drift+dep)",
-        V13_DRIFT,
-        335_702,
-        120.01,
-        "1/3 (2 timeouts)",
-      ),
-    ],
-    paretoCaption:
-      "Every scenario median on Engram 1.3.0 (engram resume). Drift + dep change dropped from 335.7k tokens / 120 s timeout (scratch) and 191.4k tokens (handoff) down to 5.5k tokens / 5.71 s.",
-    methodologyBullets: [
-      "Single 40-crate Rust monorepo and single model (deepseek-v4.1-flash-1017, --thinking max via pi). Measured on Engram 1.3.0 (4a28ecc, 2026-11-29).",
-      "3 live-drift resume scenarios × 3 methods × 3 repeats = 27 runs (120 s limit).",
-      "Pass score: Engram 9/9 (0 timeouts), written handoff 9/9 (0 timeouts; spent extra tool calls checking drift), start from scratch 7/9 (2 timeouts on Drift + dep change).",
-      "On Drift + dep change, Engram resume answered in 5,458 tokens / 5.71 s vs 191,365 (handoff) and 335,702 (scratch).",
-    ],
-  },
-  {
-    id: "v1.0-deepseek",
-    tabLabel: "v1.0 · DeepSeek",
-    release: "v1.0",
-    command: "boot + recall",
-    scopeNote: "Static codebase orientation (no drift)",
-    model: "deepseek-v4.1-flash-1017",
-    harness: "pi (--thinking max)",
-    runsCount: 27,
-    commit: "v1.0",
-    date: "2026-11-28",
-    engramTokens: 25_060,
-    handoffTokens: 14_812,
-    scratchTokens: 230_617,
-    engramPassAndTime: "7/9 literal · 12.36 s",
-    scenarios: V10_SCENARIOS,
-    bars: [
-      bar("written-handoff", "Fresh written handoff", 14_812, 7.32),
-      bar("engram-cli", "Engram CLI (boot + recall)", 25_060, 12.36, true),
-      bar("from-scratch", "Start from scratch", 230_617, 47.3),
-    ],
-    medianTimeSummary:
-      "Median time to answer: 7.32 s with a fresh written handoff, 12.36 s with Engram, 47.30 s from scratch.",
-    paretoPoints: [
-      pt("ds10-a", "handoff", "Fresh handoff", V10_OVERALL, 14_812, 7.32, "6/9 literal (9/9 sem)"),
-      pt("ds10-c", "engram", "Engram v1.0", V10_OVERALL, 25_060, 12.36, "7/9 literal · 0 timeout"),
-      pt("ds10-b", "scratch", "Start from scratch", V10_OVERALL, 230_617, 47.3, "5/9 (2 timeouts)"),
-    ],
-    paretoCaption:
-      "Original v1.0 overall arm medians (per-task v1.0 medians were not archived separately). With no drift to verify, a fresh written handoff sat ahead of Engram v1.0 on the frontier.",
-    methodologyBullets: [
-      "Single Rust monorepo and single model (deepseek-v4.1-flash-1017). Original baseline experiment on Engram v1.0.",
-      "3 static orientation scenarios × 3 methods × 3 repeats = 27 runs (no file drift or check invalidation).",
-      "Literal score: Engram 7/9, written handoff 6/9 (9/9 semantically correct), start from scratch 5/9 (2 timeouts).",
-      "When no freshness check was required, a freshly written handoff used fewer tokens and answered faster than Engram v1.0 (89% reduction vs starting from scratch).",
-    ],
+    handoffTokens: 67_266,
+    v10Tokens: 69_611,
+    v13Tokens: 46_579,
+    v14Tokens: 45_592,
+    v14PassAndTime: "3/3 · 24.8 s",
+    v10ToV14Delta: "−35% · 8→2 calls",
   },
 ];
 
-/** Engram-only median evolution points across v1.0 -> v1.3 -> v1.4 for the release frontier mode. */
-export const EVOLUTION_PARETO_POINTS: readonly ParetoPoint[] = [
-  {
-    id: "evo-v14-qwen4",
-    label: "v1.4 · Qwen 4 Max (brief)",
-    shortLabel: "v1.4 Qwen 4",
-    scenarioName: "Drift + scoped domain rules (pi, 27 runs)",
-    arm: "engram",
-    tokens: 6_150,
-    wallSeconds: 11.09,
-    passText: "9/9 pass",
-    labelPos: "tr",
-  },
-  {
-    id: "evo-v13-ds",
-    label: "v1.3 · DeepSeek (resume)",
-    shortLabel: "v1.3 DeepSeek",
-    scenarioName: "Live worktree drift + check staleness (pi, 27 runs)",
-    arm: "engram",
-    tokens: 10_479,
-    wallSeconds: 9.1,
-    passText: "9/9 pass",
-    labelPos: "br",
-  },
-  {
-    id: "evo-v14-ds",
-    label: "v1.4 · DeepSeek (brief)",
-    shortLabel: "v1.4 DeepSeek",
-    scenarioName: "Drift + scoped domain rules (pi, 27 runs)",
-    arm: "engram",
-    tokens: 18_498,
-    wallSeconds: 11.21,
-    passText: "9/9 pass",
-    labelPos: "br",
-  },
-  {
-    id: "evo-v10-ds",
-    label: "v1.0 · DeepSeek (boot + recall)",
-    shortLabel: "v1.0 DeepSeek",
-    scenarioName: "Static codebase orientation (pi, 27 runs)",
-    arm: "engram",
-    tokens: 25_060,
-    wallSeconds: 12.36,
-    passText: "7/9 literal",
-    labelPos: "tr",
-  },
-  {
-    id: "evo-v14-neon",
-    label: "v1.4 · Neon Medium (brief, agy)",
-    shortLabel: "v1.4 Neon (agy)",
-    scenarioName: "Drift + scoped domain rules (agy ~19k base prompt, 9 runs)",
-    arm: "engram",
-    tokens: 45_592,
-    wallSeconds: 24.79,
-    passText: "3/3 pass · 2 calls",
-    labelPos: "tr",
-  },
+/** All 9 identical-task Engram points (v1.0 -> v1.3 -> v1.4 across 3 models) for the evolution Pareto mode. */
+export const ABLATION_EVOLUTION_POINTS: readonly ParetoPoint[] = [
+  pt(
+    "evo-q4-v14",
+    "engram-v14",
+    "Qwen 4 Max · v1.4 brief",
+    "Qwen v1.4",
+    "Identical 3 scenarios (pi)",
+    6_150,
+    11.09,
+    "9/9 · 4 calls",
+    "tr",
+  ),
+  pt(
+    "evo-q4-v13",
+    "engram-v13",
+    "Qwen 4 Max · v1.3 resume",
+    "Qwen v1.3",
+    "Identical 3 scenarios (pi)",
+    22_231,
+    26.53,
+    "9/9 · 8 calls",
+    "tr",
+  ),
+  pt(
+    "evo-q4-v10",
+    "engram-v10",
+    "Qwen 4 Max · v1.0 boot",
+    "Qwen v1.0",
+    "Identical 3 scenarios (pi)",
+    48_545,
+    88.52,
+    "8/9 · 1 timeout",
+    "tl",
+  ),
+  pt(
+    "evo-ds-v14",
+    "engram-v14",
+    "DeepSeek · v1.4 brief",
+    "DeepSeek v1.4",
+    "Identical 3 scenarios (pi)",
+    18_498,
+    11.21,
+    "9/9 · 9 calls",
+    "br",
+  ),
+  pt(
+    "evo-ds-v13",
+    "engram-v13",
+    "DeepSeek · v1.3 resume",
+    "DeepSeek v1.3",
+    "Identical 3 scenarios (pi)",
+    34_972,
+    19.67,
+    "9/9 · 11 calls",
+    "bl",
+  ),
+  pt(
+    "evo-ds-v10",
+    "engram-v10",
+    "DeepSeek · v1.0 boot",
+    "DeepSeek v1.0",
+    "Identical 3 scenarios (pi)",
+    73_417,
+    37.31,
+    "9/9 · 22 calls",
+    "br",
+  ),
+  pt(
+    "evo-n-v14",
+    "engram-v14",
+    "Neon Medium · v1.4 brief (agy)",
+    "Neon v1.4",
+    "Identical 3 scenarios (agy)",
+    45_592,
+    24.79,
+    "3/3 · 2 calls",
+    "tl",
+  ),
+  pt(
+    "evo-n-v13",
+    "engram-v13",
+    "Neon Medium · v1.3 resume (agy)",
+    "Neon v1.3",
+    "Identical 3 scenarios (agy)",
+    46_579,
+    21.03,
+    "3/3 · 2 calls",
+    "br",
+  ),
+  pt(
+    "evo-n-v10",
+    "engram-v10",
+    "Neon Medium · v1.0 boot (agy)",
+    "Neon v1.0",
+    "Identical 3 scenarios (agy)",
+    69_611,
+    41.35,
+    "3/3 · 8 calls",
+    "tl",
+  ),
 ];
 
-export const DEFAULT_EXPERIMENT_ID: BenchmarkReleaseId = "v1.4-qwen4";
+export const MODEL_TRAJECTORIES: readonly ModelTrajectory[] = [
+  {
+    id: "traj-qwen",
+    modelLabel: "Qwen 4 Max",
+    pointIds: ["evo-q4-v10", "evo-q4-v13", "evo-q4-v14"],
+  },
+  {
+    id: "traj-ds",
+    modelLabel: "DeepSeek v4.1",
+    pointIds: ["evo-ds-v10", "evo-ds-v13", "evo-ds-v14"],
+  },
+  { id: "traj-neon", modelLabel: "Neon Medium", pointIds: ["evo-n-v10", "evo-n-v13", "evo-n-v14"] },
+];
+
+export const DEFAULT_DATASET_ID: BenchmarkDatasetId = "qwen4";
 
 /** Indexing and brief latency timings measured on Engram 1.4.0 (`0f55958`, 2026-11-29). */
 export const INDEXING_ROWS: readonly IndexingRow[] = [
@@ -490,9 +645,9 @@ export const INDEXING_ROWS: readonly IndexingRow[] = [
 export const INDEXING_CAPTION =
   "Engram 1.4.0 (0f55958) · 4,593 indexed files · 7 warm runs, 0.46–0.48 s · Measured 2026-11-29. History: v1.2 (6.42 s / 0.60 s) → v1.3 (6.09 s / 0.48 s) → v1.4 (5.88 s / 0.47 s).";
 
-/** Looks up a benchmark experiment by release id, falling back to the default v1.4 dataset. */
-export function getExperiment(id: BenchmarkReleaseId): BenchmarkExperiment {
-  return BENCHMARK_EXPERIMENTS.find((exp) => exp.id === id) ?? QWEN4_V14_EXPERIMENT;
+/** Looks up a benchmark dataset by id, falling back to the default Qwen 4 Max ablation. */
+export function getDataset(id: BenchmarkDatasetId): BenchmarkDataset {
+  return BENCHMARK_DATASETS.find((ds) => ds.id === id) ?? QWEN4_DATASET;
 }
 
 /** Computes exact percentage reduction from `baseline` to `improved`. */
