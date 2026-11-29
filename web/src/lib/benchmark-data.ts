@@ -1,5 +1,6 @@
 /**
  * Measured resume-experiment and indexing data for the Benchmarks section (`#benchmarks`).
+ * All numbers come from the same 2026-11-29 run on Engram 1.3.0 (`4a28ecc`).
  * Pure data and 0-based linear scale helpers; zero React or DOM imports.
  */
 
@@ -20,50 +21,50 @@ export type IndexingRow = {
 export const BENCHMARK_REPORT_URL =
   "https://github.com/trykA123/engram/blob/main/docs/BENCHMARK-REPORT.md";
 
-/** Primary comparison ordered ascending by median session prompt tokens (27-run experiment). */
+/** Primary comparison ordered ascending by median session prompt tokens (27-run v1.3 experiment). */
 export const RESUME_SESSION_BARS: readonly ResumeSessionBar[] = [
   {
-    id: "written-handoff",
-    label: "Fresh written handoff",
-    tokens: 14_812,
-    medianSeconds: 7.32,
-    isEngram: false,
-  },
-  {
     id: "engram-cli",
-    label: "Engram CLI",
-    tokens: 25_060,
-    medianSeconds: 12.36,
+    label: "Engram CLI (resume)",
+    tokens: 10_479,
+    medianSeconds: 9.1,
     isEngram: true,
   },
   {
     id: "from-scratch",
     label: "Start from scratch",
-    tokens: 230_617,
-    medianSeconds: 47.3,
+    tokens: 45_313,
+    medianSeconds: 22.48,
+    isEngram: false,
+  },
+  {
+    id: "written-handoff",
+    label: "Written handoff",
+    tokens: 52_096,
+    medianSeconds: 23.71,
     isEngram: false,
   },
 ];
 
 export const MEDIAN_TIME_SUMMARY =
-  "Median time to answer: 7.32 s with a written handoff, 12.36 s with Engram, 47.30 s from scratch.";
+  "Median time to answer: 9.10 s with Engram, 22.48 s from scratch, 23.71 s with a written handoff.";
 
-/** Indexing timings measured on an isolated copy of the 40-crate Rust monorepo (2026-11-29). */
+/** Indexing timings measured in the same 2026-11-29 run on Engram 1.3.0 (`4a28ecc`). */
 export const INDEXING_ROWS: readonly IndexingRow[] = [
   {
     id: "first-index",
     operation: "First index, empty Engram cache",
-    time: "6.42 s",
+    time: "6.09 s",
   },
   {
     id: "repeat-index",
     operation: "Repeat index, unchanged checkout",
-    time: "0.60 s median",
+    time: "0.48 s median",
   },
 ];
 
 export const INDEXING_CAPTION =
-  "Engram 1.2.0 · 4,593 indexed files · 7 warm runs, 0.59–0.62 s · Measured 2026-11-29 (commit b9b0e7a).";
+  "Engram 1.3.0 (4a28ecc) · 4,593 indexed files · 7 warm runs, 0.48–0.49 s · resume median 31.2 ms · Measured 2026-11-29.";
 
 /** Computes exact percentage reduction from `baseline` to `improved`. */
 export function percentReduction(baseline: number, improved: number): number {

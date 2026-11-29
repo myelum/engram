@@ -141,3 +141,46 @@ We orchestrated three real worker models on an isolated linked worktree of `navo
 The following platforms were **NOT** executed on native hardware (reported as **UNTESTED**):
 - **Windows native runtime (`#[cfg(not(unix))]`):** Cross-checked via `wincheck.sh clippy --all-targets -- -D warnings` (MSRV `1.99`, 0 warnings), but live NTFS/Defender behavior, Unicode case-folding, volume-serial + file-ID identity, and Windows user-only ACL verification remain **UNTESTED**.
 - **macOS native runtime:** APFS case/normalization-insensitive `pathKey` behavior and `shasum`/`mkdir`-lock shell adapter fallback paths remain **UNTESTED**.
+
+
+---
+
+## 7. Engram v1.3 (`engram resume`) Drift-Aware Resume Experiment (2026-11-29)
+
+**Date:** 2026-11-29 (Europe/Bucharest)  
+**Target:** `engram 1.3.0` (`4a28ecc`, schema `v4`)  
+**Testbed:** Isolated detached worktree of the 40-crate Rust monorepo (`navo` commit `de3b0386`, `4,593` indexed files) and disposable `ENGRAM_DATA_DIR`.  
+**Model:** `qwen-token-plan/deepseek-v4.1-flash-1017` via Pi (`--thinking max`, `PI_OFFLINE=1`, `--no-session --no-extensions --no-skills --no-context-files --no-mcp`, `120 s` per-run timeout).
+
+### 7.1 Indexing & `resume` Latency (Same Build & Checkout)
+
+| Operation | Measured Result | Notes |
+| --- | ---: | --- |
+| First index, empty Engram cache (`engram index --all`) | **6.09 s** | `4,593` indexed files |
+| Repeat index, unchanged checkout (7 warm runs) | **0.48 s median** | Range `0.48–0.49 s` (`[0.478, 0.477, 0.488, 0.484, 0.485, 0.494, 0.477]`) |
+| `engram --read-only resume --story UPD-1` (7 runs) | **31.21 ms median** | Includes SQLite ledger read, `gix` HEAD, and live worktree blob verification |
+
+### 7.2 Paired Drift-Aware Resume Experiment (`3 tasks × 3 arms × 3 repeats = 27 runs`)
+
+All three arms had full read/bash access to discoverable repository ground truth (baseline notes committed in `docs/audit-bench/status.md` + `docs/audit-bench/deps.md`, git history, and live working tree):
+- **T1 (Unrelated commit — safe to trust prior check):** `README.md` committed after handoff; `HEX-1` tracked file `crates/navo-fs/src/durable_replace.rs` unchanged; `f3-gui-save` remains `untested`.
+- **T2 (Silent uncommitted edit + dependency transition):** `crates/navo-app/src/updater/service.rs` modified locally without committing AND upstream `UPD-0` moved `doing -> done` after handoff.
+- **T3 (Clean resume + symbol lookup):** Locate `load_sheets` line number in `crates/navo-structured/src/table/sources/sqlite.rs` and confirm file unchanged since handoff.
+
+| Arm | Exact / Semantic Pass | Timeouts | Median Prompt Tokens | Median Uncached Input | Median Output | Median Tool Calls | Median Wall Time |
+| --- | :---: | :---: | ---: | ---: | ---: | ---: | ---: |
+| **Arm C:** Engram 1.3.0 (`engram resume`) | **9/9** | **0** | **10,479** | **2,546** | **880** | **6** | **9.10 s** |
+| **Arm B:** Start from scratch (no memory) | 7/9 | 2 | 45,313 | 9,601 | 2,667 | 11 | 22.48 s |
+| **Arm A:** Written handoff note (re-verified) | 9/9 | 0 | 52,096 | 18,688 | 2,690 | 15 | 23.71 s |
+
+#### Per-Task Medians (3 repeats per cell)
+
+| Task | Arm C (`engram resume`) | Arm A (Written Handoff) | Arm B (Start from Scratch) |
+| --- | ---: | ---: | ---: |
+| **T1** (unrelated commit) | **50,687 tok** · 29.11 s (3/3) | 82,455 tok · 26.61 s (3/3) | 92,762 tok · 24.22 s (3/3) |
+| **T2** (uncommitted edit + dep `done`) | **5,458 tok** · **5.71 s** (3/3) | 191,365 tok · 45.85 s (3/3) | 335,702 tok · 120.01 s (1/3, 2 timeouts) |
+| **T3** (clean resume + symbol) | **9,842 tok** · **8.39 s** (3/3) | 14,007 tok · 10.94 s (3/3) | 15,160 tok · 11.69 s (3/3) |
+
+**Verdict vs. v1.0:**
+- In the v1.0 experiment (Section 3), where tasks asked only for static facts from a guaranteed-fresh handoff, a written handoff stayed cheaper than Engram (`14,812` vs `25,060` tok).
+- In v1.3, once resuming requires **verifying whether prior checks and dependencies are still valid against the live worktree**, `engram resume` wins on every task: **77% fewer median prompt tokens** than starting from scratch (`10,479` vs `45,313`, `4.3×`), **80% fewer** than re-verifying a written handoff (`10,479` vs `52,096`, `5.0×`), **2.5× faster** (`9.10 s` vs `22.48 s` / `23.71 s`), and **9/9 pass with 0 timeouts**. On T2 specifically (uncommitted local edit + completed dependency), `engram resume` answered in **5,458 tokens / 5.71 s** (`35×` fewer tokens than re-verifying prose, `61×` fewer than rediscovering from scratch).

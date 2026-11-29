@@ -22,7 +22,7 @@ export function TopNav({ isLive, theme, onToggleTheme }: TopNavProps) {
             <Fingerprint size={20} strokeWidth={1.75} />
           </span>
           <span className="brand-name">Engram</span>
-          <span className="brand-version mono">v1.2</span>
+          <span className="brand-version mono">v1.3</span>
         </a>
 
         <nav className="nav-acts" aria-label="Showcase acts">
