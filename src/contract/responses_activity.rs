@@ -161,7 +161,7 @@ pub struct HandoffData {
     pub next_cursor: Option<String>,
 }
 
-/// Claim lifecycle counters and clean-release rate computed from `activity_events`.
+/// Claim lifecycle counters and release rates computed from `activity_events`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClaimHealthStats {
@@ -169,7 +169,10 @@ pub struct ClaimHealthStats {
     pub released: u64,
     pub revoked: u64,
     pub expired: u64,
+    /// Rounded percentage of claims closed via explicit `release` (excludes revocations and TTL expiry).
     pub clean_rate_pct: u8,
+    /// Rounded percentage of claims closed without TTL expiry (`released + revoked`).
+    pub non_expired_rate_pct: u8,
 }
 
 /// Actionable adoption and lease-health telemetry included in `engram status`.
