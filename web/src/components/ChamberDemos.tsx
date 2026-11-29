@@ -208,13 +208,13 @@ function LeaseFenceDemo() {
 const BUDGET_PRESETS = [
   {
     id: "lean",
-    label: "Compact worker · 600 tok",
-    command: "engram boot --story FR27 --max-tokens 600",
-    total: 600,
+    label: "Tight cap · 1,200 tok",
+    command: "engram boot --story FR27 --max-tokens 1200",
+    total: 1200,
     segments: [
-      { name: "Pinned invariants", tokens: 182 },
-      { name: "Active story (1)", tokens: 146 },
-      { name: "Compact handoff", tokens: 220 },
+      { name: "Pinned invariants", tokens: 640 },
+      { name: "Active story (1)", tokens: 220 },
+      { name: "Compact handoff", tokens: 260 },
     ],
   },
   {

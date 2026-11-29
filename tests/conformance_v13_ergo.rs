@@ -780,7 +780,7 @@ fn v13_status_health_telemetry_and_actionable_hints() {
     assert!(h0["latestHandoffAt"].is_null(), "h0={h0}");
     assert_eq!(
         h0["claims"],
-        json!({"claimed": 0, "released": 0, "revoked": 0, "expired": 0, "cleanRatePct": 100})
+        json!({"claimed": 0, "released": 0, "revoked": 0, "expired": 0, "cleanRatePct": 100, "nonExpiredRatePct": 100})
     );
     let hints0: Vec<&str> = h0["hints"]
         .as_array()
@@ -862,7 +862,7 @@ fn v13_status_health_telemetry_and_actionable_hints() {
     let hb = &st_bad["data"]["health"];
     assert_eq!(
         hb["claims"],
-        json!({"claimed": 2, "released": 1, "revoked": 0, "expired": 1, "cleanRatePct": 50})
+        json!({"claimed": 2, "released": 1, "revoked": 0, "expired": 1, "cleanRatePct": 50, "nonExpiredRatePct": 50})
     );
     let hints_bad: Vec<&str> = hb["hints"]
         .as_array()
@@ -956,7 +956,7 @@ fn v13_status_health_telemetry_and_actionable_hints() {
     );
     assert_eq!(
         h_ok["claims"],
-        json!({"claimed": 8, "released": 7, "revoked": 0, "expired": 1, "cleanRatePct": 88})
+        json!({"claimed": 8, "released": 7, "revoked": 0, "expired": 1, "cleanRatePct": 88, "nonExpiredRatePct": 88})
     );
     assert_eq!(
         h_ok["hints"],

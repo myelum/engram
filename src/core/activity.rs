@@ -212,18 +212,25 @@ pub struct StatusHealthInput {
     pub claims: ClaimActivityCounts,
 }
 
-/// Derives `StatusHealth` counters, clean-release percentage, and actionable operator hints.
+fn rounded_pct(numerator: u128, denominator: u128) -> u8 {
+    if denominator == 0 {
+        return 100;
+    }
+    let rounded = numerator
+        .saturating_mul(100)
+        .saturating_add(denominator / 2)
+        / denominator;
+    u8::try_from(rounded.min(100)).unwrap_or(100)
+}
+
+/// Derives `StatusHealth` counters, explicit release / non-expired rates, and operator hints.
 #[must_use]
 pub fn compute_status_health(input: StatusHealthInput) -> StatusHealth {
-    let clean_rate_pct = if input.claims.claimed == 0 {
-        100
-    } else {
-        let clean =
-            u128::from(input.claims.released).saturating_add(u128::from(input.claims.revoked));
-        let total = u128::from(input.claims.claimed);
-        let rounded = clean.saturating_mul(100).saturating_add(total / 2) / total;
-        u8::try_from(rounded.min(100)).unwrap_or(100)
-    };
+    let total = u128::from(input.claims.claimed);
+    let released = u128::from(input.claims.released);
+    let non_expired = released.saturating_add(u128::from(input.claims.revoked));
+    let clean_rate_pct = rounded_pct(released, total);
+    let non_expired_rate_pct = rounded_pct(non_expired, total);
     let mut hints = Vec::new();
     if input.active_memories < 5 {
         hints.push(
@@ -246,6 +253,12 @@ pub fn compute_status_health(input: StatusHealthInput) -> StatusHealth {
                 .to_owned(),
         );
     }
+    if input.claims.claimed > 0 && input.claims.released == 0 && input.claims.revoked > 0 {
+        hints.push(
+            "No explicit claim releases recorded (all closed leases were revoked): pass '--release-claim' on commit or call 'engram release'."
+                .to_owned(),
+        );
+    }
     StatusHealth {
         active_memories: input.active_memories,
         pinned_memories: input.pinned_memories,
@@ -257,6 +270,7 @@ pub fn compute_status_health(input: StatusHealthInput) -> StatusHealth {
             revoked: input.claims.revoked,
             expired: input.claims.expired,
             clean_rate_pct,
+            non_expired_rate_pct,
         },
         hints,
     }
@@ -354,6 +368,7 @@ mod tests {
         assert_eq!(empty.hints.len(), 2);
 
         // Exact 15% expiry (3/20) does NOT trigger >15% warning; 4/20 (20%) DOES.
+        // Revocations are NOT counted as explicit clean releases (`clean_rate_pct`).
         let at_15 = compute_status_health(StatusHealthInput {
             active_memories: 5,
             pinned_memories: 2,
@@ -366,7 +381,8 @@ mod tests {
                 expired: 3,
             },
         });
-        assert_eq!(at_15.claims.clean_rate_pct, 85);
+        assert_eq!(at_15.claims.clean_rate_pct, 75);
+        assert_eq!(at_15.claims.non_expired_rate_pct, 85);
         assert!(at_15.hints.is_empty());
 
         let over_15 = compute_status_health(StatusHealthInput {
@@ -381,9 +397,32 @@ mod tests {
                 expired: 4,
             },
         });
-        assert_eq!(over_15.claims.clean_rate_pct, 80);
+        assert_eq!(over_15.claims.clean_rate_pct, 70);
+        assert_eq!(over_15.claims.non_expired_rate_pct, 80);
         assert_eq!(over_15.hints.len(), 1);
         assert!(over_15.hints[0].contains("High lease expiry rate"));
+
+        // Revoked-only closure (0 explicit releases, 37 revoked, 13 expired) must report 0% clean.
+        let revoked_only = compute_status_health(StatusHealthInput {
+            active_memories: 14,
+            pinned_memories: 8,
+            open_handoffs: 3,
+            latest_handoff_at: Some(1_795_889_280),
+            claims: ClaimActivityCounts {
+                claimed: 50,
+                released: 0,
+                revoked: 37,
+                expired: 13,
+            },
+        });
+        assert_eq!(revoked_only.claims.clean_rate_pct, 0);
+        assert_eq!(revoked_only.claims.non_expired_rate_pct, 74);
+        assert!(
+            revoked_only
+                .hints
+                .iter()
+                .any(|h| h.contains("No explicit claim releases"))
+        );
 
         // Rounding check: 2/3 -> 67, 1/3 -> 33, 7/8 -> 88.
         let r23 = compute_status_health(StatusHealthInput {
@@ -399,5 +438,6 @@ mod tests {
             },
         });
         assert_eq!(r23.claims.clean_rate_pct, 67);
+        assert_eq!(r23.claims.non_expired_rate_pct, 67);
     }
 }

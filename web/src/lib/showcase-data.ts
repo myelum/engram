@@ -192,7 +192,7 @@ export const ENGRAM_CHAMBERS: readonly ChamberSpec[] = [
     invariants: [
       "`engram handoff-save --notes` checkpoints summary, completed items, next steps, touched files, verification, and up to 8 KiB of rich notes tied to HEAD.",
       "`engram boot` packs pinned invariants, up to 5 ready stories, and `latestHandoff` inside 4,096 `cl100k_base` tokens by default (up to 32,768 ceiling).",
-      "Compact worker lanes pass `--max-tokens 600` for lean packets; atomic `v2 → v3` ledger migrations upgrade seamlessly.",
+      "Tight worker budgets can pass `--max-tokens` (at or above active pins; `pins_over_budget` returns `neededTokens`); atomic `v2 → v3` ledger migrations upgrade cleanly.",
     ],
     schema: `engram boot --story FR27 (4,096 / 32,768 cap)
  ├─ hot[]         ─▶ pins (1000) + warm decay
@@ -275,11 +275,11 @@ export function buildWireSamples(overview: OverviewPayload | null): readonly Wir
     },
     {
       id: "boot-lean",
-      label: "boot --max-tokens 600",
-      transport: "CLI · Lean Worker Override",
-      command: "engram boot --story FR27 --max-tokens 600",
-      note: "Compact worker mode: override the default 4,096-token budget down to 600 tokens for subagents and fast narrow-scope lanes without sacrificing pinned invariants.",
-      badges: ["600 tok override", "Pins protected", "Deterministic trim"],
+      label: "boot --max-tokens 1200",
+      transport: "CLI · Tight Worker Budget",
+      command: "engram boot --story FR27 --max-tokens 1200",
+      note: "Tight worker override: cap the default 4,096-token boot budget to a lower ceiling above active pins. If pins exceed the cap, Engram returns `pins_over_budget` with exact `neededTokens` rather than dropping invariants.",
+      badges: ["Custom token cap", "Pins protected", "Exact neededTokens"],
       envelope: JSON.stringify(
         {
           v: 1,
@@ -297,8 +297,8 @@ export function buildWireSamples(overview: OverviewPayload | null): readonly Wir
           },
           budget: {
             tokenizer: "cl100k_base",
-            maxTokens: 600,
-            usedTokens: 548,
+            maxTokens: 1200,
+            usedTokens: 1120,
             truncated: false,
           },
         },
