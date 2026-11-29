@@ -48,6 +48,7 @@ pub enum OperationV1 {
     Handoff(HandoffArgs),
     HandoffSave(Box<HandoffSaveArgs>),
     Resume(ResumeArgs),
+    Brief(BriefArgs),
 }
 
 impl OperationV1 {
@@ -75,6 +76,7 @@ impl OperationV1 {
             Self::Handoff(_) => "handoff",
             Self::HandoffSave(_) => "handoff_save",
             Self::Resume(_) => "resume",
+            Self::Brief(_) => "brief",
         }
     }
 
@@ -82,7 +84,9 @@ impl OperationV1 {
     #[must_use]
     pub const fn budget_profile(&self) -> BudgetProfile {
         match self {
-            Self::Boot(_) | Self::Decay(_) | Self::Resume(_) => BudgetProfile::BootOrDecay,
+            Self::Boot(_) | Self::Decay(_) | Self::Resume(_) | Self::Brief(_) => {
+                BudgetProfile::BootOrDecay
+            }
             Self::Outline(_) => BudgetProfile::Outline,
             _ => BudgetProfile::Standard,
         }
@@ -221,6 +225,8 @@ pub enum ChangeOp {
         supersedes: Vec<String>,
         #[serde(default)]
         contradicts: Vec<String>,
+        #[serde(default, rename = "scopePaths")]
+        scope_paths: Vec<String>,
     },
     #[serde(rename = "memory.touch")]
     MemoryTouch { id: String },
@@ -445,4 +451,17 @@ pub struct ResumeArgs {
     pub snapshot: Option<String>,
     #[serde(default)]
     pub as_of: Option<String>,
+}
+
+/// Arguments for `brief` (subagent work brief derived from the parent story's resume state).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BriefArgs {
+    pub story: String,
+    #[serde(default)]
+    pub snapshot: Option<String>,
+    #[serde(default)]
+    pub as_of: Option<String>,
+    #[serde(default)]
+    pub markdown: bool,
 }

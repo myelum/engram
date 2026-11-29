@@ -93,7 +93,7 @@ impl LedgerStore {
                 id: m.id,
                 kind: m.kind,
                 text: m.text,
-                pinned: m.pinned,
+                pinned: m.pinned && m.scope_paths.is_empty(),
                 last_touch: m.last_touch,
                 story: m.story,
                 evidence_path: m.evidence.map(|e| e.path),

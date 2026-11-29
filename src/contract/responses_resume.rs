@@ -193,3 +193,58 @@ pub struct ResumeData {
     #[serde(skip_serializing_if = "ResumeOmitted::is_empty")]
     pub omitted: ResumeOmitted,
 }
+
+/// One applicable invariant/constraint included in `engram brief` (global or path-scoped).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedRuleItem {
+    pub id: String,
+    pub kind: MemoryKind,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scope_paths: Vec<String>,
+    pub text: String,
+}
+
+/// One concrete piece of evidence expected back from a delegated worker on completion.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpectedEvidenceItem {
+    pub kind: String,
+    pub label: String,
+    pub reason: String,
+}
+
+/// Subagent work brief derived from a parent story's `resume` state (`engram brief --story ID`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BriefData {
+    pub head: String,
+    pub at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_git_head: Option<String>,
+    pub story: ResumeStory,
+    pub objective: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff_summary: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub applicable_rules: Vec<ScopedRuleItem>,
+    pub excluded_scoped_rules: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub input_files: Vec<ResumeFileStatus>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub prior_checks: Vec<ResumeCheckStatus>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dependency_changes: Vec<DependencyChange>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub next_steps: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub open_questions: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub expected_evidence: Vec<ExpectedEvidenceItem>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub memories: Vec<ResumeMemoryItem>,
+    #[serde(skip_serializing_if = "ResumeOmitted::is_empty")]
+    pub omitted: ResumeOmitted,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub markdown: Option<String>,
+}

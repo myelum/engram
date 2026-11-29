@@ -91,6 +91,7 @@ fn run_remember(
                 evidence: primary_evidence,
                 supersedes: Vec::new(),
                 contradicts: Vec::new(),
+                scope_paths: args.scope,
             }],
             release_claim: None,
             dry_run: false,

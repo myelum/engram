@@ -8,9 +8,9 @@ use clap::Parser;
 
 use crate::app::{AppDispatcher, Capabilities, SystemClock};
 use crate::contract::{
-    ActivityArgs, BootArgs, ClaimArgs, ClaimState, ClaimsArgs, CommitArgs, DecayArgs, DiffArgs,
-    DomainError, ErrorCode, HandoffArgs, HandoffSaveArgs, HeartbeatArgs, HistoryArgs, IndexArgs,
-    InspectArgs, InspectKind, InspectView, LeaseMode, MemorySearchArgs, MemorySetStatus,
+    ActivityArgs, BootArgs, BriefArgs, ClaimArgs, ClaimState, ClaimsArgs, CommitArgs, DecayArgs,
+    DiffArgs, DomainError, ErrorCode, HandoffArgs, HandoffSaveArgs, HeartbeatArgs, HistoryArgs,
+    IndexArgs, InspectArgs, InspectKind, InspectView, LeaseMode, MemorySearchArgs, MemorySetStatus,
     OperationV1, OutlineArgs, ReadyArgs, RecallArgs, ReleaseArgs, ReleaseClaimSpec, RequestBudget,
     RequestV1, ResumeArgs, RollbackArgs, WIRE_VERSION, decode_and_validate_request,
     validate_request,
@@ -190,8 +190,8 @@ fn build_request_v1(
 
 fn command_to_operation(command: Command) -> Result<OperationV1, DomainError> {
     match command {
+        Command::Resume { .. } | Command::Brief { .. } => map_story_cmd(command),
         Command::Boot { .. }
-        | Command::Resume { .. }
         | Command::MemorySearch { .. }
         | Command::Decay { .. }
         | Command::Ready { .. } => map_ledger_read_cmd(command),
@@ -201,6 +201,35 @@ fn command_to_operation(command: Command) -> Result<OperationV1, DomainError> {
         | Command::Commit { .. }
         | Command::Rollback { .. } => map_source_and_write_cmd(command),
         _ => map_history_and_lease_cmd(command),
+    }
+}
+
+fn map_story_cmd(command: Command) -> Result<OperationV1, DomainError> {
+    match command {
+        Command::Resume {
+            story,
+            snapshot,
+            as_of,
+        } => Ok(OperationV1::Resume(ResumeArgs {
+            story,
+            snapshot,
+            as_of,
+        })),
+        Command::Brief {
+            story,
+            snapshot,
+            as_of,
+            markdown,
+        } => Ok(OperationV1::Brief(BriefArgs {
+            story,
+            snapshot,
+            as_of,
+            markdown,
+        })),
+        _ => Err(DomainError::new(
+            ErrorCode::InternalError,
+            "unexpected command",
+        )),
     }
 }
 
@@ -216,15 +245,6 @@ fn map_ledger_read_cmd(command: Command) -> Result<OperationV1, DomainError> {
             as_of,
             story,
             epic,
-        })),
-        Command::Resume {
-            story,
-            snapshot,
-            as_of,
-        } => Ok(OperationV1::Resume(ResumeArgs {
-            story,
-            snapshot,
-            as_of,
         })),
         Command::MemorySearch {
             query_pos,

@@ -2,6 +2,7 @@
 
 pub mod activity;
 pub mod boot;
+pub mod brief;
 pub mod heat;
 pub mod ledger;
 pub mod resume;

@@ -116,9 +116,12 @@ pub(super) struct CliRememberArgs {
     /// Optional story ID linked to this memory (included in `engram resume --story`).
     #[arg(long)]
     pub(super) story: Option<String>,
-    /// Pin this memory into the mandatory boot prefix tier.
+    /// Pin this memory into the mandatory boot prefix tier (or matching stories when `--scope` is set).
     #[arg(long)]
     pub(super) pin: bool,
+    /// Optional repo-relative path prefix scoping this invariant to matching stories (repeatable, max 16).
+    #[arg(long = "scope")]
+    pub(super) scope: Vec<String>,
     /// Optional comma-separated tags (e.g. `--tags sqlite,perf`).
     #[arg(long, value_delimiter = ',')]
     pub(super) tags: Vec<String>,
@@ -235,6 +238,21 @@ pub(super) enum Command {
         /// Optional explicit UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
         #[arg(long)]
         as_of: Option<String>,
+    },
+    /// Generate a delegated subagent work brief from a story's live resume state and scoped rules.
+    Brief {
+        /// Target story ID to delegate.
+        #[arg(long)]
+        story: String,
+        /// Optional snapshot SHA-256 hash (defaults to HEAD).
+        #[arg(long)]
+        snapshot: Option<String>,
+        /// Optional explicit UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
+        #[arg(long)]
+        as_of: Option<String>,
+        /// Include a compact ready-to-dispatch Markdown brief in `data.markdown`.
+        #[arg(long)]
+        markdown: bool,
     },
     /// Search ledger memory text at a snapshot.
     #[command(name = "memory-search", alias = "memory_search")]
