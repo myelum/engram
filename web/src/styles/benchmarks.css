@@ -1,7 +1,8 @@
 /*
  * Benchmarks Section (`#benchmarks`):
- * Single 0-based linear bar comparison, collapsible methodology, compact indexing table,
- * and discrete live project activity line. Uses tokens.css exclusively (WCAG AA >= 4.8:1).
+ * 0-based linear bar comparison, release selector tabs, collapsible methodology,
+ * release progression table, compact indexing table, and live project activity footer.
+ * Uses tokens.css exclusively (WCAG AA >= 4.8:1).
  */
 
 .bench-header {
@@ -33,6 +34,12 @@
   min-width: 0;
 }
 
+.bench-card__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+}
+
 .bench-card__title {
   font-family: var(--font-display);
   font-size: clamp(1.15rem, 1.8vw, 1.45rem);
@@ -40,6 +47,48 @@
   line-height: 1.2;
   letter-spacing: -0.025em;
   color: var(--text-primary);
+}
+
+.bench-card__sub {
+  margin-top: var(--s-1);
+  font-size: var(--t-12);
+  color: var(--text-muted);
+}
+
+/* Release selector pills (v1.4, v1.3, v1.0) */
+.bench-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+.bench-tab {
+  cursor: pointer;
+  padding: 0.4rem 0.7rem;
+  min-height: 34px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: var(--t-12);
+  font-weight: 500;
+  line-height: 1.2;
+  transition:
+    border-color 140ms ease,
+    color 140ms ease,
+    background-color 140ms ease;
+}
+
+.bench-tab:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.bench-tab--active {
+  border-color: var(--border-accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
 }
 
 /* 0-based linear horizontal bar chart */
@@ -212,11 +261,21 @@
   color: var(--accent-bright);
 }
 
-/* Compact indexing table */
+/* Compact indexing & release progression tables */
+.bench-table-scroll {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
 .bench-table {
   width: 100%;
   border-collapse: collapse;
   font-size: var(--t-14);
+}
+
+.bench-table--history {
+  min-width: 640px;
 }
 
 .bench-table th {
@@ -229,12 +288,18 @@
   font-weight: 500;
   text-transform: uppercase;
   letter-spacing: 0.06em;
+  white-space: nowrap;
 }
 
 .bench-table td {
   padding: var(--s-3) 0;
   border-bottom: 1px solid var(--border-subtle);
   color: var(--text-primary);
+  vertical-align: middle;
+}
+
+.bench-table tbody tr.bench-history-row--active td {
+  background: var(--accent-soft);
 }
 
 .bench-table tbody tr:last-child td {
@@ -246,6 +311,45 @@
   white-space: nowrap;
   padding-left: var(--s-4);
   font-weight: 600;
+}
+
+.bench-table .bench-table__engram {
+  color: var(--accent-text);
+}
+
+.bench-table__scope {
+  padding-left: var(--s-3);
+  color: var(--text-secondary);
+  font-size: var(--t-13);
+}
+
+.bench-row-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 2px 6px 2px 2px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.bench-row-btn__main {
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.bench-history-row--active .bench-row-btn__main {
+  color: var(--accent-text);
+}
+
+.bench-row-btn__sub {
+  font-size: var(--t-12);
+  color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .bench-caption {

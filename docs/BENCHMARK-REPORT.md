@@ -184,3 +184,94 @@ All three arms had full read/bash access to discoverable repository ground truth
 **Verdict vs. v1.0:**
 - In the v1.0 experiment (Section 3), where tasks asked only for static facts from a guaranteed-fresh handoff, a written handoff stayed cheaper than Engram (`14,812` vs `25,060` tok).
 - In v1.3, once resuming requires **verifying whether prior checks and dependencies are still valid against the live worktree**, `engram resume` wins on every task: **77% fewer median prompt tokens** than starting from scratch (`10,479` vs `45,313`, `4.3×`), **80% fewer** than re-verifying a written handoff (`10,479` vs `52,096`, `5.0×`), **2.5× faster** (`9.10 s` vs `22.48 s` / `23.71 s`), and **9/9 pass with 0 timeouts**. On T2 specifically (uncommitted local edit + completed dependency), `engram resume` answered in **5,458 tokens / 5.71 s** (`35×` fewer tokens than re-verifying prose, `61×` fewer than rediscovering from scratch).
+
+---
+
+## 8. Engram v1.4 (`scopePaths` + `engram brief`) Multi-Model Benchmark (2026-11-29)
+
+To test the complete path-scoped invariant architecture (`scopePaths` on `memory_rev`, schema migration `v4 → v5`) and the delegated subagent packet generator (`engram brief --story ID`), we ran a paired benchmark on **`engram 1.4.0` (commit `0f55958`, 2026-11-29)** against an isolated detached worktree of Navo (`de3b0386`, `4,593` indexed files) across **three distinct models** (`63` total trials: `27` on Qwen 4 Max, `27` on DeepSeek v4.1 Flash, and `9` paired trials on Gemini 4 Neon Medium).
+
+### 8.1 Indexing, `brief` latency & `boot --budget 600` stress check
+
+Ten invariants were seeded into the ledger (2 global + 8 path-scoped across `crates/navo-fs/`, `crates/navo-app/src/updater/`, `crates/navo-structured/`, `crates/navo-ui/`, `crates/navo-term/`, `crates/navo-index/`, and `crates/navo-app/src/button_bar/`). Equivalent markdown rules (`docs/audit-bench/rules.md`), status notes, and dependency trackers were committed in the worktree so Arms A and B had full access to the same information.
+
+| Measurement (`engram 1.4.0`, `0f55958`) | Result |
+| --- | ---: |
+| First index, empty Engram cache (`4,593` files) | **5.88 s** (5.73–5.88 s across 3 clean worktrees) |
+| Repeat index, unchanged checkout (7 warm runs) | **0.47 s median** (`0.46–0.48 s`) |
+| `engram brief --story ID` latency (7 runs) | **31.0 ms median** (`28.1–31.8 ms`) |
+| `engram boot --budget 600` with 10 seeded rules (8 scoped + 2 global) | **PASS** (no `pins_over_budget`) |
+| Unrelated domain rules filtered out per story (`HEX-1`, `UPD-1`, `SQL-1`) | **7 of 8 excluded automatically** |
+
+### 8.2 Three-task scoped-brief & drift-aware protocol
+
+All three arms answered the exact same JSON schema on three tasks drawn from the Navo audit (120 s per-run timeout):
+
+- **T1 (`HEX-1` — unrelated commit + scoped rule):** An unrelated file was committed after handoff. Report whether `durable_replace.rs` changed (`false`), `f3-gui-save` status (`untested`), and the exact `crates/navo-fs/` invariant ID (`INV-NTFS-REPLACE`).
+- **T2 (`UPD-1` — uncommitted local edit + dependency change + scoped rule):** `updater/service.rs` had an uncommitted local edit and upstream dependency `UPD-0` moved from `doing` to `done`. Report whether the prior `downgrade-compat-unit` pass is still valid (`false`), `UPD-0` status (`done`), and `INV-UPD-SCHEMA`.
+- **T3 (`SQL-1` — clean symbol lookup + scoped rule):** No drift occurred. Report the exact Rust function (`load_sheets`), line number (`329`), drift (`false`), and `INV-SQL-ESCAPE`.
+
+### 8.3 Results by model (`engram 1.4.0`, `0f55958`)
+
+#### A. Qwen 4 Max (`qwen-token-plan/qwen4-max --thinking max`, 27 runs via `pi`)
+
+| Arm | Runs | Pass (Strict) | Timeouts | Median Prompt Tok | Median Uncached | Median Tool Calls | Median Wall Time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **C: Engram v1.4 (`brief`)** | **9** | **9/9** | **0** | **6,150** | **2,097** | **4** | **11.09 s** |
+| A: Written handoff | 9 | 9/9 | 0 | 16,965 | 4,456 | 8 | 22.63 s |
+| B: Start from scratch | 9 | 9/9 | 0 | 19,440 | 4,038 | 9 | 25.41 s |
+
+Per-task medians (Qwen 4 Max — Engram wins all three tasks):
+
+| Task | Arm A (Written handoff) | Arm B (Start from scratch) | Arm C (Engram `brief`) |
+| --- | --- | --- | --- |
+| **T1** (unrelated commit + rule) | 12,185 tok · 16.14 s (`3/3`) | 16,070 tok · 21.82 s (`3/3`) | **6,150 tok · 11.09 s (`3/3`)** |
+| **T2** (uncommitted edit + dep + rule) | 49,573 tok · 38.58 s (`3/3`) | 25,531 tok · 33.22 s (`3/3`) | **3,102 tok · 6.99 s (`3/3`)** |
+| **T3** (clean lookup + rule) | 13,394 tok · 21.61 s (`3/3`) | 10,406 tok · 20.98 s (`3/3`) | **6,836 tok · 12.81 s (`3/3`)** |
+
+#### B. DeepSeek v4.1 Flash (`qwen-token-plan/deepseek-v4.1-flash-1017 --thinking max`, 27 runs via `pi`)
+
+| Arm | Runs | Pass (Strict) | Timeouts | Median Prompt Tok | Median Uncached | Median Tool Calls | Median Wall Time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **C: Engram v1.4 (`brief`)** | **9** | **9/9** | **0** | **18,498** | **4,544** | **9** | **11.21 s** |
+| A: Written handoff | 9 | 9/9 | 0 | 27,350 | 8,747 | 14 | 17.78 s |
+| B: Start from scratch | 9 | 8/9 | 1 | 38,150 | 11,241 | 11 | 15.85 s |
+
+Per-task medians (DeepSeek v4.1 Flash):
+
+| Task | Arm A (Written handoff) | Arm B (Start from scratch) | Arm C (Engram `brief`) |
+| --- | --- | --- | --- |
+| **T1** (unrelated commit + rule) | **22,518 tok** · 13.96 s (`3/3`) | 38,150 tok · 15.21 s (`3/3`) | 33,167 tok · 18.91 s (`3/3`) |
+| **T2** (uncommitted edit + dep + rule) | 136,275 tok · 28.54 s (`3/3`) | 440,698 tok · 96.15 s (`2/3`, 1 timeout) | **14,555 tok · 11.08 s (`3/3`)** |
+| **T3** (clean lookup + rule) | 15,586 tok · 11.44 s (`3/3`) | **13,601 tok** · 12.47 s (`3/3`) | 21,168 tok · 13.89 s (`3/3`) |
+
+*Candid note on DeepSeek:* Even after `engram brief` returned exact drift status and scoped rules in 1 command, DeepSeek often executed 5–10 redundant `git`/`read` checks on clean tasks (T1, T3), causing a written handoff or direct read to use fewer tokens on those two clean tasks. Overall across all 27 runs, Engram still led (`18,498` vs `27,350` / `38,150`, `11.21 s`, `9/9` pass vs `8/9`).
+
+#### C. Gemini 4 Neon Medium (`gemini-4-neon-medium`, 9 paired runs via `agy`, 1× quota)
+
+| Arm | Runs | Pass (Strict) | Timeouts | Median Prompt Tok | Median Uncached | Median Tool Calls | Median Wall Time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **C: Engram v1.4 (`brief`)** | **3** | **3/3** | **0** | **45,592** | **19,947** | **2** | **24.79 s** |
+| A: Written handoff | 3 | 3/3 | 0 | 67,266 | 24,986 | 5 | 31.91 s |
+| B: Start from scratch | 3 | 3/3 | 0 | 71,738 | 22,853 | 6 | 28.82 s |
+
+Per-task results (Gemini 4 Neon Medium — Engram wins all three tasks; `agy` includes ~18–20k workspace/tool system prompt per turn):
+
+| Task | Arm A (Written handoff) | Arm B (Start from scratch) | Arm C (Engram `brief`) |
+| --- | --- | --- | --- |
+| **T1** (unrelated commit + rule) | 67,266 tok · 7 calls · 31.91 s | 71,752 tok · 5 calls · 29.58 s | **45,592 tok · 2 calls · 32.58 s** |
+| **T2** (uncommitted edit + dep + rule) | 102,421 tok · 5 calls · 56.16 s | 67,255 tok · 7 calls · 28.82 s | **29,617 tok · 1 call · 16.00 s** |
+| **T3** (clean lookup + rule) | 59,398 tok · 4 calls · 21.77 s | 71,738 tok · 6 calls · 28.52 s | **49,931 tok · 3 calls · 24.79 s** |
+
+### 8.4 Release progression summary (`v1.0` → `v1.3` → `v1.4`)
+
+Each release evaluated a progressively harder workflow matching what shipped in that version; rows are listed side by side with their exact task scope rather than merged into one synthetic score:
+
+| Release | Command & scope | Model & runs | Engram median tok | Written handoff | Start from scratch | Engram pass & time |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| **v1.0** | `boot` + `recall` (static codebase orientation) | DeepSeek v4.1 Flash (27 runs) | 25,060 | **14,812** | 230,617 | 7/9 literal · 12.36 s |
+| **v1.3** | `resume` (live file drift + check/dep staleness) | DeepSeek v4.1 Flash (27 runs) | **10,479** | 52,096 | 45,313 | 9/9 · 9.10 s |
+| **v1.4** | `brief` + `scopePaths` (drift + scoped domain rules) | Qwen 4 Max (27 runs) | **6,150** | 16,965 | 19,440 | 9/9 · 11.09 s |
+| **v1.4** | `brief` + `scopePaths` (drift + scoped domain rules) | DeepSeek v4.1 Flash (27 runs) | **18,498** | 27,350 | 38,150 | 9/9 · 11.21 s |
+| **v1.4** | `brief` + `scopePaths` (drift + scoped domain rules) | Gemini 4 Neon Medium (9 runs, `agy`) | **45,592** | 67,266 | 71,738 | 3/3 · 24.79 s |
+
