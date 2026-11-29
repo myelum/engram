@@ -22,7 +22,7 @@ export function TopNav({ isLive, theme, onToggleTheme }: TopNavProps) {
             <Fingerprint size={20} strokeWidth={1.75} />
           </span>
           <span className="brand-name">Engram</span>
-          <span className="brand-version mono">v1.3</span>
+          <span className="brand-version mono">v1.4</span>
         </a>
 
         <nav className="nav-acts" aria-label="Showcase acts">
@@ -46,13 +46,13 @@ export function TopNav({ isLive, theme, onToggleTheme }: TopNavProps) {
         <div className="nav-actions">
           <output
             className="nav-status-pill mono"
-            title={isLive ? "Live ledger telemetry" : "Engram v1.2"}
+            title={isLive ? "Live ledger telemetry" : "Engram v1.4"}
           >
             <span
               className={`nav-status-dot ${isLive ? "nav-status-dot--live" : ""}`}
               aria-hidden="true"
             />
-            <span>{isLive ? "LIVE" : "v1.2"}</span>
+            <span>{isLive ? "LIVE" : "v1.4"}</span>
           </output>
 
           <button
