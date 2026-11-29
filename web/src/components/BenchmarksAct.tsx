@@ -1,10 +1,10 @@
 /**
  * Benchmarks section (`id="benchmarks"`):
- * 1. Opening summary of v1.4 multi-model results and candid scope note.
- * 2. Single 0-based linear horizontal bar chart with release selector (v1.4, v1.3, v1.0).
- * 3. Strict 0-based linear Pareto efficiency frontier chart (tokens vs. wall time).
+ * 1. Opening summary of the 105-run identical-task ablation across 3 models.
+ * 2. Strict 0-based linear horizontal bar chart across all 5 methods (with historical v1.0 tab).
+ * 3. Strict 0-based linear Pareto efficiency frontier chart + all-model v1.0->v1.4 trajectories.
  * 4. Plain-English generalized requirements for each benchmark scenario (no T1/T2/T3 codes).
- * 5. Always-visible release progression table from v1.0 through v1.4 across models.
+ * 5. Apples-to-apples identical-task progression table (Qwen 4 Max, DeepSeek, Neon Medium).
  * 6. Compact indexing timing table ("How long does indexing take?").
  * 7. Discrete live project activity footer fed strictly from `/api/overview`.
  */
@@ -12,11 +12,12 @@
 import { useState } from "react";
 import type { OverviewPayload } from "../../server/types.ts";
 import {
-  BENCHMARK_EXPERIMENTS,
+  BENCHMARK_DATASETS,
   BENCHMARK_REPORT_URL,
-  type BenchmarkReleaseId,
-  DEFAULT_EXPERIMENT_ID,
-  getExperiment,
+  type BenchmarkDatasetId,
+  DEFAULT_DATASET_ID,
+  getDataset,
+  IDENTICAL_TASK_ROWS,
   INDEXING_CAPTION,
   INDEXING_ROWS,
   linearBarPercent,
@@ -28,10 +29,10 @@ type BenchmarksActProps = {
   readonly overview: OverviewPayload | null;
 };
 
-/** Renders the Benchmarks section with v1.0–v1.4 history, Pareto frontier, scenarios, and indexing timings. */
+/** Renders the Benchmarks section with 105-run identical-task ablation, Pareto frontier, and indexing timings. */
 export function BenchmarksAct({ overview }: BenchmarksActProps) {
-  const [selectedId, setSelectedId] = useState<BenchmarkReleaseId>(DEFAULT_EXPERIMENT_ID);
-  const active = getExperiment(selectedId);
+  const [selectedId, setSelectedId] = useState<BenchmarkDatasetId>(DEFAULT_DATASET_ID);
+  const active = getDataset(selectedId);
   const maxTokens = Math.max(...active.bars.map((bar) => bar.tokens));
   const updatedAt = overview ? (overview.latestSnapshotAt ?? overview.serverTime) : null;
 
@@ -47,41 +48,39 @@ export function BenchmarksAct({ overview }: BenchmarksActProps) {
           Resuming work with Engram
         </h2>
         <p className="bench-lead">
-          Across 63 scoped-brief runs on one Rust monorepo with three models, Engram 1.4 (
-          <code className="mono">engram brief</code>) cut median prompt tokens by 68% on Qwen 4 Max,
-          52% on DeepSeek v4.1 Flash, and 36% on Gemini 4 Neon Medium compared to starting from
-          scratch, while passing 100% of runs. When no freshness or rule check is required, a
-          freshly written handoff can still be cheaper, as seen in the v1.0 baseline below.
+          Across 105 identical-task runs on one Rust monorepo with three models, moving from Engram
+          v1.0 (<code className="mono">boot</code>) through v1.3 (
+          <code className="mono">resume</code>) to v1.4 (<code className="mono">brief</code>) cut
+          median prompt tokens by 87% on Qwen 4 Max, 75% on DeepSeek v4.1 Flash, and 35% on Gemini 4
+          Neon Medium. On static tasks with no drift to check, a freshly written handoff can still
+          be cheaper, as preserved in the v1.0 static baseline tab.
         </p>
       </header>
 
       <div className="bench-stack">
-        {/* 1. Primary Comparison: single 0-based linear horizontal bar chart with release selector */}
+        {/* 1. Primary Comparison: single 0-based linear horizontal bar chart across all 5 methods */}
         <article className="bench-card glass-panel" aria-labelledby="bench-tokens-title">
           <div className="bench-card__head">
             <div>
               <h3 id="bench-tokens-title" className="bench-card__title">
                 Median prompt tokens per session
               </h3>
-              <p className="bench-card__sub mono">
-                {active.release} ({active.command}) · {active.model} · {active.runsCount} runs ·{" "}
-                {active.commit}
-              </p>
+              <p className="bench-card__sub mono">{active.subtitle}</p>
             </div>
 
-            <div className="bench-tabs" role="tablist" aria-label="Select benchmark release">
-              {BENCHMARK_EXPERIMENTS.map((exp) => {
-                const isSelected = exp.id === active.id;
+            <div className="bench-tabs" role="tablist" aria-label="Select benchmark dataset">
+              {BENCHMARK_DATASETS.map((ds) => {
+                const isSelected = ds.id === active.id;
                 return (
                   <button
-                    key={exp.id}
+                    key={ds.id}
                     type="button"
                     role="tab"
                     aria-selected={isSelected}
                     className={`bench-tab mono ${isSelected ? "bench-tab--active" : ""}`}
-                    onClick={() => setSelectedId(exp.id)}
+                    onClick={() => setSelectedId(ds.id)}
                   >
-                    {exp.tabLabel}
+                    {ds.tabLabel}
                   </button>
                 );
               })}
@@ -92,10 +91,18 @@ export function BenchmarksAct({ overview }: BenchmarksActProps) {
             {active.bars.map((bar) => {
               const pct = linearBarPercent(bar.tokens, maxTokens);
               const formattedTokens = formatNumber(bar.tokens);
+              const isLatest = bar.kind === "engram-latest";
+              const fillClass =
+                bar.kind === "engram-latest"
+                  ? "bench-bar-fill--engram"
+                  : bar.kind === "engram-prior"
+                    ? "bench-bar-fill--prior"
+                    : "bench-bar-fill--neutral";
+
               return (
                 <li
                   key={`${active.id}-${bar.id}`}
-                  className={`bench-bar-row ${bar.isEngram ? "bench-bar-row--engram" : ""}`}
+                  className={`bench-bar-row ${isLatest ? "bench-bar-row--engram" : ""}`}
                 >
                   <div className="bench-bar-row__meta">
                     <span className="bench-bar-row__label">{bar.label}</span>
@@ -107,9 +114,7 @@ export function BenchmarksAct({ overview }: BenchmarksActProps) {
                   <div className="bench-bar-row__plot">
                     <div className="bench-bar-track" aria-hidden="true">
                       <span
-                        className={`bench-bar-fill ${
-                          bar.isEngram ? "bench-bar-fill--engram" : "bench-bar-fill--neutral"
-                        }`}
+                        className={`bench-bar-fill ${fillClass}`}
                         style={{ width: `${pct.toFixed(2)}%` }}
                       />
                     </div>
@@ -139,7 +144,7 @@ export function BenchmarksAct({ overview }: BenchmarksActProps) {
                 <li key={bullet}>{bullet}</li>
               ))}
               <li>
-                Full methodology, per-task medians, and complete v1.0–v1.4 logs:{" "}
+                Full methodology, per-scenario medians, and complete 105-run ablation logs:{" "}
                 <a
                   href={BENCHMARK_REPORT_URL}
                   target="_blank"
@@ -155,16 +160,18 @@ export function BenchmarksAct({ overview }: BenchmarksActProps) {
         </article>
 
         {/* 2. Strict 0-based linear Pareto efficiency frontier */}
-        <ParetoFrontierChart experiment={active} />
+        <ParetoFrontierChart dataset={active} />
 
         {/* 3. Plain-English generalized requirements for each tested scenario */}
         <article className="bench-card glass-panel" aria-labelledby="bench-scenarios-title">
           <div>
             <h3 id="bench-scenarios-title" className="bench-card__title">
-              What each scenario asked ({active.release})
+              {active.isIdenticalSuite
+                ? "What each identical scenario asked"
+                : "What the historical v1.0 static scenarios asked"}
             </h3>
             <p className="bench-card__sub mono">
-              Generalized prompts given identically to all three methods (read-only, JSON answer,
+              Generalized prompts given identically to all compared methods (read-only, JSON answer,
               120 s limit)
             </p>
           </div>
@@ -182,64 +189,74 @@ export function BenchmarksAct({ overview }: BenchmarksActProps) {
           </div>
         </article>
 
-        {/* 4. Full release progression table (v1.0 -> v1.3 -> v1.4 across models) */}
+        {/* 4. Strict apples-to-apples identical-task progression table across all 3 models */}
         <article className="bench-card glass-panel" aria-labelledby="bench-history-title">
           <h3 id="bench-history-title" className="bench-card__title">
-            Progression from v1.0 to v1.4
+            Identical-task progression: v1.0 → v1.3 → v1.4
           </h3>
 
           <div className="bench-table-scroll">
             <table className="bench-table bench-table--history">
               <thead>
                 <tr>
-                  <th scope="col">Release &amp; Model</th>
-                  <th scope="col">Workflow tested</th>
+                  <th scope="col">Model</th>
                   <th scope="col" className="bench-table__num">
-                    Engram
+                    Scratch
                   </th>
                   <th scope="col" className="bench-table__num">
                     Handoff
                   </th>
                   <th scope="col" className="bench-table__num">
-                    Scratch
+                    v1.0 boot
                   </th>
                   <th scope="col" className="bench-table__num">
-                    Pass · Time
+                    v1.3 resume
+                  </th>
+                  <th scope="col" className="bench-table__num">
+                    v1.4 brief
+                  </th>
+                  <th scope="col" className="bench-table__num">
+                    v1.0 → v1.4
                   </th>
                 </tr>
               </thead>
               <tbody>
-                {BENCHMARK_EXPERIMENTS.map((exp) => {
-                  const isSelected = exp.id === active.id;
+                {IDENTICAL_TASK_ROWS.map((row) => {
+                  const isSelected = row.id === active.id;
                   return (
                     <tr
-                      key={exp.id}
+                      key={row.id}
                       className={`bench-history-row ${isSelected ? "bench-history-row--active" : ""}`}
                     >
                       <td>
                         <button
                           type="button"
                           className="bench-row-btn"
-                          onClick={() => setSelectedId(exp.id)}
+                          onClick={() => setSelectedId(row.id)}
                           aria-pressed={isSelected}
                         >
-                          <span className="bench-row-btn__main">{exp.tabLabel}</span>
+                          <span className="bench-row-btn__main">{row.modelLabel}</span>
                           <span className="bench-row-btn__sub mono">
-                            {exp.command} · {exp.runsCount} runs
+                            {row.harnessNote} · {row.v14PassAndTime}
                           </span>
                         </button>
                       </td>
-                      <td className="bench-table__scope">{exp.scopeNote}</td>
+                      <td className="bench-table__num mono tabular">
+                        {formatNumber(row.scratchTokens)}
+                      </td>
+                      <td className="bench-table__num mono tabular">
+                        {formatNumber(row.handoffTokens)}
+                      </td>
+                      <td className="bench-table__num mono tabular">
+                        {formatNumber(row.v10Tokens)}
+                      </td>
+                      <td className="bench-table__num mono tabular">
+                        {formatNumber(row.v13Tokens)}
+                      </td>
                       <td className="bench-table__num bench-table__engram mono tabular">
-                        {formatNumber(exp.engramTokens)}
+                        {formatNumber(row.v14Tokens)}
                       </td>
-                      <td className="bench-table__num mono tabular">
-                        {formatNumber(exp.handoffTokens)}
-                      </td>
-                      <td className="bench-table__num mono tabular">
-                        {formatNumber(exp.scratchTokens)}
-                      </td>
-                      <td className="bench-table__num mono tabular">{exp.engramPassAndTime}</td>
+                      <td className="bench-table__num mono tabular">{row.v10ToV14Delta}</td>
                     </tr>
                   );
                 })}
@@ -248,9 +265,10 @@ export function BenchmarksAct({ overview }: BenchmarksActProps) {
           </div>
 
           <p className="bench-caption mono">
-            Each version tested the workflow shipped in that release (static orientation in v1.0,
-            live file drift in v1.3, drift + path-scoped domain rules in v1.4). Gemini 4 Neon Medium
-            ran via agy (~19k system prompt per turn). Select any row to inspect its charts above.
+            Every row ran the exact same 3 drift + scoped-rule scenarios, 10 seeded invariants, and
+            Engram 1.4.0 binary (0f55958, 105 total runs). Gemini 4 Neon Medium ran via agy (~19k
+            base system prompt per turn). Select any row to inspect its charts above, or open the
+            v1.0 static baseline tab for the original 2026-11-28 static-orientation experiment.
           </p>
         </article>
 

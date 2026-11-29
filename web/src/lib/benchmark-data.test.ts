@@ -1,95 +1,99 @@
 /**
- * Unit tests for Benchmarks section data invariants across v1.0, v1.3, and v1.4
- * (Qwen 4 Max, DeepSeek v4.1 Flash, Gemini 4 Neon Medium), mathematical Pareto frontier
- * computation, plain scenario labels (no T1/T2/T3), and 0-based linear bar scaling.
+ * Unit tests for the 105-run identical-task ablation (`v1.0 boot` -> `v1.3 resume` -> `v1.4 brief`),
+ * preserved historical `v1.0` static baseline, Pareto frontier math, and 0-based linear bar scaling.
  */
 
 import { describe, expect, it } from "bun:test";
 import {
-  BENCHMARK_EXPERIMENTS,
+  ABLATION_EVOLUTION_POINTS,
+  BENCHMARK_DATASETS,
   BENCHMARK_REPORT_URL,
   computeParetoFrontier,
-  DEFAULT_EXPERIMENT_ID,
-  EVOLUTION_PARETO_POINTS,
-  getExperiment,
+  DEFAULT_DATASET_ID,
+  getDataset,
+  IDENTICAL_TASK_ROWS,
   INDEXING_ROWS,
   linearBarPercent,
   niceAxisMax,
   percentReduction,
 } from "./benchmark-data.ts";
 
-describe("release progression datasets (v1.0 -> v1.3 -> v1.4)", () => {
-  it("preserves all five measured experiments and keeps every bar list strictly ascending", () => {
-    expect(BENCHMARK_EXPERIMENTS.map((exp) => exp.id)).toEqual([
-      "v1.4-qwen4",
-      "v1.4-deepseek",
-      "v1.4-neon",
-      "v1.3-deepseek",
-      "v1.0-deepseek",
+describe("105-run identical-task ablation datasets", () => {
+  it("preserves all three identical-task models plus historical v1.0 baseline in ascending bar order", () => {
+    expect(BENCHMARK_DATASETS.map((ds) => ds.id)).toEqual([
+      "qwen4",
+      "deepseek",
+      "neon",
+      "v1.0-static",
     ]);
 
-    for (const exp of BENCHMARK_EXPERIMENTS) {
-      expect(exp.bars).toHaveLength(3);
-      const [first, second, third] = exp.bars;
-      expect(first?.tokens ?? 0).toBeLessThanOrEqual(second?.tokens ?? 0);
-      expect(second?.tokens ?? 0).toBeLessThanOrEqual(third?.tokens ?? 0);
-      expect(exp.bars.filter((bar) => bar.isEngram)).toHaveLength(1);
-      expect(exp.scenarios).toHaveLength(3);
-      for (const sc of exp.scenarios) {
+    for (const ds of BENCHMARK_DATASETS) {
+      for (let i = 1; i < ds.bars.length; i += 1) {
+        expect(ds.bars[i - 1]?.tokens ?? 0).toBeLessThanOrEqual(ds.bars[i]?.tokens ?? 0);
+      }
+      expect(ds.bars.filter((bar) => bar.kind === "engram-latest")).toHaveLength(1);
+      expect(ds.scenarios).toHaveLength(3);
+      for (const sc of ds.scenarios) {
         expect(sc.name).not.toMatch(/\bT[123]\b/);
         expect(sc.requirement.length).toBeGreaterThan(30);
       }
     }
   });
 
-  it("defaults to v1.4 Qwen 4 Max and preserves exact reductions across models and versions", () => {
-    const qwen = getExperiment(DEFAULT_EXPERIMENT_ID);
-    expect(qwen.id).toBe("v1.4-qwen4");
-    expect(Math.round(percentReduction(qwen.scratchTokens, qwen.engramTokens))).toBe(68);
-    expect(Math.round(percentReduction(qwen.handoffTokens, qwen.engramTokens))).toBe(64);
+  it("shows strict monotonic token reduction v1.0 -> v1.3 -> v1.4 on every model", () => {
+    expect(IDENTICAL_TASK_ROWS).toHaveLength(3);
+    const totalRuns = IDENTICAL_TASK_ROWS.reduce((acc, r) => acc + r.runsCount, 0);
+    expect(totalRuns).toBe(105);
 
-    const ds14 = getExperiment("v1.4-deepseek");
-    expect(Math.round(percentReduction(ds14.scratchTokens, ds14.engramTokens))).toBe(52);
+    for (const row of IDENTICAL_TASK_ROWS) {
+      expect(row.v14Tokens).toBeLessThan(row.v13Tokens);
+      expect(row.v13Tokens).toBeLessThan(row.v10Tokens);
+      expect(row.v14Tokens).toBeLessThan(row.handoffTokens);
+      expect(row.v14Tokens).toBeLessThan(row.scratchTokens);
+    }
 
-    const neon14 = getExperiment("v1.4-neon");
-    expect(Math.round(percentReduction(neon14.scratchTokens, neon14.engramTokens))).toBe(36);
-
-    const ds13 = getExperiment("v1.3-deepseek");
-    expect(Math.round(percentReduction(ds13.scratchTokens, ds13.engramTokens))).toBe(77);
-
-    const ds10 = getExperiment("v1.0-deepseek");
-    expect(ds10.bars[0]?.label).toBe("Fresh written handoff");
-    expect(ds10.bars[1]?.isEngram).toBe(true);
-    expect(Math.round(percentReduction(ds10.scratchTokens, ds10.engramTokens))).toBe(89);
+    const qwen = IDENTICAL_TASK_ROWS[0];
+    const ds = IDENTICAL_TASK_ROWS[1];
+    const neon = IDENTICAL_TASK_ROWS[2];
+    expect(Math.round(percentReduction(qwen?.v10Tokens ?? 0, qwen?.v14Tokens ?? 0))).toBe(87);
+    expect(Math.round(percentReduction(ds?.v10Tokens ?? 0, ds?.v14Tokens ?? 0))).toBe(75);
+    expect(Math.round(percentReduction(neon?.v10Tokens ?? 0, neon?.v14Tokens ?? 0))).toBe(35);
   });
 
   it("scales bars strictly linearly from zero without distortion", () => {
-    const maxTokens = 19_440;
+    const qwen = getDataset(DEFAULT_DATASET_ID);
+    expect(qwen.id).toBe("qwen4");
+    const maxTokens = 48_545;
     expect(linearBarPercent(0, maxTokens)).toBe(0);
-    expect(linearBarPercent(6_150, maxTokens)).toBeCloseTo(31.64, 2);
-    expect(linearBarPercent(16_965, maxTokens)).toBeCloseTo(87.27, 2);
+    expect(linearBarPercent(6_150, maxTokens)).toBeCloseTo(12.67, 2);
     expect(linearBarPercent(maxTokens, maxTokens)).toBe(100);
   });
 });
 
 describe("Pareto efficiency frontier math", () => {
-  it("computes the exact non-dominated frontier for Qwen 4 Max, v1.0, and evolution views", () => {
-    const qwenFrontier = computeParetoFrontier(getExperiment("v1.4-qwen4").paretoPoints);
-    expect(qwenFrontier.map((p) => p.id)).toEqual(["q4-c-t2"]);
-    expect(qwenFrontier[0]?.arm).toBe("engram");
-
-    const v10Frontier = computeParetoFrontier(getExperiment("v1.0-deepseek").paretoPoints);
-    expect(v10Frontier.map((p) => p.id)).toEqual(["ds10-a"]);
-    expect(v10Frontier[0]?.arm).toBe("handoff");
-
-    const evoFrontier = computeParetoFrontier(EVOLUTION_PARETO_POINTS);
-    expect(evoFrontier.map((p) => p.id)).toEqual(["evo-v14-qwen4", "evo-v13-ds"]);
+  it("computes exact non-dominated frontiers on model and cross-model evolution views", () => {
+    expect(computeParetoFrontier(getDataset("qwen4").paretoPoints).map((p) => p.id)).toEqual([
+      "q4-v14",
+    ]);
+    expect(computeParetoFrontier(getDataset("deepseek").paretoPoints).map((p) => p.id)).toEqual([
+      "ds-v14",
+    ]);
+    expect(computeParetoFrontier(getDataset("neon").paretoPoints).map((p) => p.id)).toEqual([
+      "n-v14",
+      "n-v13",
+    ]);
+    expect(computeParetoFrontier(getDataset("v1.0-static").paretoPoints).map((p) => p.id)).toEqual([
+      "s10-hand",
+    ]);
+    expect(computeParetoFrontier(ABLATION_EVOLUTION_POINTS).map((p) => p.id)).toEqual([
+      "evo-q4-v14",
+    ]);
   });
 
   it("produces clean 0-based round axis ceilings", () => {
-    expect(niceAxisMax(49_573)).toBe(60_000);
-    expect(niceAxisMax(38.58)).toBe(50);
-    expect(niceAxisMax(19_440)).toBe(24_000);
+    expect(niceAxisMax(73_417)).toBe(100_000);
+    expect(niceAxisMax(48_545)).toBe(60_000);
+    expect(niceAxisMax(88.52)).toBe(100);
   });
 });
 

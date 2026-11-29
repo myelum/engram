@@ -102,22 +102,20 @@ In-process `gix` + `tree-sitter` indexes declarations and call sites into SQLite
 
 ---
 
-## Measured benchmarks (`v1.0` → `v1.4`)
+## Measured benchmarks (105 identical-task runs, `v1.0` → `v1.4`)
 
-Measured on an isolated 40-crate Rust monorepo (`4,593` indexed files, `engram 1.4.0` commit `0f55958`), comparing Engram against a written handoff note and starting from scratch across three models:
+Measured apples-to-apples on the **exact same 3 drift + scoped-rule scenarios** against an isolated 40-crate Rust monorepo (`4,593` indexed files, `engram 1.4.0` commit `0f55958`), comparing all five workflows across three models:
 
-| Release | Workflow tested | Model & runs | Engram | Written handoff | Start from scratch | Engram pass & time |
-| --- | --- | --- | ---: | ---: | ---: | --- |
-| **v1.4** | `brief` + `scopePaths` (drift + domain rules) | Qwen 4 Max (`pi`, 27 runs) | **6,150 tok** | 16,965 tok | 19,440 tok | **9/9 · 11.09 s** |
-| **v1.4** | `brief` + `scopePaths` (drift + domain rules) | DeepSeek v4.1 Flash (`pi`, 27 runs) | **18,498 tok** | 27,350 tok | 38,150 tok | **9/9 · 11.21 s** |
-| **v1.4** | `brief` + `scopePaths` (drift + domain rules) | Gemini 4 Neon Medium (`agy`, 9 runs) | **45,592 tok** | 67,266 tok | 71,738 tok | **3/3 · 24.79 s** |
-| **v1.3** | `resume` (live file drift + check staleness) | DeepSeek v4.1 Flash (`pi`, 27 runs) | **10,479 tok** | 52,096 tok | 45,313 tok | **9/9 · 9.10 s** |
-| **v1.0** | `boot` + `recall` (static orientation, no drift) | DeepSeek v4.1 Flash (`pi`, 27 runs) | 25,060 tok | **14,812 tok** | 230,617 tok | 7/9 literal · 12.36 s |
+| Model & runs | Start from scratch | Written handoff | v1.0 (`boot`) | v1.3 (`resume`) | v1.4 (`brief`) | v1.0 → v1.4 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Qwen 4 Max** (`pi`, 45 runs) | 19,440 tok (`9/9`) | 16,965 tok (`9/9`) | 48,545 tok (`8/9`) | 22,231 tok (`9/9`) | **6,150 tok (`9/9`, 11.1 s)** | **−87% tok · 8.0× faster** |
+| **DeepSeek v4.1 Flash** (`pi`, 45 runs) | 38,150 tok (`8/9`) | 27,350 tok (`9/9`) | 73,417 tok (`9/9`) | 34,972 tok (`9/9`) | **18,498 tok (`9/9`, 11.2 s)** | **−75% tok · 3.3× faster** |
+| **Gemini 4 Neon Medium** (`agy`, 15 runs) | 71,738 tok (`3/3`) | 67,266 tok (`3/3`) | 69,611 tok (`3/3`) | 46,579 tok (`3/3`) | **45,592 tok (`3/3`, 24.8 s)** | **−35% tok · 8 → 2 calls** |
 
 - **Indexing & command latency (`v1.4.0`):** `5.88 s` first index (empty cache), `0.47 s` median repeat index (unchanged checkout), `31.0 ms` median `engram brief --story ID`.
-- **Honest scope note:** When no freshness check or scoped rule lookup is needed (like the static `v1.0` baseline), a freshly written handoff can still be cheaper and faster. Once files drift, dependencies close, or domain rules grow, `engram resume` and `engram brief` cut median prompt tokens by **36%–80%** and eliminate exploration timeouts.
+- **Honest scope note:** On static tasks where no drift or rule check is required (original `v1.0` baseline: `14,812` handoff vs `25,060` Engram vs `230,617` scratch), a freshly written handoff can still be cheaper. Once files drift, dependencies close, or domain rules are scoped by path, `v1.0` (`boot`) struggles (`48k–73k` tok), `v1.3` (`resume`) halves token usage, and `v1.4` (`brief`) beats every baseline on every model.
 
-Explore the interactive Pareto frontier and full progression at [engram.erzago.duckdns.org/#benchmarks](https://engram.erzago.duckdns.org/#benchmarks) or read the complete logs in [docs/BENCHMARK-REPORT.md](docs/BENCHMARK-REPORT.md).
+Explore the interactive Pareto frontier and identical-task ablation at [engram.erzago.duckdns.org/#benchmarks](https://engram.erzago.duckdns.org/#benchmarks) or read the complete logs in [docs/BENCHMARK-REPORT.md](docs/BENCHMARK-REPORT.md).
 
 ---
 
