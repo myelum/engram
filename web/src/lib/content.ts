@@ -83,6 +83,15 @@ export type Release = {
   readonly detail: string;
 };
 
+export type PlannedRelease = {
+  readonly version: string;
+  readonly items: readonly string[];
+};
+
+/**
+ * Shipped releases, oldest first. Releasing means editing this list and `PLANNED`, nothing else:
+ * the row's columns, bands and canvas follow (`release-columns.ts`).
+ */
 export const RELEASES: readonly Release[] = [
   {
     version: "1.0",
@@ -120,12 +129,16 @@ export const RELEASES: readonly Release[] = [
   },
 ];
 
-export const NEXT: readonly string[] = [
-  "Safe writes from agents",
-  "A brief built from the task itself",
-  "Memory that arrives when code is touched",
-  "Checks that enforce your rules",
-];
+/** The next release: its ring stays empty until it moves into `RELEASES`. */
+export const PLANNED: PlannedRelease = {
+  version: "1.6",
+  items: [
+    "Safe writes from agents",
+    "A brief built from the task itself",
+    "Memory that arrives when code is touched",
+    "Checks that enforce your rules",
+  ],
+};
 
 export const QUICK_START: readonly { readonly command: string; readonly note: string }[] = [
   { command: "cargo build --release", note: "One Rust binary." },

@@ -31,7 +31,8 @@ export function ResultsTable() {
     <div className="exhibit">
       <h3>The same three tasks, five ways</h3>
       <p className="note">
-        Median prompt tokens. 105 read-only runs on one 40-crate Rust workspace.
+        Median prompt tokens. Earlier setup: 105 read-only runs on Engram 1.0 to 1.4, not isolated.
+        Do not compare these with the 1.5.0 numbers above.
       </p>
       {/* biome-ignore lint/a11y/noNoninteractiveTabindex: keyboards must be able to scroll the table */}
       <section className="table-scroll" aria-label="Read-only results table" tabIndex={0}>
