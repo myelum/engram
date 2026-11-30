@@ -11,6 +11,10 @@ use crate::contract::requests::{
     MemorySearchArgs, OperationV1, OutlineArgs, ReadyArgs, RecallArgs, ReleaseArgs, RequestBudget,
     RequestV1, ResumeArgs, RollbackArgs,
 };
+use crate::contract::requests_v16::{
+    CaptureArgs, HandoffResolveArgs, ImpactArgs, MatchArgs, QuirkAddArgs, QuirkListArgs,
+    QuirkRemoveArgs, ReviewArgs, SettingsArgs, SettingsSetArgs,
+};
 use crate::contract::types::{
     DEFAULT_OUTLINE_LIMIT, DomainError, ErrorCode, WIRE_VERSION, limits, parse_utc_timestamp,
     validate_limit, validate_limit_with_default, validate_logical_id, validate_relative_path,
@@ -198,6 +202,40 @@ fn decode_operation(op_name: &str, args_val: CanonicalValue) -> Result<Operation
         )?))),
         "resume" => Ok(OperationV1::Resume(parse_args::<ResumeArgs>(sv, "resume")?)),
         "brief" => Ok(OperationV1::Brief(parse_args::<BriefArgs>(sv, "brief")?)),
+        _ => decode_v16_operation(op_name, sv),
+    }
+}
+
+fn decode_v16_operation(op_name: &str, sv: serde_json::Value) -> Result<OperationV1, DomainError> {
+    match op_name {
+        "settings" => Ok(OperationV1::Settings(parse_args::<SettingsArgs>(
+            sv, "settings",
+        )?)),
+        "settings_set" => Ok(OperationV1::SettingsSet(parse_args::<SettingsSetArgs>(
+            sv,
+            "settings_set",
+        )?)),
+        "review" => Ok(OperationV1::Review(parse_args::<ReviewArgs>(sv, "review")?)),
+        "handoff_resolve" => Ok(OperationV1::HandoffResolve(
+            parse_args::<HandoffResolveArgs>(sv, "handoff_resolve")?,
+        )),
+        "match" => Ok(OperationV1::Match(parse_args::<MatchArgs>(sv, "match")?)),
+        "impact" => Ok(OperationV1::Impact(parse_args::<ImpactArgs>(sv, "impact")?)),
+        "capture" => Ok(OperationV1::Capture(parse_args::<CaptureArgs>(
+            sv, "capture",
+        )?)),
+        "quirk_list" => Ok(OperationV1::QuirkList(parse_args::<QuirkListArgs>(
+            sv,
+            "quirk_list",
+        )?)),
+        "quirk_add" => Ok(OperationV1::QuirkAdd(parse_args::<QuirkAddArgs>(
+            sv,
+            "quirk_add",
+        )?)),
+        "quirk_remove" => Ok(OperationV1::QuirkRemove(parse_args::<QuirkRemoveArgs>(
+            sv,
+            "quirk_remove",
+        )?)),
         _ => Err(DomainError::new(
             ErrorCode::InvalidInput,
             "unknown operation name",
@@ -288,6 +326,18 @@ pub fn validate_request(mut req: RequestV1) -> Result<RequestV1, DomainError> {
         OperationV1::HandoffSave(a) => validate_handoff_save(a)?,
         OperationV1::Resume(a) => validate_resume(a)?,
         OperationV1::Brief(a) => validate_brief(a)?,
+        OperationV1::Settings(a) => a.validate()?,
+        OperationV1::SettingsSet(a) => {
+            let _ = a.validate()?;
+        }
+        OperationV1::Review(a) => a.validate()?,
+        OperationV1::HandoffResolve(a) => a.validate()?,
+        OperationV1::Match(a) => a.validate()?,
+        OperationV1::Impact(a) => a.validate()?,
+        OperationV1::Capture(a) => a.validate()?,
+        OperationV1::QuirkList(a) => a.validate()?,
+        OperationV1::QuirkAdd(a) => a.validate()?,
+        OperationV1::QuirkRemove(a) => a.validate()?,
     }
     Ok(req)
 }
