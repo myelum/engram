@@ -6,9 +6,9 @@ use rusqlite::{Connection, TransactionBehavior, params};
 
 use crate::contract::{
     CursorPayload, DiffArgs, DiffData, DiffItem, DomainError, EffectiveBudget, EnvelopeOk,
-    ErrorCode, ErrorDetails, EvidenceFreshness, HistoryArgs, HistoryData, HistoryItem, InspectArgs,
-    InspectData, InspectKind, WIRE_VERSION, encode_envelope_with_lf, fits, format_utc_timestamp,
-    validate_limit,
+    ErrorCode, ErrorDetails, EvidenceProbe, EvidenceRef, HistoryArgs, HistoryData, HistoryItem,
+    InspectArgs, InspectData, InspectKind, Predicate, PredicateStatus, WIRE_VERSION,
+    encode_envelope_with_lf, fits, format_utc_timestamp, validate_limit,
 };
 use crate::store::inspect_items::{inspect_memory_item, inspect_ticket_item};
 use crate::store::ledger::{LedgerStore, SnapshotHeader, load_head_snapshot_tx};
@@ -122,15 +122,17 @@ impl LedgerStore {
 
     /// Detailed inspection of one memory or ticket revision, with optional live evidence check
     /// (`verifyEvidence`) or aggregated `view:"story"` (`ARCHITECTURE.md:53`).
-    pub fn inspect<F>(
+    pub fn inspect<F, P>(
         &mut self,
         args: &InspectArgs,
         now_secs: i64,
         budget: EffectiveBudget,
-        mut verify_evidence_fn: F,
+        mut evidence_fn: F,
+        mut predicate_fn: P,
     ) -> Result<String, DomainError>
     where
-        F: FnMut(&str, &str) -> EvidenceFreshness,
+        F: FnMut(&EvidenceRef) -> EvidenceProbe,
+        P: FnMut(&Predicate) -> PredicateStatus,
     {
         let tx = self
             .conn
@@ -148,7 +150,8 @@ impl LedgerStore {
                     &snap,
                     &args.id,
                     args.verify_evidence,
-                    &mut verify_evidence_fn,
+                    &mut evidence_fn,
+                    &mut predicate_fn,
                 )?,
                 false,
             ),
