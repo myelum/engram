@@ -2,10 +2,10 @@
 
 use crate::contract::{
     ActivityArgs, BootArgs, BriefArgs, ClaimArgs, ClaimState, ClaimsArgs, CommitArgs, DecayArgs,
-    DiffArgs, DomainError, ErrorCode, HandoffArgs, HandoffSaveArgs, HeartbeatArgs, HistoryArgs,
-    IndexArgs, InspectArgs, InspectKind, InspectView, LeaseMode, MemorySearchArgs, MemorySetStatus,
-    OperationV1, OutlineArgs, ReadyArgs, RecallArgs, ReleaseArgs, ReleaseClaimSpec, ResumeArgs,
-    RollbackArgs,
+    DiffArgs, DomainError, ErrorCode, HandoffArgs, HandoffResolveArgs, HandoffSaveArgs,
+    HeartbeatArgs, HistoryArgs, IndexArgs, InspectArgs, InspectKind, InspectView, LeaseMode,
+    MemorySearchArgs, MemorySetStatus, OperationV1, OutlineArgs, ReadyArgs, RecallArgs,
+    ReleaseArgs, ReleaseClaimSpec, ResumeArgs, RollbackArgs,
 };
 use crate::transport::cli_args::{
     CliClaimState, CliInspectKind, CliInspectView, CliLeaseMode, CliMemStatus, Command,
@@ -441,10 +441,16 @@ fn map_handoff_cmd(command: Command) -> Result<OperationV1, DomainError> {
                 tracked_files: Vec::new(),
                 checks,
                 supersedes_id: args.supersedes_id,
-                supersede_latest: false,
-                continues_session: None,
+                supersede_latest: args.supersede_latest,
+                continues_session: args.continues_session,
                 tier: None,
             })))
+        }
+        Command::HandoffResolve { id, request_id } => {
+            Ok(OperationV1::HandoffResolve(HandoffResolveArgs {
+                request_id: request_id.unwrap_or_else(new_uuid_v4),
+                id,
+            }))
         }
         _ => Err(DomainError::new(
             ErrorCode::InternalError,
