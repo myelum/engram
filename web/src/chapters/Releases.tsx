@@ -9,6 +9,8 @@ import { RELEASE_ROW, releaseFigure } from "../stage/formations/plates.ts";
 
 /** Folded releases listed in the open on desktop; more go behind a disclosure. */
 const LISTED_OPENLY = 3;
+/** Longest range, in characters, that stays on one line of its column; "1.0–1.1" has seven. */
+const ONE_LINE_RANGE = 7;
 
 type Older = Extract<ReleaseColumn, { kind: "older" }>;
 
@@ -44,6 +46,22 @@ function OlderLines({ column }: { column: Older }) {
   );
 }
 
+/** The older column's range; a long one breaks after its dash (`closing.css`). */
+function RangeHeading({ range }: { range: string }) {
+  const [first = "", last = ""] = range.split("–");
+  return (
+    <p
+      className="release-version release-range display"
+      data-long={range.length > ONE_LINE_RANGE || undefined}
+      // The longer of the two lines, counting the dash, sets the size.
+      style={{ "--line-chars": Math.max(first.length + 1, last.length) } as CSSProperties}
+    >
+      <span>{first}–</span>
+      <span>{last}</span>
+    </p>
+  );
+}
+
 /** Stacked, the folded releases are one closed row; in the row they are the first column. */
 function OlderColumn({ column, stacked }: { column: Older; stacked: boolean }) {
   const listId = useId();
@@ -63,7 +81,7 @@ function OlderColumn({ column, stacked }: { column: Older; stacked: boolean }) {
   return (
     <li className="release-older">
       <OlderDiscs column={column} stacked={false} />
-      <p className="release-version release-range display">{column.range}</p>
+      <RangeHeading range={column.range} />
       <h3 id={listId}>Earlier releases</h3>
       {column.releases.length > LISTED_OPENLY ? (
         <div className="release-fold">

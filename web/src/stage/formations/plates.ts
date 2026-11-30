@@ -48,6 +48,10 @@ const BAND_WIDTH = 0.135;
 const BAND_HEAT = [1, 0.84, 0.66, 0.5, 0.3, 0.14] as const;
 /** Bands that fit at full width; more of them share the same outer edge, each one thinner. */
 const FULL_BANDS = BAND_HEAT.length;
+/** A band's strands reach this far either side of its radius, as a share of the band width. */
+const BAND_SPREAD = 0.42;
+/** The last of `n` bands ends `n - EDGE_INSET` band widths past the core. */
+const EDGE_INSET = 1.5 - BAND_SPREAD;
 /** Seed suffix and `figureFromSeed` layer of the first bands: core, rose, two weaves, two laces. */
 const PATTERNS = [
   ["", 0],
@@ -79,11 +83,12 @@ function bandHeat(i: number, of: number): number {
  */
 function band(i: number, of: number): Layer {
   const pattern = bandPattern(i);
+  // A longer major narrows its bands so that its last one ends where the sixth one does.
   const width =
-    of <= FULL_BANDS ? BAND_WIDTH : (BAND_WIDTH * (FULL_BANDS - 1)) / Math.max(1, of - 1);
+    of <= FULL_BANDS ? BAND_WIDTH : (BAND_WIDTH * (FULL_BANDS - EDGE_INSET)) / (of - EDGE_INSET);
   const reach = pattern.amplitude + pattern.harmonicAmplitude;
   // The core scales as a whole; an outer band keeps a margin on both sides of its own radius.
-  const scale = i === 0 ? CORE_EDGE / (pattern.radius + reach) : (width * 0.42) / reach;
+  const scale = i === 0 ? CORE_EDGE / (pattern.radius + reach) : (width * BAND_SPREAD) / reach;
   const radius = i === 0 ? pattern.radius * scale : CORE_EDGE + (i - 0.5) * width;
   return {
     ...pattern,

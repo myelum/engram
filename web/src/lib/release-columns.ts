@@ -34,6 +34,10 @@ type Engraved = { readonly release: Release; readonly disc: Disc };
 
 const majorOf = (release: Release): string => release.version.split(".")[0] ?? release.version;
 
+/** Oldest first, comparing version parts as numbers: 1.2, 1.2.1, 1.10. */
+const byVersion = (a: Release, b: Release): number =>
+  a.version.localeCompare(b.version, "en", { numeric: true });
+
 function engrave(releases: readonly Release[]): readonly Engraved[] {
   const majors = releases.map(majorOf);
   return releases.map((release, i) => {
@@ -56,12 +60,15 @@ function olderColumn(folded: readonly Engraved[]): ReleaseColumn {
   };
 }
 
-/** The row, oldest first: at most `OWN_COLUMNS` shipped columns, then the planned release. */
+/**
+ * The row, oldest first whatever order the list is in: at most `OWN_COLUMNS` shipped columns,
+ * then the planned release.
+ */
 export function releaseColumns(
   releases: readonly Release[],
   planned: PlannedRelease,
 ): readonly ReleaseColumn[] {
-  const all = engrave(releases);
+  const all = engrave(releases.toSorted(byVersion));
   // The older column takes one of the places, so one release fewer keeps its own.
   const folded = all.length > OWN_COLUMNS ? all.length - (OWN_COLUMNS - 1) : 0;
   return [

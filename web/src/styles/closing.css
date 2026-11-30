@@ -67,6 +67,18 @@
   line-height: 2.94rem;
   white-space: nowrap;
 }
+.release-older {
+  container-type: inline-size;
+}
+/* A long range takes two lines of the same line box, sized to fit the column. */
+.release-row p.release-range[data-long] {
+  /* A character of the display face is at most 0.55em wide here. */
+  font-size: min(1.47rem, 100cqi / (var(--line-chars) * 0.55));
+  line-height: 1.47rem;
+}
+.release-range[data-long] span {
+  display: block;
+}
 .release-discs {
   display: flex;
   flex-wrap: wrap;
