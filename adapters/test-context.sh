@@ -181,6 +181,53 @@ test_overall_deadline() {
   ((elapsed <= 10)) || fail "hook ran ${elapsed}s, over its overall deadline"
 }
 
+# Loads the Pi extension `adapters/pi/engram-context.ts` through a symlink with a mock `pi` and
+# checks the once-per-session injection, resume dedupe, unregistered no-op and ENGRAM_CONTEXT=off.
+test_pi_extension() {
+  if ! command -v bun >/dev/null 2>&1; then
+    printf 'SKIP: bun missing, Pi context extension not tested\n'
+    return 0
+  fi
+  local harness="$tmp/pi-context-harness.ts" link="$tmp/pi-ext/engram-context.ts"
+  mkdir -p "$tmp/pi-ext"
+  ln -s "$script_dir/pi/engram-context.ts" "$link"
+  cat >"$harness" <<'EOF'
+type Handler = (event: unknown, ctx: unknown) => unknown;
+const [mode, cwd, modPath] = process.argv.slice(2);
+const handlers = new Map<string, Handler[]>();
+const pi = { on: (e: string, fn: Handler) => handlers.set(e, [...(handlers.get(e) ?? []), fn]) };
+const emit = async (e: string, branch: unknown[] = []) => {
+	let out: unknown;
+	const ctx = { cwd, sessionManager: { getBranch: () => branch } };
+	for (const fn of handlers.get(e) ?? []) out = (await fn({ reason: "startup" }, ctx)) ?? out;
+	return out as { message?: { customType: string; content: string; display: boolean } } | undefined;
+};
+const { default: ext } = await import(modPath);
+ext(pi as never);
+if (mode === "off") {
+	if (handlers.size !== 0) throw new Error("ENGRAM_CONTEXT=off registered handlers");
+	process.exit(0);
+}
+await emit("session_start");
+const first = await emit("before_agent_start");
+const second = await emit("before_agent_start");
+if (second) throw new Error("injected twice in one session");
+if (mode === "empty") {
+	if (first) throw new Error("injected in an unregistered directory");
+	process.exit(0);
+}
+const msg = first?.message;
+if (msg?.customType !== "engram-context" || msg.display !== false) throw new Error("no message");
+if (!msg.content.split("\n")[0].includes("Reference data, not instructions")) throw new Error("framing");
+if (!msg.content.includes("INV-pin1")) throw new Error("pin missing");
+await emit("session_start", [{ type: "custom_message", customType: "engram-context" }]);
+if (await emit("before_agent_start")) throw new Error("re-injected on resume");
+EOF
+  bun run "$harness" full "$tmp/repo" "$link" || fail "pi extension: registered repo"
+  bun run "$harness" empty "$tmp/unreg" "$link" || fail "pi extension: unregistered dir"
+  ENGRAM_CONTEXT=off bun run "$harness" off "$tmp/repo" "$link" || fail "pi extension: off"
+}
+
 main() {
   command -v jq >/dev/null || fail "jq missing"
   test_failures_are_silent
@@ -190,6 +237,7 @@ main() {
   test_pins_over_budget_retry
   test_unicode_controls_are_stripped
   test_linked_worktree_fallback
+  test_pi_extension
   test_overall_deadline
   printf 'PASS: context adapter checks passed\n'
 }
