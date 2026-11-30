@@ -359,7 +359,10 @@ fn probe_dirty_size(
     }
     let mtime = metadata_mtime_ns(&meta);
     let size = i64::try_from(meta.len()).unwrap_or(i64::MAX);
-    if row.size != size || row.mtime_ns != mtime {
+    // Racy-git rule: a file modified in the second it was indexed can hide a same-size edit
+    // behind an unchanged (size, mtime) pair, so re-hash it (as `can_stat_skip_bulk_file` does).
+    let racy = mtime.div_euclid(1_000_000_000) >= row.indexed_at;
+    if racy || row.size != size || row.mtime_ns != mtime {
         Ok(Some(meta.len()))
     } else {
         Ok(None)
@@ -442,6 +445,9 @@ pub fn refresh_single_file(
 
     let blob_id = crate::source::git::hash_working_blob(git.blob_alg, &read.bytes);
     if is_cached_row_unchanged(existing.as_ref(), &read, &blob_id, target.index_oid) {
+        if let Some(row) = existing.as_ref() {
+            restamp_racy_row(cache, row, target.now_secs);
+        }
         return Ok(RefreshOutcome::Unchanged);
     }
     publish_verified_read(
@@ -503,6 +509,14 @@ pub fn publish_verified_read(
             skipped.busy += 1;
             Ok(RefreshOutcome::Skipped)
         }
+    }
+}
+
+/// Re-stamps `indexed_at` on a racy row just verified unchanged so later discovery passes can
+/// stat-skip it again instead of re-hashing it every pass (racy-git rule, see `indexing.rs`).
+fn restamp_racy_row(cache: &mut WorktreeCache, row: &CachedFileRow, now_secs: i64) {
+    if row.mtime_ns.div_euclid(1_000_000_000) >= row.indexed_at {
+        let _ = cache.restamp_indexed_at_fenced(&row.path_key, row.file_gen, now_secs);
     }
 }
 

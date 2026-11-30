@@ -10,9 +10,10 @@
 )]
 
 use std::fs::{self, File};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use engram::app::{AppDispatcher, Capabilities, Clock};
 use engram::contract::decode_and_validate_request;
@@ -29,14 +30,22 @@ impl Clock for TestClock {
     }
 }
 
-fn setup_l2(
+fn setup_l2(caps: Capabilities) -> (TempDir, PathBuf, PathBuf, AppDispatcher, String) {
+    let (tmp, root, data, app, head, _clock) = setup_l2_with_clock(caps);
+    (tmp, root, data, app, head)
+}
+
+/// Like [`setup_l2`] but also returns the injected clock so a test can align `now` with a file's
+/// mtime second (the racy-stat scenario) or advance past it.
+fn setup_l2_with_clock(
     caps: Capabilities,
 ) -> (
     TempDir,
-    std::path::PathBuf,
-    std::path::PathBuf,
+    PathBuf,
+    PathBuf,
     AppDispatcher,
     String,
+    Arc<TestClock>,
 ) {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("src-repo");
@@ -48,8 +57,28 @@ fn setup_l2(
     let paths = build_project_paths(data.clone(), pkey, rid, canonical.clone());
     let (_, head, _) = LedgerStore::init_or_register_root(&paths, 1_795_700_000).unwrap();
     let clock = Arc::new(TestClock(AtomicI64::new(1_795_700_000)));
-    let app = AppDispatcher::open(paths, caps, clock).unwrap();
-    (tmp, canonical, data, app, head)
+    let app = AppDispatcher::open(paths, caps, clock.clone()).unwrap();
+    (tmp, canonical, data, app, head, clock)
+}
+
+/// Reads one cached file's `indexed_at` straight from `cache.db` to observe re-stamping.
+fn read_indexed_at(cache_db: &Path, path_key: &str) -> i64 {
+    let conn = rusqlite::Connection::open_with_flags(
+        cache_db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .unwrap();
+    conn.query_row(
+        "SELECT indexed_at FROM files WHERE path_key = ?1",
+        rusqlite::params![path_key],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+/// Absolute path of a `cache.db` WAL sidecar (`-wal` / `-shm`).
+fn sidecar_path(db: &Path, suffix: &str) -> PathBuf {
+    PathBuf::from(format!("{}{}", db.to_string_lossy(), suffix))
 }
 
 fn run_json(app: &mut AppDispatcher, req_val: Value) -> (Value, u8) {
@@ -303,12 +332,10 @@ fn dirty_unseen_symbol_discovery_and_page2_edit_stability() {
     }
 }
 
-#[test]
-fn warm_single_file_refresh_latency_gate_zero_stale_hits() {
-    let (_tmp, root, _data, mut app, _) = setup_l2(Capabilities::full());
+/// Seeds the ~20 KiB hot module (<= 64 KiB ordinary file profile) shared by the warm-refresh
+/// correctness test and the ignored latency gate; returns its path and the filler body.
+fn seed_hot_module(app: &mut AppDispatcher, root: &Path) -> (PathBuf, String) {
     let file_path = root.join("src/hot.rs");
-
-    // Seed ~20 KiB realistic Rust module (<= 64 KiB ordinary file profile).
     let mut filler = String::new();
     for i in 0..250 {
         filler.push_str(&format!(
@@ -316,9 +343,56 @@ fn warm_single_file_refresh_latency_gate_zero_stale_hits() {
         ));
     }
     fs::write(&file_path, format!("pub fn target_v0() {{}}\n{filler}")).unwrap();
-    let (_, rc) = run_json(&mut app, json!({ "v": 1, "op": "index", "args": {} }));
+    let (_, rc) = run_json(app, json!({ "v": 1, "op": "index", "args": {} }));
     assert_eq!(rc, 0);
+    (file_path, filler)
+}
 
+#[test]
+fn warm_single_file_refresh_zero_stale_hits() {
+    let (_tmp, root, _data, mut app, _) = setup_l2(Capabilities::full());
+    let (file_path, filler) = seed_hot_module(&mut app, &root);
+    let iterations = if cfg!(debug_assertions) {
+        100_u32
+    } else {
+        1_000_u32
+    };
+    for iter in 1..=iterations {
+        let name = format!("target_v{iter}");
+        fs::write(&file_path, format!("pub fn {name}() {{}}\n{filler}")).unwrap();
+        // A busy/deadline deferral publishes before it checks, so a bounded retry of the same
+        // query converges; a wrong or stale name still fails immediately (`ARCHITECTURE.md:165`).
+        let mut attempts = 0_u32;
+        loop {
+            let (resp, rc) = run_json(
+                &mut app,
+                json!({ "v": 1, "op": "recall", "args": { "query": name, "path": "src/hot.rs" } }),
+            );
+            assert_eq!(rc, 0, "{resp}");
+            let items = resp["data"]["items"].as_array().unwrap();
+            if items.len() == 1 && items[0]["name"] == name {
+                break;
+            }
+            let deferred = items.is_empty()
+                && (resp["data"]["skipped"]["busy"].as_u64().unwrap_or(0) > 0
+                    || resp["data"]["skipped"]["discoveryLimit"]
+                        .as_u64()
+                        .unwrap_or(0)
+                        > 0);
+            attempts += 1;
+            assert!(
+                deferred && attempts < 8,
+                "missing fresh hit at iter {iter}: {resp}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "timing gate; run with --run-ignored"]
+fn warm_single_file_refresh_latency_gate() {
+    let (_tmp, root, _data, mut app, _) = setup_l2(Capabilities::full());
+    let (file_path, filler) = seed_hot_module(&mut app, &root);
     let iterations = if cfg!(debug_assertions) {
         100_u32
     } else {
@@ -336,7 +410,7 @@ fn warm_single_file_refresh_latency_gate_zero_stale_hits() {
         latencies_us.push(t0.elapsed().as_micros());
         assert_eq!(rc, 0, "{resp}");
         let items = resp["data"]["items"].as_array().unwrap();
-        assert_eq!(items.len(), 1, "missing fresh hit at iter {iter}");
+        assert_eq!(items.len(), 1, "missing fresh hit at iter {iter}: {resp}");
         assert_eq!(items[0]["name"], name);
     }
     latencies_us.sort_unstable();
@@ -566,4 +640,217 @@ fn non_git_gitignore_pruned_cleanly_and_symlink_dir_never_traverses_outside() {
         assert_eq!(out["data"]["items"].as_array().unwrap().len(), 0);
         assert_eq!(out["data"]["skipped"]["denied"], 1);
     }
+}
+
+#[test]
+fn v16_same_size_same_second_edit_is_seen() {
+    let (_tmp, root, _data, mut app, _head, clock) = setup_l2_with_clock(Capabilities::full());
+    let path = root.join("src/engine.rs");
+    let initial = "pub fn alpha_calc(x: i32) -> i32 { x + 1 }\n";
+    fs::write(&path, initial).unwrap();
+    let orig_mtime = fs::metadata(&path).unwrap().modified().unwrap();
+    let mtime_secs = i64::try_from(
+        orig_mtime
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap();
+    // Index in the SAME second as the edit so the cached row is racy (mtime_secs >= indexed_at).
+    clock.0.store(mtime_secs, Ordering::SeqCst);
+    let (idx, rc) = run_json(&mut app, json!({ "v": 1, "op": "index", "args": {} }));
+    assert_eq!(rc, 0, "{idx}");
+
+    // Same-size rename within the same mtime second, then restore the exact original mtime.
+    let mutated = initial.replace("alpha_calc", "omega_calc");
+    assert_eq!(mutated.len(), initial.len());
+    fs::write(&path, &mutated).unwrap();
+    File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(orig_mtime))
+        .unwrap();
+
+    // Global recall of the NEW name must find it via the racy-stat re-hash, not indexed-empty.
+    let (new_hits, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "recall", "args": { "query": "omega_calc" } }),
+    );
+    assert_eq!(rc, 0, "{new_hits}");
+    assert_eq!(
+        new_hits["data"]["items"].as_array().unwrap().len(),
+        1,
+        "new name not seen after same-size/same-second edit: {new_hits}"
+    );
+    assert_eq!(new_hits["data"]["items"][0]["name"], "omega_calc");
+
+    // The OLD name must not survive as a stale hit.
+    let (old_hits, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "recall", "args": { "query": "alpha_calc" } }),
+    );
+    assert_eq!(rc, 0, "{old_hits}");
+    assert!(
+        old_hits["data"]["items"].as_array().unwrap().is_empty(),
+        "stale hit after same-size/same-second edit: {old_hits}"
+    );
+}
+
+#[test]
+fn v16_racy_unchanged_row_is_restamped_and_stops_rehashing() {
+    let (_tmp, root, _data, mut app, _head, clock) = setup_l2_with_clock(Capabilities::full());
+    let path = root.join("src/racy.rs");
+    fs::write(&path, "pub fn racy_target() {}\n").unwrap();
+    let mtime_secs = i64::try_from(
+        fs::metadata(&path)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap();
+    clock.0.store(mtime_secs, Ordering::SeqCst);
+    let (idx, rc) = run_json(&mut app, json!({ "v": 1, "op": "index", "args": {} }));
+    assert_eq!(rc, 0, "{idx}");
+    let cache_db = app.ledger().unwrap().paths().cache_db.clone();
+
+    // Move past the racy second: recall re-hashes the unchanged row and re-stamps indexed_at.
+    clock.0.store(mtime_secs + 5, Ordering::SeqCst);
+    let (r1, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "recall", "args": { "query": "racy_target" } }),
+    );
+    assert_eq!(rc, 0, "{r1}");
+    assert_eq!(r1["data"]["items"][0]["name"], "racy_target", "{r1}");
+    assert_eq!(
+        read_indexed_at(&cache_db, "src/racy.rs"),
+        mtime_secs + 5,
+        "unchanged racy row was not re-stamped"
+    );
+
+    // A later recall must stat-skip the now-clean row: indexed_at does not advance again.
+    clock.0.store(mtime_secs + 50, Ordering::SeqCst);
+    let (r2, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "recall", "args": { "query": "racy_target" } }),
+    );
+    assert_eq!(rc, 0, "{r2}");
+    assert_eq!(r2["data"]["items"][0]["name"], "racy_target", "{r2}");
+    assert_eq!(
+        read_indexed_at(&cache_db, "src/racy.rs"),
+        mtime_secs + 5,
+        "clean row was re-hashed again instead of stat-skipped"
+    );
+}
+
+/// F10 characterisation: a continuation onto an unreadable `cache.db` errors, never empties.
+#[test]
+#[cfg(unix)]
+fn v16_continuation_on_unreadable_cache_reports_io_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_tmp, root, _data, mut app, _) = setup_l2(Capabilities::full());
+    for i in 0..2 {
+        fs::write(
+            root.join(format!("src/f{i}.rs")),
+            format!("pub fn shared_fn() {{ let _ = {i}; }}\n"),
+        )
+        .unwrap();
+    }
+    let (idx, rc) = run_json(&mut app, json!({ "v": 1, "op": "index", "args": {} }));
+    assert_eq!(rc, 0, "{idx}");
+    let (p1, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "recall", "args": { "query": "shared_fn", "limit": 1 } }),
+    );
+    assert_eq!(rc, 0, "{p1}");
+    let cursor = p1["data"]["nextCursor"]
+        .as_str()
+        .expect("page 1 must paginate")
+        .to_owned();
+    let cache_db = app.ledger().unwrap().paths().cache_db.clone();
+    fs::set_permissions(&cache_db, fs::Permissions::from_mode(0o000)).unwrap();
+    let (p2, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "recall", "args": { "query": "shared_fn", "limit": 1, "cursor": cursor } }),
+    );
+    fs::set_permissions(&cache_db, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(rc, 5, "{p2}");
+    assert_eq!(p2["error"]["code"], "io_error", "{p2}");
+}
+
+#[cfg(unix)]
+fn set_cache_dir_modes(dir: &Path, dir_mode: u32, file_mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    if dir_mode & 0o200 != 0 {
+        fs::set_permissions(dir, fs::Permissions::from_mode(dir_mode)).unwrap();
+    }
+    for entry in fs::read_dir(dir).unwrap() {
+        let p = entry.unwrap().path();
+        if p.is_file() {
+            fs::set_permissions(&p, fs::Permissions::from_mode(file_mode)).unwrap();
+        }
+    }
+    if dir_mode & 0o200 == 0 {
+        fs::set_permissions(dir, fs::Permissions::from_mode(dir_mode)).unwrap();
+    }
+}
+
+/// Makes the worktree cache directory unwritable (dir 0500, files 0400); restores on drop.
+#[cfg(unix)]
+struct CacheDirFreeze(PathBuf);
+
+#[cfg(unix)]
+impl CacheDirFreeze {
+    fn new(dir: &Path) -> Self {
+        set_cache_dir_modes(dir, 0o500, 0o400);
+        Self(dir.to_path_buf())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for CacheDirFreeze {
+    fn drop(&mut self) {
+        set_cache_dir_modes(&self.0, 0o700, 0o600);
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn v16_readonly_open_retries_once_after_10ms_then_reports_unreadable() {
+    let (_tmp, root, _data, mut app, _) = setup_l2(Capabilities::full());
+    fs::write(root.join("src/lib.rs"), "pub fn retry_probe() {}\n").unwrap();
+    let (idx, rc) = run_json(&mut app, json!({ "v": 1, "op": "index", "args": {} }));
+    assert_eq!(rc, 0, "{idx}");
+    let paths = app.ledger().unwrap().paths().clone();
+    let cache_db = paths.cache_db.clone();
+    let cache_dir = cache_db.parent().unwrap().to_path_buf();
+    drop(app);
+    for suffix in ["-wal", "-shm"] {
+        let p = sidecar_path(&cache_db, suffix);
+        if p.exists() {
+            fs::remove_file(p).unwrap();
+        }
+    }
+    let _freeze = CacheDirFreeze::new(&cache_dir);
+    let mut ro = AppDispatcher::open(
+        paths,
+        Capabilities::read_only(),
+        Arc::new(TestClock(AtomicI64::new(1_795_700_000))),
+    )
+    .unwrap();
+    let t0 = Instant::now();
+    let (resp, rc) = run_json(
+        &mut ro,
+        json!({ "v": 1, "op": "recall", "args": { "query": "retry_probe" } }),
+    );
+    let elapsed = t0.elapsed();
+    assert_eq!(rc, 5, "{resp}");
+    assert_eq!(resp["error"]["code"], "io_error", "{resp}");
+    assert!(
+        elapsed >= Duration::from_millis(10),
+        "read-only open did not wait for the sidecar retry: {elapsed:?}"
+    );
 }

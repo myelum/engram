@@ -145,6 +145,33 @@ impl WorktreeCache {
             )),
         }
     }
+
+    /// Re-stamps `indexed_at` (never backwards) for a row just verified unchanged, fenced against
+    /// `expected_file_gen`. Keeps `file_gen` and the root generation stable so cursors survive; a
+    /// busy writer skips the stamp silently because it is an optimisation, not a correctness write.
+    pub fn restamp_indexed_at_fenced(
+        &mut self,
+        path_key: &str,
+        expected_file_gen: u64,
+        now_secs: i64,
+    ) -> Result<bool, DomainError> {
+        let updated = self.conn.execute(
+            "UPDATE files SET indexed_at = MAX(indexed_at, ?1) WHERE path_key = ?2 AND file_gen = ?3",
+            params![
+                now_secs,
+                path_key,
+                i64::try_from(expected_file_gen).unwrap_or(i64::MAX)
+            ],
+        );
+        match updated {
+            Ok(n) => Ok(n > 0),
+            Err(err) if is_sqlite_busy(&err) => Ok(false),
+            Err(_) => Err(DomainError::new(
+                ErrorCode::IoError,
+                "failed restamping cached indexed_at",
+            )),
+        }
+    }
 }
 
 struct FencedBatch<'a> {
