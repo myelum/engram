@@ -198,11 +198,12 @@
   fill: transparent;
   stroke: transparent;
   cursor: pointer;
+  /* Browsers ring a tapped SVG element, which may not be the point shown. */
+  outline: none;
 }
 .plot .hit:focus-visible {
   stroke: var(--focus);
   stroke-width: 2px;
-  outline: none;
 }
 .plot .frontier {
   fill: none;
