@@ -54,7 +54,19 @@ impl LedgerStore {
             None,
         )?;
 
-        let pairs = rank_memory_search_matches(&tx, &snap, args, now_secs, after_key.as_deref())?;
+        let mut pairs =
+            rank_memory_search_matches(&tx, &snap, args, now_secs, after_key.as_deref(), None)?;
+        // FR2b: one labeled relaxed retry when the literal first page has zero hits and no
+        // cursor; `relaxed_terms` is None when the retry would add nothing over the literal.
+        let mut relaxed_query = None;
+        if pairs.is_empty()
+            && args.cursor.is_none()
+            && let Some(terms) = crate::core::query::relaxed_terms(&args.query)
+        {
+            pairs = rank_memory_search_matches(&tx, &snap, args, now_secs, None, Some(&terms))?;
+            relaxed_query = Some(terms.join(" "));
+        }
+        let relaxed = relaxed_query.is_some();
         pack_paged_list(
             pairs,
             limit,
@@ -73,7 +85,11 @@ impl LedgerStore {
             |items, next_cursor| MemorySearchData {
                 snapshot: snap_hex.clone(),
                 items,
-                next_cursor,
+                // Relaxed pages are single-shot: discard the packer's cursor, but `truncated`
+                // still reports undelivered matches (FR2a precedent).
+                next_cursor: if relaxed { None } else { next_cursor },
+                relaxed,
+                relaxed_query: relaxed_query.clone(),
             },
         )
     }
@@ -132,12 +148,15 @@ impl LedgerStore {
     }
 }
 
+/// Ranks snapshot memories matching the literal query terms (AND), or `relaxed_terms` ORed for
+/// the single FR2b retry; phrase preference and lastTouch/id ordering are shared by both passes.
 fn rank_memory_search_matches(
     conn: &Connection,
     snap: &SnapshotHeader,
     args: &MemorySearchArgs,
     now_secs: i64,
     after_key: Option<&str>,
+    relaxed_terms: Option<&[String]>,
 ) -> Result<Vec<(String, MemorySearchItem)>, DomainError> {
     let (set_kind, set_root) = match args.status {
         MemorySetStatus::Active => (IdSetKind::ActiveMemory, &snap.active_memory_set),
@@ -145,7 +164,10 @@ fn rank_memory_search_matches(
     };
     let (mem_map, _) = load_id_set_map(conn, set_kind, set_root)?;
     let query_tokens = unicode61_tokens(&args.query);
-    let matching_text_ids = query_memory_fts_text_ids(conn, &query_tokens)?;
+    let matching_text_ids = match relaxed_terms {
+        Some(terms) => query_memory_fts_relaxed_ids(conn, terms)?,
+        None => query_memory_fts_text_ids(conn, &query_tokens)?,
+    };
     let phrase_text_ids = query_memory_fts_phrase_ids(conn, &query_tokens)?;
 
     let mut ranked: Vec<(u8, i64, String, MemorySearchItem)> = Vec::new();
@@ -308,19 +330,8 @@ fn query_memory_fts_phrase_ids(
     if tokens.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let escaped: Vec<String> = tokens.iter().map(|t| t.replace('"', "\"\"")).collect();
-    let phrase_expr = format!("\"{}\"", escaped.join(" "));
-    let mut stmt = conn
-        .prepare("SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?1")
-        .map_err(|e| crate::store::map_sqlite_read_err(&e, "memory_fts phrase prepare failed"))?;
-    let rows = stmt
-        .query_map(params![phrase_expr], |r| r.get::<_, i64>(0))
-        .map_err(|e| crate::store::map_sqlite_read_err(&e, "memory_fts phrase query failed"))?;
-    let mut ids = BTreeSet::new();
-    for row in rows {
-        ids.insert(row.map_err(|e| crate::store::map_sqlite_read_err(&e, "fts phrase decode"))?);
-    }
-    Ok(ids)
+    let phrase_expr = format!("\"{}\"", tokens.join(" ").replace('"', "\"\""));
+    memory_fts_ids(conn, &phrase_expr)
 }
 
 fn query_memory_fts_text_ids(
@@ -332,9 +343,33 @@ fn query_memory_fts_text_ids(
     }
     let fts_expr: String = tokens
         .iter()
-        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+        .map(|t| fts_quote(t))
         .collect::<Vec<_>>()
         .join(" ");
+    memory_fts_ids(conn, &fts_expr)
+}
+
+/// ORs quoted relaxed terms into one `memory_fts` match (FR2b retry). Terms arrive non-empty,
+/// lower-cased and deduped from `relaxed_terms`.
+fn query_memory_fts_relaxed_ids(
+    conn: &Connection,
+    terms: &[String],
+) -> Result<BTreeSet<i64>, DomainError> {
+    let fts_expr: String = terms
+        .iter()
+        .map(|t| fts_quote(t))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    memory_fts_ids(conn, &fts_expr)
+}
+
+/// Quotes one term as an FTS5 string literal, doubling embedded quotes.
+fn fts_quote(term: &str) -> String {
+    format!("\"{}\"", term.replace('"', "\"\""))
+}
+
+/// Runs one FTS5 MATCH expression over `memory_fts` and collects matching text rowids.
+fn memory_fts_ids(conn: &Connection, fts_expr: &str) -> Result<BTreeSet<i64>, DomainError> {
     let mut stmt = conn
         .prepare("SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?1")
         .map_err(|e| crate::store::map_sqlite_read_err(&e, "memory_fts prepare failed"))?;
