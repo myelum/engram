@@ -241,6 +241,18 @@ EOF
   [[ "$(handoffs "$repo" '.[0].story')" == S1 ]] || fail "story not linked"
 }
 
+# A hung engram is cut off by the per-call timeout and reported, well inside a caller's 30 s.
+test_hung_engram_times_out() {
+  local fake="$tmp/hung-engram" out code=0 start
+  printf '%s\n' '#!/usr/bin/env bash' 'exec sleep 40' >"$fake"
+  chmod +x "$fake"
+  write_handoff "$tmp/hung.md" "Goal." "1. a [safe]"
+  start="$SECONDS"
+  out="$(ENGRAM_BIN="$fake" save "$tmp/hung.md" "$tmp")" || code=$?
+  [[ "$code" == 1 && "$out" == "error: no_response" ]] || fail "hung engram: $code $out"
+  ((SECONDS - start <= 12)) || fail "hung engram held the saver"
+}
+
 # The file is data: shell syntax in it is stored as text, and a leading dash is not an option.
 test_file_is_data() {
   local repo="$tmp/data-only"
@@ -265,6 +277,7 @@ main() {
   test_rejection_retries_reduced_then_fails
   test_story
   test_file_is_data
+  test_hung_engram_times_out
   printf 'PASS: handoff checkpoint checks passed\n'
 }
 
