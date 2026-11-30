@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { HalfLife, HEAT_DAYS } from "../charts/HalfLife.tsx";
 import { Heading } from "../components/Heading.tsx";
 import { useFlip } from "../hooks/useFlip.ts";
+import { useMediaQuery } from "../hooks/useMediaQuery.ts";
 import { useScrubbed } from "../hooks/useScrubbed.ts";
 import { formatNumber } from "../lib/format.ts";
 import {
@@ -35,6 +36,9 @@ function Memory({ memory, cooled }: { readonly memory: RankedMemory; readonly co
   );
 }
 
+/** Layouts where the chapter flows as a page instead of pinning (see `stories.css`). */
+const FLOWING = "(max-width: 899px), (max-height: 599px)";
+
 export function Heat() {
   const ref = useRef<HTMLElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -43,7 +47,9 @@ export function Heat() {
     useCallback((local: number) => Math.round(HEAT_DAYS * ramp(local, 0.12, 0.9) ** 1.6), []),
   );
   const [manual, setManual] = useState<{ readonly day: number; readonly at: number } | null>(null);
-  const day = manual && Math.abs(manual.at - scrollDay) < 3 ? manual.day : scrollDay;
+  const flowing = useMediaQuery(FLOWING);
+  // In a flowing page, reaching the list takes scrolling, so a hand-picked day stays.
+  const day = manual && (flowing || Math.abs(manual.at - scrollDay) < 3) ? manual.day : scrollDay;
   const packet = buildBootPacket(SAMPLE_MEMORIES, day);
   useFlip(list, [...packet.sent, ...packet.cooled].map((m) => m.id).join());
 

@@ -276,8 +276,11 @@
     letter-spacing: 0;
     color: var(--text-muted);
   }
+  /* Narrow screens put labels over the figure's line work, so they sit on their own ground. */
   .stage-label span {
     font-size: var(--fs-s);
+    border-radius: 999px;
+    background: color-mix(in oklab, var(--bg) 90%, transparent);
   }
 }
 

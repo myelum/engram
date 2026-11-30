@@ -12,6 +12,9 @@ import {
 import { formatNumber } from "../lib/format.ts";
 import { TILE_TOKENS, tilesFor } from "../lib/tiles.ts";
 
+/** The arm a stack or a pass line belongs to; sets its colour. */
+export type StackArm = "engram" | "previous" | "handoff" | "scratch";
+
 type Arm = {
   readonly id: "engram" | "handoff" | "scratch";
   readonly name: string;
@@ -34,7 +37,8 @@ function arms(ds: CodingModelDataset): readonly Arm[] {
   ];
 }
 
-function Passes({ text }: { readonly text: string }) {
+/** `✓`/`✕`, runs passed and median time, from "n/m · t s". */
+export function Passes({ text }: { readonly text: string }) {
   const [ratio = "", time = ""] = text.split(" · ");
   const [passed = 0, runs = 0] = ratio.split("/").map(Number);
   const clean = passed === runs;
@@ -50,7 +54,8 @@ function Passes({ text }: { readonly text: string }) {
   );
 }
 
-function Stack({ tokens, arm }: { readonly tokens: number; readonly arm: Arm["id"] }) {
+/** One square per 4,096 tokens, the last one part filled. */
+export function Stack({ tokens, arm }: { readonly tokens: number; readonly arm: StackArm }) {
   const { full, rest } = tilesFor(tokens);
   const count = full + (rest ? 1 : 0);
   return (
@@ -81,7 +86,9 @@ export function TokenTiles() {
       <div className="exhibit-head">
         <div>
           <h3>Prompt tokens to ship a verified fix</h3>
-          <p className="note">Two real Rust bugs. Median per run. One square is 4,096 tokens.</p>
+          <p className="note">
+            Two real Rust bugs, Engram 1.4. Median per run. One square is 4,096 tokens.
+          </p>
         </div>
         <fieldset className="segmented">
           <legend className="sr-only">Model</legend>

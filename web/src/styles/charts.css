@@ -101,6 +101,12 @@
 .stack[data-arm="scratch"] .square {
   --tone: var(--series-scratch);
 }
+.stack[data-arm="previous"] .square {
+  --tone: var(--series-v13);
+}
+.arms[data-count="4"] {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
 .exhibit[data-seen="false"] .square {
   opacity: 0;
   transform: translateY(-14px);
@@ -116,7 +122,8 @@
   font-size: var(--fs-m);
   font-weight: 560;
 }
-.arms li[data-arm="engram"] .arm-name::before {
+.arms li[data-arm="engram"] .arm-name::before,
+.arms li[data-arm="previous"] .arm-name::before {
   content: "";
   display: inline-block;
   width: 0.6rem;
@@ -124,6 +131,9 @@
   margin-inline-end: var(--space-2);
   background: var(--series-v14);
   border-radius: 2px;
+}
+.arms li[data-arm="previous"] .arm-name::before {
+  background: var(--series-v13);
 }
 .passes {
   display: flex;
@@ -334,6 +344,15 @@ tbody th span {
   font-size: var(--fs-xs);
   color: var(--text-muted);
 }
+td .cell,
+td .sub {
+  display: block;
+}
+td .sub {
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  color: var(--text-muted);
+}
 td.best {
   font-weight: 650;
   font-size: var(--fs-m);
@@ -504,11 +523,20 @@ td.best {
   .arms {
     column-gap: var(--space-3);
   }
+  .arms[data-count="4"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .arms[data-count="4"] li:nth-child(n + 3) {
+    margin-block-start: var(--space-5);
+  }
   .stack {
     gap: 2px;
   }
   .square {
     width: calc((100% - 3 * 2px) / 4);
+  }
+  .arms[data-count="4"] .square {
+    width: calc((100% - 7 * 2px) / 8);
   }
   .arm-name {
     font-size: var(--fs-s);
