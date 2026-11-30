@@ -19,14 +19,46 @@ def oneline: clean | gsub("\n+"; " ");
 
 # Trims a string to at most `n` UTF-8 bytes on a codepoint boundary.
 def cap_bytes(n):
-  if utf8bytelength <= n then .
+  if n <= 0 then ""
+  elif utf8bytelength <= n then .
   else .[0:((length * n / utf8bytelength) | floor)] | cap_bytes(n) end;
 
 # Cuts a stored field and marks the cut.
-def cut(n): if utf8bytelength <= n then . else cap_bytes(n - 12) + " [...cut]" end;
+def cut(n):
+  if utf8bytelength <= n then .
+  elif n <= 12 then cap_bytes(n)
+  else cap_bytes(n - 12) + " [...cut]" end;
+
+# Cuts a next-step line to `n` UTF-8 bytes, keeping its trailing verdict tag (`[owner]` wins over
+# `[safe]`).
+def cut_step(n):
+  if utf8bytelength <= n then .
+  else (if test("\\[owner\\b"; "i") then " [owner]"
+        elif test("\\[safe\\b"; "i") then " [safe]" else "" end) as $tag
+    | (gsub("`?\\[(safe|owner)\\b[^\\]]*\\]`?"; ""; "i")
+        | sub("^\\s+"; "") | sub("\\s+$"; "")) as $body
+    | if $body == "" then ($tag | sub("^\\s+"; ""))
+      else ($body | cut(n - ($tag | utf8bytelength))) + $tag end
+  end;
+
+# Cuts a handoff summary to `n` UTF-8 bytes, keeping a trailing `Full handoff: <path>` line when
+# it fits inside the cap alongside the cut notice.
+def cut_summary(n):
+  if utf8bytelength <= n then .
+  else
+    (sub("\\s+$"; "") | split("\n")) as $lines
+    | if ($lines | length) >= 2 and ($lines[-1] | startswith("Full handoff: ")) then
+        ("\n\n" + $lines[-1]) as $tail
+        | ($tail | utf8bytelength) as $tsize
+        | if $tsize <= (n - 64) then
+            ($lines[:-1] | join("\n") | sub("\\s+$"; "") | cut(n - $tsize)) + $tail
+          else cut(n) end
+      else cut(n) end
+  end;
 
 # Indents every line of a multi-line stored value.
-def block(pad): clean | cut(1500) | split("\n") | map(pad + .) | join("\n");
+def indent(pad): split("\n") | map(pad + .) | join("\n");
+def block(pad): clean | cut(1500) | indent(pad);
 
 def memories:
   if (.hot | length) == 0 then empty else
@@ -53,9 +85,9 @@ def handoff:
     else
       "Latest handoff \(.id | oneline)\(handoff_meta):",
       "  Summary:",
-      (.summary | block("    ")),
+      (.summary | clean | cut_summary(1500) | indent("    ")),
       (if (.nextSteps // [] | length) > 0 then
-        "  Next steps:", (.nextSteps[] | "    - " + (oneline | cut(400)))
+        "  Next steps:", (.nextSteps[] | "    - " + (oneline | cut_step(400)))
       else empty end)
     end;
 
