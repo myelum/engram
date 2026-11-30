@@ -74,12 +74,22 @@ pub(super) fn validate_ticket_put(change: &ChangeOp) -> Result<(), DomainError> 
                 return Err(DomainError::new(
                     ErrorCode::InvalidTransition,
                     "doing story requires owner",
+                )
+                .with_transition(
+                    "status=doing, owner=none",
+                    vec!["todo".to_owned(), "doing with owner".to_owned()],
+                    Some("add --owner <name>"),
                 ));
             }
             if st == StoryStatus::Done && acceptance.is_none() {
                 return Err(DomainError::new(
                     ErrorCode::InvalidTransition,
                     "done story requires acceptance notes",
+                )
+                .with_transition(
+                    "status=done, acceptance=none",
+                    vec!["doing".to_owned(), "done with acceptance".to_owned()],
+                    Some("add --acceptance <text>"),
                 ));
             }
         }

@@ -47,6 +47,11 @@ pub(super) fn apply_ticket_put(
             return Err(DomainError::new(
                 ErrorCode::InvalidTransition,
                 "cannot change ticket kind between epic and story",
+            )
+            .with_transition(
+                format!("kind={}", existing.kind.as_str()),
+                vec![existing.kind.as_str().to_owned()],
+                Some("create a new ticket instead"),
             ));
         }
         validate_story_status_edge(existing.status, *status)?;
@@ -119,12 +124,22 @@ pub(super) fn apply_ticket_patch(
             return Err(DomainError::new(
                 ErrorCode::InvalidTransition,
                 "doing story requires owner",
+            )
+            .with_transition(
+                "status=doing, owner=none",
+                vec!["todo".to_owned(), "doing with owner".to_owned()],
+                Some("add --owner <name>"),
             ));
         }
         if merged.status == Some(StoryStatus::Done) && merged.acceptance.is_none() {
             return Err(DomainError::new(
                 ErrorCode::InvalidTransition,
                 "done story requires acceptance notes",
+            )
+            .with_transition(
+                "status=done, acceptance=none",
+                vec!["doing".to_owned(), "done with acceptance".to_owned()],
+                Some("add --acceptance <text>"),
             ));
         }
     }
@@ -196,9 +211,19 @@ fn validate_story_status_edge(
             | (StoryStatus::Done, StoryStatus::Done | StoryStatus::Todo)
     );
     if !allowed {
+        let targets = match old {
+            StoryStatus::Todo => vec!["todo", "doing"],
+            StoryStatus::Doing => vec!["todo", "doing", "done"],
+            StoryStatus::Done => vec!["done", "todo"],
+        };
         return Err(DomainError::new(
             ErrorCode::InvalidTransition,
             "invalid story status transition; move todo -> doing -> done or reopen to todo",
+        )
+        .with_transition(
+            format!("status={}", old.as_str()),
+            targets.into_iter().map(str::to_owned).collect(),
+            None,
         ));
     }
     Ok(())
