@@ -2,20 +2,23 @@
 
 use std::collections::BTreeSet;
 
-use crate::contract::{BootHotItem, MemoryKind};
+use crate::contract::{BootHotItem, MemoryKind, VerificationStatus};
 use crate::core::boot::{BootCandidate, BootScope};
 use crate::core::heat::{BOOT_MIN_HEAT, PIN_HEAT, compute_heat};
 
 /// Partitions active memories into sorted mandatory pins and heat-ranked ordinary candidates.
+/// Global boot drops scoped pins and returns their count (H5); story/epic boots demote them
+/// to ordinary rows exactly as in 1.5.
 pub(crate) fn partition_and_rank(
     memories: &[BootCandidate],
     scope: &BootScope,
     as_of_secs: i64,
-) -> (Vec<BootHotItem>, Vec<BootHotItem>) {
+) -> (Vec<BootHotItem>, Vec<BootHotItem>, u32) {
     let mut pins: Vec<BootHotItem> = Vec::new();
     let mut scoped_rows: Vec<(u16, i64, BootHotItem)> = Vec::new();
     let mut global_rows: Vec<(u16, i64, BootHotItem)> = Vec::new();
     let mut seen_ids = BTreeSet::new();
+    let mut scoped_omitted: u32 = 0;
 
     for m in memories {
         if !seen_ids.insert(m.id.as_str()) {
@@ -24,27 +27,20 @@ pub(crate) fn partition_and_rank(
         let path = (m.kind == MemoryKind::File)
             .then(|| m.evidence_path.clone())
             .flatten();
-        if m.pinned {
-            pins.push(BootHotItem {
-                id: m.id.clone(),
-                kind: m.kind,
-                text: m.text.clone(),
-                heat: PIN_HEAT,
-                path,
-            });
+        if m.pinned && !m.scoped {
+            pins.push(hot_row(m, PIN_HEAT, path, true));
             continue;
         }
+        if m.pinned && matches!(scope, BootScope::Global) {
+            scoped_omitted = scoped_omitted.saturating_add(1);
+            continue;
+        }
+        // Scoped pins in story/epic boots fall through to the ordinary 1.5 demotion path.
         let heat = compute_heat(m.kind, false, m.last_touch, as_of_secs);
         if heat < BOOT_MIN_HEAT {
             continue;
         }
-        let item = BootHotItem {
-            id: m.id.clone(),
-            kind: m.kind,
-            text: m.text.clone(),
-            heat,
-            path,
-        };
+        let item = hot_row(m, heat, path, false);
         classify_ordinary_memory(
             scope,
             m.story.as_deref(),
@@ -66,7 +62,34 @@ pub(crate) fn partition_and_rank(
     let mut ordinary = Vec::with_capacity(scoped_rows.len() + global_rows.len());
     ordinary.extend(scoped_rows.into_iter().map(|(_, _, item)| item));
     ordinary.extend(global_rows.into_iter().map(|(_, _, item)| item));
-    (pins, ordinary)
+    (pins, ordinary, scoped_omitted)
+}
+
+/// Builds one boot row; a leading `title + "\n"` is stripped from text when present, keeping
+/// the original text for the exact 1.5 budget fallback.
+fn hot_row(m: &BootCandidate, heat: u16, path: Option<String>, pinned: bool) -> BootHotItem {
+    let stripped = m
+        .title
+        .as_ref()
+        .and_then(|title| m.text.strip_prefix(&format!("{title}\n")));
+    let (text, legacy_text) = match stripped {
+        Some(rest) => (rest.to_owned(), Some(m.text.clone())),
+        None => (m.text.clone(), None),
+    };
+    BootHotItem {
+        id: m.id.clone(),
+        kind: m.kind,
+        text,
+        heat,
+        path,
+        title: m.title.clone(),
+        pinned,
+        origin: (m.origin != "agent").then(|| m.origin.clone()),
+        verification_status: (m.verification != VerificationStatus::Unverified)
+            .then_some(m.verification),
+        contradicted_by: m.contradicted_by.clone(),
+        legacy_text,
+    }
 }
 
 fn classify_ordinary_memory(

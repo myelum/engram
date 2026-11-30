@@ -420,6 +420,12 @@ where
                     text: m.text.clone(),
                     heat: PIN_HEAT,
                     path,
+                    title: None,
+                    pinned: false,
+                    origin: None,
+                    verification_status: None,
+                    contradicted_by: Vec::new(),
+                    legacy_text: None,
                 });
                 scoped_rules.push(ScopedRuleItem {
                     id: m.id,

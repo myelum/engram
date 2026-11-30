@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use crate::contract::{
     BootData, BootFocus, BootHandoffHint, BootHotItem, BootReadyItem, DomainError, EffectiveBudget,
     EnvelopeMeasurement, EnvelopeOk, ErrorCode, ErrorDetails, MIN_BUDGET_BYTES, MIN_BUDGET_TOKENS,
-    MemoryKind, WIRE_VERSION, count_tokens, encode_envelope_with_lf, fits, format_utc_timestamp,
+    MemoryKind, OutcomeCounts, VerificationStatus, WIRE_VERSION, count_tokens,
+    encode_envelope_with_lf, fits, format_utc_timestamp,
 };
 use crate::core::boot_rank::partition_and_rank;
 
@@ -24,7 +25,7 @@ pub const BOOT_HANDOFF_SUMMARY_FALLBACK_BYTES: usize = 1_024;
 /// Final summary degradation prefix ceiling in UTF-8 bytes before omission.
 pub const BOOT_HANDOFF_SUMMARY_MIN_BYTES: usize = 120;
 
-/// Active memory record projected for pure boot/decay ranking.
+/// Active memory record projected for pure boot/decay ranking, including v1.6 row labels.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BootCandidate {
     pub id: String,
@@ -34,6 +35,15 @@ pub struct BootCandidate {
     pub last_touch: i64,
     pub story: Option<String>,
     pub evidence_path: Option<String>,
+    pub title: Option<String>,
+    pub origin: String,
+    pub verification: VerificationStatus,
+    /// True when the revision carries `scopePaths`; scoped pins leave the global pin tier.
+    pub scoped: bool,
+    pub draft: bool,
+    pub expires_at: Option<i64>,
+    pub outcomes: OutcomeCounts,
+    pub contradicted_by: Vec<String>,
 }
 
 /// Optional boot scope resolved against the selected snapshot.
@@ -85,7 +95,7 @@ struct PackState {
 /// mandatory pins -> focus -> first ready story -> live `latestHandoff` -> remaining ready -> hot.
 pub fn pack_boot_envelope(input: BootPackInput) -> Result<String, DomainError> {
     let as_of = format_utc_timestamp(input.as_of_secs);
-    let (pins, ordinary) =
+    let (pins, ordinary, scoped_omitted) =
         partition_and_rank(&input.active_memories, &input.scope, input.as_of_secs);
     let pin_count = pins.len();
     let has_optional = input.focus.is_some()
@@ -93,13 +103,17 @@ pub fn pack_boot_envelope(input: BootPackInput) -> Result<String, DomainError> {
         || input.latest_handoff.is_some()
         || !ordinary.is_empty();
 
-    let mut st = init_mandatory_pack(
-        input.snapshot.clone(),
-        as_of.clone(),
-        pins.clone(),
-        has_optional,
-        input.budget,
-    )?;
+    let base = BootData {
+        snapshot: input.snapshot,
+        as_of,
+        hot: Vec::new(),
+        ready: Vec::new(),
+        focus: None,
+        latest_handoff: None,
+        scoped_omitted,
+        agent_rows_omitted: 0,
+    };
+    let mut st = init_mandatory_pack(base.clone(), pins, has_optional, input.budget)?;
     let init_truncated = st.truncated;
     let fallbacks = pack_optional_items(
         &mut st,
@@ -117,13 +131,11 @@ pub fn pack_boot_envelope(input: BootPackInput) -> Result<String, DomainError> {
     // An omission is required, so the final envelope carries truncated:true. Repack in strict
     // priority order with that final flag: an item that failed only because truncated:false
     // costs one extra byte must be reconsidered instead of silently dropped.
+    let mut final_hot = st.data.hot;
+    final_hot.truncate(pin_count);
     let final_data = BootData {
-        snapshot: input.snapshot,
-        as_of,
-        hot: pins,
-        ready: Vec::new(),
-        focus: None,
-        latest_handoff: None,
+        hot: final_hot,
+        ..base
     };
     let best_encoded = try_fit_boot(&final_data, true, input.budget)?.unwrap_or_default();
     let mut final_st = PackState {
@@ -198,49 +210,56 @@ fn pack_optional_items(
 }
 
 fn init_mandatory_pack(
-    snapshot: String,
-    as_of: String,
+    mut data: BootData,
     pins: Vec<BootHotItem>,
     has_optional: bool,
     budget: EffectiveBudget,
 ) -> Result<PackState, DomainError> {
-    let empty_data = BootData {
-        snapshot,
-        as_of,
-        hot: Vec::new(),
-        ready: Vec::new(),
-        focus: None,
-        latest_handoff: None,
-    };
-    let empty_fits = try_fit_boot(&empty_data, false, budget)?.is_some()
-        || (has_optional && try_fit_boot(&empty_data, true, budget)?.is_some());
+    let empty_fits = try_fit_boot(&data, false, budget)?.is_some()
+        || (has_optional && try_fit_boot(&data, true, budget)?.is_some());
     if !empty_fits {
-        let mut min_data = empty_data;
-        min_data.hot = pins;
-        let meas = measure_boot(&min_data, has_optional)?;
+        data.hot = pins;
+        let meas = measure_boot(&data, has_optional)?;
         return Err(budget_too_small_error(meas.tokens, meas.bytes));
     }
 
-    let mut data = empty_data;
     data.hot = pins;
     if let Some(enc) = try_fit_boot(&data, false, budget)? {
-        Ok(PackState {
+        return Ok(PackState {
             data,
             best_encoded: enc,
             truncated: false,
             budget,
-        })
-    } else if has_optional && let Some(enc) = try_fit_boot(&data, true, budget)? {
-        Ok(PackState {
+        });
+    }
+    if has_optional && let Some(enc) = try_fit_boot(&data, true, budget)? {
+        return Ok(PackState {
             data,
             best_encoded: enc,
             truncated: true,
             budget,
-        })
-    } else {
-        let meas = measure_boot(&data, has_optional)?;
-        Err(pins_over_budget_error(meas.tokens, meas.bytes))
+        });
     }
+    let meas = measure_boot(&data, has_optional)?;
+    // v1.6 row labels can push pins over the cap; the admitted 1.5 shape is the floor.
+    data.hot = data.hot.iter().map(BootHotItem::to_v15_shape).collect();
+    if let Some(enc) = try_fit_boot(&data, false, budget)? {
+        return Ok(PackState {
+            data,
+            best_encoded: enc,
+            truncated: false,
+            budget,
+        });
+    }
+    if has_optional && let Some(enc) = try_fit_boot(&data, true, budget)? {
+        return Ok(PackState {
+            data,
+            best_encoded: enc,
+            truncated: true,
+            budget,
+        });
+    }
+    Err(pins_over_budget_error(meas.tokens, meas.bytes))
 }
 
 fn try_push_ready(st: &mut PackState, item: BootReadyItem) -> Result<(), DomainError> {
@@ -398,6 +417,8 @@ fn finalize_truncated_boot(
         ready: Vec::new(),
         focus: None,
         latest_handoff: None,
+        scoped_omitted: data.scoped_omitted,
+        agent_rows_omitted: data.agent_rows_omitted,
     };
     if try_fit_boot(&empty, true, budget)?.is_some() {
         Err(pins_over_budget_error(meas.tokens, meas.bytes))
@@ -490,6 +511,52 @@ mod tests {
             last_touch: 1_795_700_000,
             story: None,
             evidence_path: None,
+            title: None,
+            origin: "agent".to_owned(),
+            verification: VerificationStatus::Unverified,
+            scoped: false,
+            draft: false,
+            expires_at: None,
+            outcomes: OutcomeCounts::default(),
+            contradicted_by: Vec::new(),
+        }
+    }
+
+    fn ordinary_candidate(
+        id: &str,
+        kind: MemoryKind,
+        text: &str,
+        story: Option<String>,
+    ) -> BootCandidate {
+        BootCandidate {
+            id: id.to_owned(),
+            kind,
+            text: text.to_owned(),
+            pinned: false,
+            last_touch: 1_795_700_000,
+            story,
+            evidence_path: None,
+            title: None,
+            origin: "agent".to_owned(),
+            verification: VerificationStatus::Unverified,
+            scoped: false,
+            draft: false,
+            expires_at: None,
+            outcomes: OutcomeCounts::default(),
+            contradicted_by: Vec::new(),
+        }
+    }
+
+    fn empty_boot_data(snapshot: &str, as_of: &str) -> BootData {
+        BootData {
+            snapshot: snapshot.to_owned(),
+            as_of: as_of.to_owned(),
+            hot: Vec::new(),
+            ready: Vec::new(),
+            focus: None,
+            latest_handoff: None,
+            scoped_omitted: 0,
+            agent_rows_omitted: 0,
         }
     }
 
@@ -581,12 +648,8 @@ mod tests {
             title: "Boundary focus story".to_owned(),
         };
         let with_focus = BootData {
-            snapshot: snapshot.clone(),
-            as_of: as_of.clone(),
-            hot: Vec::new(),
-            ready: Vec::new(),
             focus: Some(focus.clone()),
-            latest_handoff: None,
+            ..empty_boot_data(&snapshot, &as_of)
         };
         let mut input = base_input();
         input.focus = Some(focus);
@@ -608,12 +671,8 @@ mod tests {
             priority: 2,
         };
         let with_ready = BootData {
-            snapshot: snapshot.clone(),
-            as_of: as_of.clone(),
-            hot: Vec::new(),
             ready: vec![ready.clone()],
-            focus: None,
-            latest_handoff: None,
+            ..empty_boot_data(&snapshot, &as_of)
         };
         let mut input = base_input();
         input.ready_stories = vec![ready];
@@ -638,12 +697,8 @@ mod tests {
         };
         let (rich, _) = build_handoff_tiers(&cand);
         let with_hint = BootData {
-            snapshot,
-            as_of,
-            hot: Vec::new(),
-            ready: Vec::new(),
-            focus: None,
             latest_handoff: Some(rich),
+            ..empty_boot_data(&snapshot, &as_of)
         };
         let mut input = base_input();
         input.latest_handoff = Some(cand);
@@ -674,42 +729,25 @@ mod tests {
             latest_handoff: None,
             ready_stories: Vec::new(),
             active_memories: vec![
-                BootCandidate {
-                    id: "INV1".to_owned(),
-                    kind: MemoryKind::Invariant,
-                    text: "Never drop user data".to_owned(),
-                    pinned: true,
-                    last_touch: t0 - 86_400 * 500,
-                    story: None,
-                    evidence_path: None,
+                {
+                    let mut inv1 = pin_candidate("Never drop user data".to_owned());
+                    inv1.id = "INV1".to_owned();
+                    inv1.last_touch = t0 - 86_400 * 500;
+                    inv1
                 },
-                BootCandidate {
-                    id: "D_OTHER".to_owned(),
-                    kind: MemoryKind::Decision,
-                    text: "Belongs to another story".to_owned(),
-                    pinned: false,
-                    last_touch: t0,
-                    story: Some("S99".to_owned()),
-                    evidence_path: None,
-                },
-                BootCandidate {
-                    id: "D_S42".to_owned(),
-                    kind: MemoryKind::Decision,
-                    text: "Verify live bytes even when size and mtime match".to_owned(),
-                    pinned: false,
-                    last_touch: t0,
-                    story: Some("S42".to_owned()),
-                    evidence_path: None,
-                },
-                BootCandidate {
-                    id: "D_GLOBAL".to_owned(),
-                    kind: MemoryKind::Decision,
-                    text: "Global decision".to_owned(),
-                    pinned: false,
-                    last_touch: t0,
-                    story: None,
-                    evidence_path: None,
-                },
+                ordinary_candidate(
+                    "D_OTHER",
+                    MemoryKind::Decision,
+                    "Belongs to another story",
+                    Some("S99".to_owned()),
+                ),
+                ordinary_candidate(
+                    "D_S42",
+                    MemoryKind::Decision,
+                    "Verify live bytes even when size and mtime match",
+                    Some("S42".to_owned()),
+                ),
+                ordinary_candidate("D_GLOBAL", MemoryKind::Decision, "Global decision", None),
             ],
             budget: EffectiveBudget {
                 tokens: 500,
@@ -775,6 +813,14 @@ mod tests {
                 last_touch: t0,
                 story: None,
                 evidence_path: None,
+                title: None,
+                origin: "agent".to_owned(),
+                verification: VerificationStatus::Unverified,
+                scoped: false,
+                draft: false,
+                expires_at: None,
+                outcomes: OutcomeCounts::default(),
+                contradicted_by: Vec::new(),
             }],
             budget: EffectiveBudget {
                 tokens: 128,
@@ -843,6 +889,14 @@ mod tests {
                 last_touch: input.as_of_secs,
                 story: None,
                 evidence_path: None,
+                title: None,
+                origin: "agent".to_owned(),
+                verification: VerificationStatus::Unverified,
+                scoped: false,
+                draft: false,
+                expires_at: None,
+                outcomes: OutcomeCounts::default(),
+                contradicted_by: Vec::new(),
             });
         }
         input.active_memories.push(BootCandidate {
@@ -853,6 +907,14 @@ mod tests {
             last_touch: input.as_of_secs,
             story: None,
             evidence_path: None,
+            title: None,
+            origin: "agent".to_owned(),
+            verification: VerificationStatus::Unverified,
+            scoped: false,
+            draft: false,
+            expires_at: None,
+            outcomes: OutcomeCounts::default(),
+            contradicted_by: Vec::new(),
         });
         let pins_only = BootData {
             snapshot: input.snapshot.clone(),
@@ -863,10 +925,18 @@ mod tests {
                 text: "a".repeat(3_000),
                 heat: crate::core::heat::PIN_HEAT,
                 path: None,
+                title: None,
+                pinned: true,
+                origin: None,
+                verification_status: None,
+                contradicted_by: Vec::new(),
+                legacy_text: None,
             }],
             ready: Vec::new(),
             focus: None,
             latest_handoff: None,
+            scoped_omitted: 0,
+            agent_rows_omitted: 0,
         };
         let pins_bytes = measure_boot(&pins_only, true).unwrap().bytes;
         input.budget = EffectiveBudget {
@@ -880,6 +950,101 @@ mod tests {
             "tiny fitting candidate must survive byte pruning: {enc}"
         );
         assert!(!enc.contains("H00"));
+    }
+
+    fn encoded_false(data: &BootData) -> String {
+        encode_envelope_with_lf(&EnvelopeOk {
+            v: WIRE_VERSION,
+            ok: true,
+            data,
+            truncated: false,
+        })
+        .unwrap()
+        .0
+    }
+
+    #[test]
+    fn v16_pins_fall_back_to_15_row_shape_only_when_rich_shape_overflows() {
+        let t0 = 1_795_700_000;
+        let title = "A long pin title adding many bytes and tokens to the row".to_owned();
+        let mut rich = pin_candidate(format!("{title}\nBody line stays."));
+        rich.title = Some(title.clone());
+        rich.origin = "owner".to_owned();
+        rich.verification = VerificationStatus::Verified;
+
+        let rich_row = BootHotItem {
+            id: "P1".to_owned(),
+            kind: MemoryKind::Invariant,
+            text: "Body line stays.".to_owned(),
+            heat: crate::core::heat::PIN_HEAT,
+            path: None,
+            title: Some(title.clone()),
+            pinned: true,
+            origin: Some("owner".to_owned()),
+            verification_status: Some(VerificationStatus::Verified),
+            contradicted_by: Vec::new(),
+            legacy_text: Some(format!("{title}\nBody line stays.")),
+        };
+        let rich_data = BootData {
+            snapshot: "a".repeat(64),
+            as_of: format_utc_timestamp(t0),
+            hot: vec![rich_row.clone()],
+            ready: Vec::new(),
+            focus: None,
+            latest_handoff: None,
+            scoped_omitted: 0,
+            agent_rows_omitted: 0,
+        };
+        // The 1.5 fallback must restore the title line: 1.5 printed the full stored text.
+        let legacy_data = BootData {
+            hot: vec![BootHotItem {
+                id: "P1".to_owned(),
+                kind: MemoryKind::Invariant,
+                text: format!("{title}\nBody line stays."),
+                heat: crate::core::heat::PIN_HEAT,
+                path: None,
+                title: None,
+                pinned: false,
+                origin: None,
+                verification_status: None,
+                contradicted_by: Vec::new(),
+                legacy_text: None,
+            }],
+            ..rich_data.clone()
+        };
+        let rich_meas = measure_boot(&rich_data, false).unwrap();
+        let legacy_meas = measure_boot(&legacy_data, false).unwrap();
+        assert!(
+            rich_meas.bytes > legacy_meas.bytes && rich_meas.tokens > legacy_meas.tokens,
+            "v1.6 labels must cost bytes and tokens: {rich_meas:?} vs {legacy_meas:?}"
+        );
+        let rich_enc = encoded_false(&rich_data);
+        let legacy_enc = encoded_false(&legacy_data);
+
+        let mut input = base_input();
+        input.active_memories = vec![rich];
+
+        // Ample budget: the rich v1.6 row shape is emitted verbatim.
+        input.budget = EffectiveBudget {
+            tokens: rich_meas.tokens,
+            bytes: rich_meas.bytes,
+        };
+        assert_eq!(pack_boot_envelope(input.clone()).unwrap(), rich_enc);
+
+        // Tight budget: only the 1.5 shape fits, so pins emit in that shape without error.
+        input.budget = EffectiveBudget {
+            tokens: legacy_meas.tokens,
+            bytes: legacy_meas.bytes,
+        };
+        assert_eq!(pack_boot_envelope(input.clone()).unwrap(), legacy_enc);
+
+        // Below the 1.5 floor the packer still reports pins_over_budget.
+        input.budget = EffectiveBudget {
+            tokens: legacy_meas.tokens,
+            bytes: legacy_meas.bytes - 1,
+        };
+        let err = pack_boot_envelope(input).unwrap_err();
+        assert_eq!(err.code, ErrorCode::PinsOverBudget);
     }
 
     proptest! {
@@ -899,6 +1064,14 @@ mod tests {
                 last_touch: t0,
                 story: None,
                 evidence_path: None,
+                title: None,
+                origin: "agent".to_owned(),
+                verification: VerificationStatus::Unverified,
+                scoped: false,
+                draft: false,
+                expires_at: None,
+                outcomes: OutcomeCounts::default(),
+                contradicted_by: Vec::new(),
             }];
             if has_opt {
                 active.push(BootCandidate {
@@ -909,6 +1082,14 @@ mod tests {
                     last_touch: t0,
                     story: None,
                     evidence_path: None,
+                    title: None,
+                    origin: "agent".to_owned(),
+                    verification: VerificationStatus::Unverified,
+                    scoped: false,
+                    draft: false,
+                    expires_at: None,
+                    outcomes: OutcomeCounts::default(),
+                    contradicted_by: Vec::new(),
                 });
             }
             let input = BootPackInput {
