@@ -252,7 +252,7 @@ fn query_fts_decls(
     need: usize,
 ) -> Result<Vec<(CachedSymbolRow, f64)>, DomainError> {
     let fts_sql = "SELECT s.rowid, f.path_key, f.blob_id, f.parser_version, s.kind, s.name, s.enclosing_symbol, s.signature, s.first_line, s.last_line, s.ordinal,
-                bm25(symbol_fts, 4.0, 1.0) AS score
+                bm25(symbol_fts, 4.0, 2.0, 1.0) AS score
          FROM symbol_fts
          JOIN symbols s ON s.rowid = symbol_fts.rowid
          JOIN files f ON f.file_id = s.file_id
