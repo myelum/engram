@@ -1,11 +1,12 @@
-//! v1.6 commit rules. Owner pin policy (W3): under `pinPolicy=owner` only the operator channel
-//! changes the pinned set. Both checks run inside the write transaction, before any write.
+//! v1.6 commit rules, checked inside the write transaction before any write. Only the operator
+//! channel changes the pinned set under `pinPolicy=owner` (W3) and promotes drafts under
+//! `agentWrites=provisional` (W2).
 
 use std::collections::BTreeSet;
 
 use rusqlite::Connection;
 
-use crate::contract::{ChangeOp, DomainError, ErrorCode, PinPolicy, Settings};
+use crate::contract::{AgentWritesPolicy, ChangeOp, DomainError, ErrorCode, PinPolicy, Settings};
 use crate::core::ledger::hash_memory_rev;
 use crate::store::commit_memory::preimage_from_stored;
 use crate::store::ledger::{SnapshotHeader, load_head_snapshot_tx};
@@ -25,15 +26,36 @@ fn restricts_pins(settings: &Settings, policy: CommitPolicy) -> bool {
     settings.pin_policy == PinPolicy::Owner && !policy.operator
 }
 
-/// Rejects a commit that would set a pin, or put, pin or archive a pinned memory, or restore a
-/// pinned archived one. `memory.touch` stays allowed. Checking HEAD is enough: no change that
-/// passes can create a pin for a later change of the same commit.
+/// Rejects a non-operator `memory.promote` under `agentWrites=provisional`. It judges the change
+/// type alone, so a draft made earlier in the same commit cannot slip past.
+fn enforce_promote_policy(
+    settings: &Settings,
+    changes: &[ChangeOp],
+    policy: CommitPolicy,
+) -> Result<(), DomainError> {
+    let promotes = changes
+        .iter()
+        .any(|change| matches!(change, ChangeOp::MemoryPromote { .. }));
+    if promotes && settings.agent_writes == AgentWritesPolicy::Provisional && !policy.operator {
+        return Err(DomainError::new(
+            ErrorCode::PermissionDenied,
+            "agentWrites=provisional: only the owner promotes drafts (engram admin promote)",
+        ));
+    }
+    Ok(())
+}
+
+/// The commit's pre-write permission check: the provisional promotion gate, then the pin rules.
+/// Pin rules reject a commit that would set a pin, or put, pin or archive a pinned memory, or
+/// restore a pinned archived one. `memory.touch`, `memory.outcome` and `memory.promote` keep pins.
+/// Checking HEAD is enough: no change that passes can create a pin for a later one of the commit.
 pub fn enforce_pin_policy(
     conn: &Connection,
     settings: &Settings,
     changes: &[ChangeOp],
     policy: CommitPolicy,
 ) -> Result<(), DomainError> {
+    enforce_promote_policy(settings, changes, policy)?;
     if !restricts_pins(settings, policy) {
         return Ok(());
     }

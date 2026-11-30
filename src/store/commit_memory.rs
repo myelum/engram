@@ -1,13 +1,14 @@
-//! Memory commit change handlers (`memory.put`, `memory.touch`, `memory.archive`, `memory.restore`),
-//! revision preimage reconstruction, link validation, and commit-time pin admission.
+//! Memory commit change handlers (put, touch, archive, restore, pin, outcome, promote), revision
+//! preimage reconstruction, link validation, and commit-time pin admission.
 
 use std::collections::BTreeMap;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::contract::{
-    BootHotItem, ChangeOp, DomainError, ErrorCode, ErrorDetails, MemoryKind, OutcomeCounts,
-    PIN_ADMISSION_MAX_BYTES, PIN_ADMISSION_MAX_TOKENS, check_pin_admission, parse_utc_timestamp,
+    BootHotItem, ChangeOp, DomainError, ErrorCode, ErrorDetails, MemoryKind, MemoryOutcome,
+    OutcomeCounts, PIN_ADMISSION_MAX_BYTES, PIN_ADMISSION_MAX_TOKENS, VerificationStatus,
+    check_pin_admission, parse_utc_timestamp,
 };
 use crate::core::heat::PIN_HEAT;
 use crate::core::ledger::{MemoryRevPreimage, bucket_index};
@@ -16,6 +17,9 @@ use crate::store::ledger_commit::CommitMutState;
 use crate::store::ledger_sets::{
     StoredMemoryRev, insert_memory_rev, intern_memory_text, load_memory_rev,
 };
+
+/// Highest value an outcome counter reaches; later reports leave it there.
+const MAX_OUTCOME_COUNT: u32 = 1_000_000;
 
 /// Applies `memory.touch`, `memory.archive`, and `memory.restore` commit changes.
 pub(crate) fn apply_memory_lifecycle(
@@ -178,12 +182,7 @@ pub(crate) fn apply_memory_pin(
     let ChangeOp::MemoryPin { id, pinned } = op else {
         return Ok(());
     };
-    let prev_rev = st
-        .active_map
-        .get(id)
-        .copied()
-        .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "active memory not found"))?;
-    let prev = load_memory_rev(tx, &prev_rev)?;
+    let prev = load_active_memory(tx, st, id)?;
     if prev.draft {
         return Err(DomainError::new(
             ErrorCode::InvalidInput,
@@ -192,27 +191,97 @@ pub(crate) fn apply_memory_pin(
     }
     let mut next = preimage_from_stored(&prev, false, now_secs);
     next.pinned = *pinned;
-    let rev = insert_memory_rev(tx, &next, prev.text_id)?;
-    st.active_map.insert(id.clone(), rev);
-    st.touched_active.insert(bucket_index(id));
-    st.applied.memories_touched = st.applied.memories_touched.saturating_add(1);
+    replace_active_memory(tx, st, &next, prev.text_id)
+}
+
+/// Applies `memory.outcome`: one counter goes up and `contradicted` marks the memory disputed.
+/// `lastTouch` stays, so feedback never reheats a memory.
+pub(crate) fn apply_memory_outcome(
+    tx: &Transaction<'_>,
+    op: &ChangeOp,
+    st: &mut CommitMutState<'_>,
+) -> Result<(), DomainError> {
+    let ChangeOp::MemoryOutcomeOp { id, outcome } = op else {
+        return Ok(());
+    };
+    let prev = load_active_memory(tx, st, id)?;
+    let mut next = preimage_from_stored(&prev, false, prev.last_touch);
+    record_outcome(&mut next, *outcome);
+    replace_active_memory(tx, st, &next, prev.text_id)
+}
+
+/// Counts one report on its saturating counter; `contradicted` also disputes the memory.
+fn record_outcome(next: &mut MemoryRevPreimage, outcome: MemoryOutcome) {
+    let counter = match outcome {
+        MemoryOutcome::Used => &mut next.outcomes.used,
+        MemoryOutcome::Ignored => &mut next.outcomes.ignored,
+        MemoryOutcome::Contradicted => {
+            next.verification_status = VerificationStatus::Disputed;
+            &mut next.outcomes.contradicted
+        }
+    };
+    *counter = counter.saturating_add(1).min(MAX_OUTCOME_COUNT);
+}
+
+/// Applies `memory.promote`: clears `draft` and `expiresAt` and keeps `lastTouch`; an expired draft
+/// qualifies. A non-draft stays as it is. The provisional operator gate has already run.
+pub(crate) fn apply_memory_promote(
+    tx: &Transaction<'_>,
+    op: &ChangeOp,
+    st: &mut CommitMutState<'_>,
+) -> Result<(), DomainError> {
+    let ChangeOp::MemoryPromote { id } = op else {
+        return Ok(());
+    };
+    let prev = load_active_memory(tx, st, id)?;
+    if !prev.draft {
+        return Ok(());
+    }
+    let mut next = preimage_from_stored(&prev, false, prev.last_touch);
+    next.draft = false;
+    next.expires_at = None;
+    check_promoted_shape(&next)?;
+    replace_active_memory(tx, st, &next, prev.text_id)
+}
+
+/// The one `memory.put` rule that dropping the expiry can break (see `contract::validate_ops`): a
+/// `dead_end` needs `expiresAt` or an evidence pointer.
+fn check_promoted_shape(next: &MemoryRevPreimage) -> Result<(), DomainError> {
+    if next.kind == MemoryKind::DeadEnd && next.evidence.is_none() && next.extra_evidence.is_empty()
+    {
+        return Err(DomainError::new(
+            ErrorCode::InvalidInput,
+            "memory kind 'dead_end' requires an evidence pointer to be promoted",
+        ));
+    }
     Ok(())
 }
 
-/// Rejects `memory.outcome` until the outcome-tracking slice implements it.
-pub(crate) fn apply_memory_outcome() -> Result<(), DomainError> {
-    Err(DomainError::new(
-        ErrorCode::InvalidInput,
-        "memory.outcome is not available yet",
-    ))
+/// Loads the revision the in-commit state holds for an active memory.
+fn load_active_memory(
+    tx: &Transaction<'_>,
+    st: &CommitMutState<'_>,
+    id: &str,
+) -> Result<StoredMemoryRev, DomainError> {
+    let rev = st
+        .active_map
+        .get(id)
+        .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "active memory not found"))?;
+    load_memory_rev(tx, rev)
 }
 
-/// Rejects `memory.promote` until the promotion slice implements it.
-pub(crate) fn apply_memory_promote() -> Result<(), DomainError> {
-    Err(DomainError::new(
-        ErrorCode::InvalidInput,
-        "memory.promote is not available yet",
-    ))
+/// Stores `next` as its memory's active revision and counts it as touched.
+fn replace_active_memory(
+    tx: &Transaction<'_>,
+    st: &mut CommitMutState<'_>,
+    next: &MemoryRevPreimage,
+    text_id: i64,
+) -> Result<(), DomainError> {
+    let rev = insert_memory_rev(tx, next, text_id)?;
+    st.active_map.insert(next.id.clone(), rev);
+    st.touched_active.insert(bucket_index(&next.id));
+    st.applied.memories_touched = st.applied.memories_touched.saturating_add(1);
+    Ok(())
 }
 
 /// Converts a hydrated `StoredMemoryRev` back into its canonical hash preimage.
@@ -314,4 +383,50 @@ pub(crate) fn validate_pins_on_commit(
         })
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v16_outcome_counters_saturate_at_one_million() {
+        let mut next = MemoryRevPreimage {
+            id: "D1".to_owned(),
+            kind: MemoryKind::Decision,
+            text_hash: [0; 32],
+            story: None,
+            archived: false,
+            pinned: false,
+            last_touch: 0,
+            origin: "agent".to_owned(),
+            verification_status: VerificationStatus::Verified,
+            evidence: None,
+            supersedes: Vec::new(),
+            contradicts: Vec::new(),
+            scope_paths: Vec::new(),
+            title: None,
+            extra_evidence: Vec::new(),
+            draft: false,
+            expires_at: None,
+            session: None,
+            outcomes: OutcomeCounts {
+                used: MAX_OUTCOME_COUNT - 2,
+                ignored: MAX_OUTCOME_COUNT - 1,
+                contradicted: MAX_OUTCOME_COUNT,
+            },
+            predicate: None,
+        };
+        record_outcome(&mut next, MemoryOutcome::Used);
+        record_outcome(&mut next, MemoryOutcome::Ignored);
+        assert_eq!(next.verification_status, VerificationStatus::Verified);
+        record_outcome(&mut next, MemoryOutcome::Contradicted);
+        assert_eq!(next.verification_status, VerificationStatus::Disputed);
+        let expected = OutcomeCounts {
+            used: MAX_OUTCOME_COUNT - 1,
+            ignored: MAX_OUTCOME_COUNT,
+            contradicted: MAX_OUTCOME_COUNT,
+        };
+        assert_eq!(next.outcomes, expected);
+    }
 }

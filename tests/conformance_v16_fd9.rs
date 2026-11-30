@@ -291,7 +291,7 @@ fn v16_memory_put_new_fields_roundtrip() {
 }
 
 #[test]
-fn v16_new_memory_change_ops_decode_and_stub() {
+fn v16_new_memory_change_ops_decode() {
     let proj = Project::init();
     let ops = [
         json!({"type": "memory.pin", "id": "INV-FD9", "pinned": true}),
@@ -308,17 +308,11 @@ fn v16_new_memory_change_ops_decode_and_stub() {
         // Decode + validation accept the new change types.
         let args = commit_args(&request);
         digests.push(hex::encode(hash_changes(&args.changes)));
-        // `memory.pin` applies (AW3a); the others still map to the not-available-yet stub.
+        // All three apply (AW3a, AW6a); this project has no such memory.
         let (rejected, rc) = proj.request(&request);
         assert_ne!(rc, 0, "{rejected}");
-        let op_type = op["type"].as_str().unwrap();
-        let (code, message) = if op_type == "memory.pin" {
-            ("not_found", "active memory not found".to_owned())
-        } else {
-            ("invalid_input", format!("{op_type} is not available yet"))
-        };
-        assert_eq!(rejected["error"]["code"], code, "{rejected}");
-        assert_eq!(rejected["error"]["message"], message);
+        assert_eq!(rejected["error"]["code"], "not_found", "{rejected}");
+        assert_eq!(rejected["error"]["message"], "active memory not found");
     }
     // Canonicals are distinct per type and per pinned flag.
     digests.push(hex::encode(hash_changes(&[ChangeOp::MemoryTouch {
