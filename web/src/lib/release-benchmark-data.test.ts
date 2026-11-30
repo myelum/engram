@@ -91,6 +91,25 @@ async function reportModelRows(): Promise<string[]> {
     .sort();
 }
 
+/** "coding deepseek scratch 108.0 s" for every wall-time cell of section 11.2. */
+async function reportModelWalls(): Promise<string[]> {
+  const text = await Bun.file(REPORT).text();
+  const section = text.split("### 11.2")[1]?.split("### 11.3")[0] ?? "";
+  const arms: readonly ReleaseArm[] = ["scratch", "handoff", "previous", "engram"];
+  return section
+    .split("\n")
+    .filter((line) => /^\| (resume|discovery|coding) /.test(line))
+    .flatMap((line) => {
+      const [name = "", ...cells] = line.split("|").slice(1, -1);
+      const [suite = "", model = ""] = name.trim().toLowerCase().split(" · ");
+      return cells.flatMap((cell, i) => {
+        const wall = cell.trim();
+        return /^\d+\.\d s$/.test(wall) ? [`${suite} ${model} ${arms[i]} ${wall}`] : [];
+      });
+    })
+    .sort();
+}
+
 describe("per-model release data", () => {
   const all = RELEASE_SUITES.flatMap((suite) =>
     releaseModelResults(suite.id).map((row) => ({ suite: suite.id, ...row })),
@@ -103,7 +122,14 @@ describe("per-model release data", () => {
     expect(rows).toEqual(await reportModelRows());
   });
 
-  // Not in the report: medians of wall_s in the isolated runs.jsonl (2026-11-30), as summary.md prints them.
+  it("has every shown wall time in report section 11.2", async () => {
+    const shown = all
+      .map((r) => `${r.suite} ${r.model} ${r.arm} ${r.wallSeconds.toFixed(1)} s`)
+      .sort();
+    expect(await reportModelWalls()).toEqual(shown);
+  });
+
+  // Medians of wall_s in the isolated runs.jsonl (2026-11-30), as summary.md prints them.
   it("pins the per-model median wall times", () => {
     const walls = all.map((r) => `${r.suite} ${r.model} ${r.arm} ${r.wallSeconds}`);
     expect(walls).toEqual([
