@@ -1,231 +1,130 @@
-/** Tokens against time for the read-only suite, with the Pareto frontier. Lower left is better. */
+/** Engram 1.5.0 tokens against wall time: suite switch, reading, legend, plot and table. */
 
-import { type MouseEvent, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useInView } from "../hooks/useInView.ts";
-import { useWidth } from "../hooks/useWidth.ts";
-import { ABLATION_EVOLUTION_POINTS, getDataset, type ParetoArm } from "../lib/benchmark-data.ts";
 import { formatNumber } from "../lib/format.ts";
 import {
-  HIT_RADIUS,
-  labelOffset,
-  type Placed,
-  type PlotLayout,
-  type PlotView,
-  plotFrame,
-  plotLayout,
-  pointAt,
-} from "./plot-model.ts";
+  getReleaseSuite,
+  RELEASE_ARM_NAMES,
+  RELEASE_MODEL_NAMES,
+  RELEASE_READINGS,
+  RELEASE_SUITES,
+  type ReleaseArm,
+  type ReleaseSuiteId,
+  releaseModelResults,
+  releaseRunCount,
+} from "../lib/release-benchmark-data.ts";
+import { Glyph, ParetoPlot } from "./ParetoPlot.tsx";
 
-const VIEWS: readonly { readonly id: PlotView; readonly label: string }[] = [
-  { id: "qwen4", label: "Qwen 4 Max" },
-  { id: "deepseek", label: "DeepSeek v4.1" },
-  { id: "neon", label: "Neon Medium" },
-  { id: "path", label: "v1.0 to v1.4" },
-  { id: "v1.0-static", label: "Early baseline" },
-];
+const ARMS: readonly ReleaseArm[] = ["engram", "previous", "handoff", "scratch"];
 
-const ARMS: readonly { readonly arm: ParetoArm; readonly label: string }[] = [
-  { arm: "engram-v14", label: "Engram v1.4" },
-  { arm: "engram-v13", label: "Engram v1.3" },
-  { arm: "engram-v10", label: "Engram v1.0" },
-  { arm: "handoff", label: "Written handoff" },
-  { arm: "scratch", label: "From scratch" },
-];
-
-function Glyph({ arm }: { readonly arm: ParetoArm }) {
-  if (arm === "scratch")
-    return <path className="glyph" data-arm={arm} d="M0,-7.5L7.5,0L0,7.5L-7.5,0Z" />;
-  return <circle className="glyph" data-arm={arm} r={arm === "engram-v14" ? 8 : 6.5} />;
-}
-
-const compact = (value: number) =>
-  value >= 1000 ? `${Math.round(value / 100) / 10}k` : `${Math.round(value)}`;
-
-function Mark({
-  point,
-  onShow,
-}: {
-  readonly point: Placed;
-  readonly onShow: (id: string | null) => void;
-}) {
-  const offset = labelOffset(point.labelPos);
-  return (
-    <g className="mark-point" style={{ transform: `translate(${point.x}px, ${point.y}px)` }}>
-      <Glyph arm={point.arm} />
-      <text x={offset.dx} y={offset.dy} textAnchor={offset.end ? "end" : "start"}>
-        {point.shortLabel}
-      </text>
-      {/* biome-ignore lint/a11y/noInteractiveElementToNoninteractiveRole: a focusable data point that reads as an image of its values */}
-      <circle
-        r={HIT_RADIUS}
-        className="hit"
-        tabIndex={0}
-        role="img"
-        aria-label={`${point.label}: ${formatNumber(point.tokens)} tokens, ${point.wallSeconds} seconds, ${point.passText}`}
-        onFocus={(event) => {
-          // A tap focuses the top circle, which may not be the point under the finger.
-          if (event.currentTarget.matches(":focus-visible")) onShow(point.id);
-        }}
-        onBlur={() => onShow(null)}
-      />
-    </g>
-  );
-}
-
-function Axes({ layout }: { readonly layout: PlotLayout }) {
-  const { frame } = layout;
-  return (
-    <>
-      {layout.yTicks.map((tick) => (
-        <g key={tick.at}>
-          <line
-            className="grid"
-            x1={frame.left}
-            x2={frame.width - frame.right}
-            y1={tick.at}
-            y2={tick.at}
-          />
-          <text className="tick" x={frame.left - 8} y={tick.at + 4} textAnchor="end">
-            {compact(tick.value)} s
-          </text>
-        </g>
-      ))}
-      {layout.xTicks.map((tick) => (
-        <text
-          key={tick.at}
-          className="tick"
-          x={tick.at}
-          y={frame.height - frame.bottom + 18}
-          textAnchor="middle"
-        >
-          {compact(tick.value)}
-        </text>
-      ))}
-      <text
-        className="axis-title"
-        x={frame.width - frame.right}
-        y={frame.height - 8}
-        textAnchor="end"
-      >
-        Median prompt tokens
-      </text>
-    </>
-  );
-}
-
-function aimed(event: MouseEvent<SVGSVGElement>, { frame, points }: PlotLayout) {
-  const box = event.currentTarget.getBoundingClientRect();
-  const x = ((event.clientX - box.left) / box.width) * frame.width;
-  const y = ((event.clientY - box.top) / box.height) * frame.height;
-  return pointAt(points, x, y)?.id ?? null;
-}
-
-function Plot({ view }: { readonly view: PlotView }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [shown, setShown] = useState<string | null>(null);
-  const layout = plotLayout(view, plotFrame(useWidth(ref, 760)));
-  const { frame } = layout;
-  const tip = layout.points.find((p) => p.id === shown);
-
-  return (
-    <div ref={ref} className="plot-area">
-      <div className="plot-canvas" style={{ maxWidth: frame.width }}>
-        {/* biome-ignore lint/a11y/useSemanticElements: an SVG cannot be a fieldset */}
-        {/* biome-ignore lint/a11y/useKeyWithClickEvents: each point has its own focus target */}
-        <svg
-          viewBox={`0 0 ${frame.width} ${frame.height}`}
-          role="group"
-          aria-label="Scatter of tokens and wall time"
-          onPointerMove={(e) => e.pointerType !== "touch" && setShown(aimed(e, layout))}
-          onPointerLeave={(e) => e.pointerType !== "touch" && setShown(null)}
-          onClick={(e) => setShown(aimed(e, layout))}
-        >
-          <Axes layout={layout} />
-          <path className="frontier" d={layout.frontier} />
-          {layout.paths.map((path) => (
-            <path key={path.id} className="path" d={path.d} pathLength={1}>
-              <title>{path.label}</title>
-            </path>
-          ))}
-          {layout.points.map((point) => (
-            <Mark key={view === "path" ? point.id : point.arm} point={point} onShow={setShown} />
-          ))}
-        </svg>
-        {tip ? (
-          <div
-            className="tooltip"
-            style={{
-              left: `${(tip.x / frame.width) * 100}%`,
-              top: `${(tip.y / frame.height) * 100}%`,
-            }}
-          >
-            <strong>{tip.label}</strong>
-            <span className="num">{formatNumber(tip.tokens)} tokens</span>
-            <span className="num">{tip.wallSeconds} s</span>
-            <span>{tip.passText}</span>
-          </div>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
-function Legend({ view }: { readonly view: PlotView }) {
-  const points = view === "path" ? ABLATION_EVOLUTION_POINTS : getDataset(view).paretoPoints;
-  const arms = ARMS.filter((a) => points.some((p) => p.arm === a.arm));
+function Legend() {
   return (
     <ul className="plot-legend">
-      {arms.map((item) => (
-        <li key={item.arm}>
+      {ARMS.map((arm) => (
+        <li key={arm}>
+          <span className="swatch" data-arm={arm} aria-hidden="true" />
+          {RELEASE_ARM_NAMES[arm]}
+        </li>
+      ))}
+      {(["deepseek", "qwen"] as const).map((model) => (
+        <li key={model}>
           <svg width="18" height="18" viewBox="-9 -9 18 18" aria-hidden="true">
-            <Glyph arm={item.arm} />
+            <Glyph model={model} />
           </svg>
-          {item.label}
+          {RELEASE_MODEL_NAMES[model]}
         </li>
       ))}
       <li>
         <span className="frontier-key" aria-hidden="true" />
-        Nothing beats this on both
+        Pareto frontier: nothing beats it on both
       </li>
     </ul>
   );
 }
 
+function PointsTable({ suite }: { readonly suite: ReleaseSuiteId }) {
+  return (
+    <details className="method">
+      <summary>These points as a table</summary>
+      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: keyboards must be able to scroll the table */}
+      <section className="table-scroll" aria-label="Per-model results table" tabIndex={0}>
+        <table>
+          <thead>
+            <tr>
+              {["Model and arm", "Prompt tokens", "Wall time", "Passed"].map((column) => (
+                <th key={column} scope="col">
+                  {column}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {releaseModelResults(suite).map((row) => (
+              <tr key={`${row.model}-${row.arm}`}>
+                <th scope="row">
+                  {RELEASE_ARM_NAMES[row.arm]}
+                  <span>{RELEASE_MODEL_NAMES[row.model]}</span>
+                </th>
+                <td className="num" data-column="Prompt tokens">
+                  {formatNumber(row.tokens)}
+                </td>
+                <td className="num" data-column="Wall time">
+                  {row.wallSeconds.toFixed(1)} s
+                </td>
+                <td className="num" data-column="Passed">
+                  {row.passed < row.runs ? "✕" : "✓"} {row.passed}/{row.runs}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+    </details>
+  );
+}
+
 export function Tradeoff() {
   const ref = useRef<HTMLDivElement>(null);
-  const seen = useInView(ref, 0.3);
-  const [view, setView] = useState<PlotView>("qwen4");
-  const caption =
-    view === "path"
-      ? "Each line follows one model from v1.0 to v1.3 to v1.4. All three move toward less time and fewer tokens."
-      : getDataset(view).paretoCaption;
+  const seen = useInView(ref, 0.2);
+  const [id, setId] = useState<ReleaseSuiteId>("resume");
 
   return (
-    <div ref={ref} className="exhibit" data-seen={seen}>
+    <div ref={ref} className="exhibit pareto" data-seen={seen}>
       <div className="exhibit-head">
         <div>
-          <h3>Tokens against time</h3>
-          <p className="note">Read-only resume tasks. Lower and further left is better.</p>
+          <h3>Engram 1.5.0: tokens against time</h3>
+          <p className="note">
+            Medians per model and arm from {releaseRunCount()} sandboxed runs. Lower and further
+            left is better.
+          </p>
         </div>
         <fieldset className="segmented">
-          <legend className="sr-only">Result set</legend>
-          {VIEWS.map((option) => (
+          <legend className="sr-only">Suite</legend>
+          {RELEASE_SUITES.map((option) => (
             <button
               key={option.id}
               type="button"
-              aria-pressed={option.id === view}
-              onClick={() => setView(option.id)}
+              aria-pressed={option.id === id}
+              onClick={() => setId(option.id)}
             >
               {option.label}
             </button>
           ))}
         </fieldset>
       </div>
-      <Legend view={view} />
-      <figure className="chart plot" data-view={view}>
-        <Plot view={view} />
-        <figcaption className="note">{caption}</figcaption>
+      <p className="reading" role="status">
+        {RELEASE_READINGS[id]}
+      </p>
+      <Legend />
+      <figure className="chart plot">
+        <ParetoPlot suite={id} />
+        <figcaption className="note">
+          {getReleaseSuite(id).caption} Shaded: at or below the median of the shown points on both
+          axes. A dashed ring and ✕ mark an arm with failed runs.
+        </figcaption>
       </figure>
+      <PointsTable suite={id} />
     </div>
   );
 }

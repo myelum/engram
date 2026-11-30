@@ -36,15 +36,6 @@ function Finding({ suite }: { readonly suite: ReleaseSuite }) {
       </p>
     );
   }
-  if (suite.id === "coding") {
-    return (
-      <p className="finding">
-        Fixing bugs, 1.5.0 read about as much as 1.4.0 and{" "}
-        <strong className="num">passed fewer runs</strong>: {engram.passed} of {engram.runs} against{" "}
-        {previous.passed} of {previous.runs}.
-      </p>
-    );
-  }
   const saved = handoff ? Math.round(percentReduction(handoff.tokens, engram.tokens)) : 0;
   return (
     <p className="finding">
@@ -116,13 +107,13 @@ export function ReleaseCompare() {
         <div>
           <h3>Engram 1.5.0 against 1.4.0</h3>
           <p className="note">
-            {releaseRunCount()} sandboxed runs with DeepSeek v4.1 Flash and Qwen 4 Max. Median
-            prompt tokens of both. One square is 4,096 tokens.
+            Resuming and finding code, from the {releaseRunCount()} sandboxed runs. Median prompt
+            tokens of both models. One square is 4,096 tokens.
           </p>
         </div>
         <fieldset className="segmented">
           <legend className="sr-only">Task</legend>
-          {RELEASE_SUITES.map((option) => (
+          {RELEASE_SUITES.filter((option) => option.id !== "coding").map((option) => (
             <button
               key={option.id}
               type="button"

@@ -666,9 +666,11 @@ export function linearBarPercent(value: number, maxValue: number): number {
  * Computes the exact Pareto-optimal (non-dominated) frontier for minimizing both
  * `tokens` (X) and `wallSeconds` (Y). Returns points sorted ascending by `tokens`.
  */
-export function computeParetoFrontier(points: readonly ParetoPoint[]): ParetoPoint[] {
+export function computeParetoFrontier<
+  T extends { readonly tokens: number; readonly wallSeconds: number },
+>(points: readonly T[]): T[] {
   const sorted = [...points].sort((a, b) => a.tokens - b.tokens || a.wallSeconds - b.wallSeconds);
-  const frontier: ParetoPoint[] = [];
+  const frontier: T[] = [];
   let bestWall = Number.POSITIVE_INFINITY;
   for (const ptItem of sorted) {
     if (ptItem.wallSeconds < bestWall) {
