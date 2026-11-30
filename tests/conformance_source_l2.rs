@@ -702,16 +702,25 @@ fn v16_same_size_same_second_edit_is_seen() {
     );
     assert_eq!(new_hits["data"]["items"][0]["name"], "omega_calc");
 
-    // The OLD name must not survive as a stale hit.
+    // The OLD name must not survive as a stale hit. The relaxed retry may surface the fresh
+    // renamed symbol, but only on a labeled relaxed page (FR2a).
     let (old_hits, rc) = run_json(
         &mut app,
         json!({ "v": 1, "op": "recall", "args": { "query": "alpha_calc" } }),
     );
     assert_eq!(rc, 0, "{old_hits}");
+    let old_items = old_hits["data"]["items"].as_array().unwrap();
     assert!(
-        old_hits["data"]["items"].as_array().unwrap().is_empty(),
+        old_items.iter().all(|it| it["name"] != json!("alpha_calc")),
         "stale hit after same-size/same-second edit: {old_hits}"
     );
+    if !old_items.is_empty() {
+        assert_eq!(
+            old_hits["data"]["relaxed"],
+            json!(true),
+            "non-empty page must be a labeled relaxed retry: {old_hits}"
+        );
+    }
 }
 
 #[test]
