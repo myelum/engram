@@ -49,7 +49,15 @@ describe.each([1, 6, 7, 11, 12, 24])("a major with %i releases", (of) => {
   });
 });
 
+/** Farthest a band's strands can get from the centre, whatever their phase. */
+const reach = (layer: Layer | undefined): number =>
+  layer ? layer.radius + layer.amplitude + layer.harmonicAmplitude : Number.NaN;
+
 describe("band growth", () => {
+  it.each([7, 13])("keeps %i bands within the reach of six", (of) => {
+    expect(reach(major(of).at(-1))).toBeLessThanOrEqual(reach(major(6).at(-1)) + 1e-12);
+  });
+
   it("keeps today's bands and colours for up to six releases", () => {
     expect(major(6).map((layer) => layer.heat)).toEqual([1, 0.84, 0.66, 0.5, 0.3, 0.14]);
     expect(releaseFigure({ bands: 2, of: 2 }).layers).toEqual(major(6).slice(0, 2));

@@ -66,6 +66,30 @@ describe("releaseColumns", () => {
   });
 });
 
+describe("version order", () => {
+  it("sorts an unsorted list by numeric version, patch versions included", () => {
+    const row = columns(["2.0", "1.10", "1.2.1", "1.3", "1.2", "1.0"], "2.1");
+    expect(row.map(label)).toEqual(["1.0", "1.2", "1.2.1", "1.3", "1.10", "2.0", "planned 2.1"]);
+    expect(row.flatMap((c) => (c.kind === "release" ? [c.disc.bands] : []))).toEqual([
+      1, 2, 3, 4, 5, 1,
+    ]);
+  });
+
+  it("folds the oldest releases of an unsorted list", () => {
+    const row = columns(["1.5", "2.0", "1.0", "1.4", "1.2", "1.6", "1.1", "1.3"], "2.1");
+    expect(row.map(label)).toEqual([
+      "older 1.0–1.2",
+      "1.3",
+      "1.4",
+      "1.5",
+      "1.6",
+      "2.0",
+      "planned 2.1",
+    ]);
+    expect(row[0]).toMatchObject({ discs: [{ major: "1", bands: 3, of: 7 }] });
+  });
+});
+
 describe("column geometry", () => {
   it("centres any number of columns, one column width apart", () => {
     const seven = columnOffsets(7, 1.6);
