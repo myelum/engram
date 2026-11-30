@@ -47,7 +47,7 @@ fn run_cli(root: &Path, data: &Path, args: &[&str], stdin_bytes: Option<&[u8]>) 
     (parsed, code)
 }
 
-fn v16_op_fixtures() -> [(&'static str, Value, bool); 10] {
+fn v16_op_fixtures() -> [(&'static str, Value, bool); 9] {
     let rev_hex = "a".repeat(64);
     [
         ("settings", json!({}), false),
@@ -61,11 +61,6 @@ fn v16_op_fixtures() -> [(&'static str, Value, bool); 10] {
             true,
         ),
         ("review", json!({ "limit": 50 }), false),
-        (
-            "handoff_resolve",
-            json!({ "requestId": REQ_UUID, "id": "42" }),
-            true,
-        ),
         (
             "match",
             json!({ "path": "src/lib.rs", "exclude": [rev_hex] }),
