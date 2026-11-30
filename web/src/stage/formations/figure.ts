@@ -22,6 +22,8 @@ export type FigurePlacement = {
   readonly alpha?: number;
   /** Point size multiplier for figures seen from far away. */
   readonly scale?: number;
+  /** Keeps the rim in the figure's own plane, for figures seen off-axis. */
+  readonly flat?: boolean;
 };
 
 /** Writes `figure` into `formation[start, start + count)`. */
@@ -60,7 +62,7 @@ export function fillFigure(formation: Formation, figure: Figure, at: FigurePlace
     place(formation, at.start + at.count - ticks + t, {
       x: cx + Math.cos(theta) * RIM_RADIUS * at.radius,
       y: cy + Math.sin(theta) * RIM_RADIUS * at.radius,
-      z: cz - 0.07 * at.radius,
+      z: at.flat ? cz : cz - 0.07 * at.radius,
       spin: 0.004,
       pivot: [cx, cy],
       heat: 0.08,
