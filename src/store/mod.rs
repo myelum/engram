@@ -16,11 +16,13 @@ pub mod ledger_check;
 pub mod ledger_commit;
 mod ledger_init;
 pub mod ledger_inspect;
+mod ledger_page;
 pub mod ledger_read;
 pub mod ledger_resume;
 pub mod ledger_sets;
 pub mod ledger_tx;
 pub mod migrations;
+mod rev_store;
 pub mod roots;
 mod ticket_commit;
 
