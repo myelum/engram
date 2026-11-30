@@ -155,6 +155,7 @@ fn ledger_data(v: &Value) -> Value {
     let mut data = v["data"].clone();
     if let Some(obj) = data.as_object_mut() {
         obj.remove("observedAt");
+        obj.remove("asOf");
     }
     data
 }
@@ -268,6 +269,72 @@ fn read_only_data_dir_still_honours_exclusive_maintenance_lock() {
     assert_eq!(rc, 0, "{v}");
 }
 
+/// Freezes the data dir and runs `--read-only boot`, the first thing a sandboxed agent does.
+fn assert_sandboxed_boot(root: &Path, data: &Path, after: &str) {
+    let _frozen = Frozen::new(data);
+    let (v, rc) = run_cli(root, data, &["--read-only", "boot"]);
+    assert_eq!(rc, 0, "read-only boot failed after `{after}`: {v}");
+}
+
+#[test]
+fn read_only_boot_works_right_after_each_writable_command() {
+    let fx = fixture();
+    let out = fx.data.parent().unwrap();
+    let backup = out.join("backup.db").display().to_string();
+    let backups = out.join("pre-migrate").display().to_string();
+    // No read-only open on the writable directory happens between a write and the sandboxed boot.
+    let writes: [&[&str]; 8] = [
+        &[
+            "remember",
+            "--kind",
+            "finding",
+            "--title",
+            "After write",
+            "--text",
+            "Body text.",
+        ],
+        &["init"],
+        &["status"],
+        &["boot"],
+        &["index"],
+        &["check"],
+        &["backup", "--out", &backup],
+        &["migrate", "--backup-dir", &backups],
+    ];
+    for args in writes {
+        let (v, rc) = run_cli(&fx.root, &fx.data, args);
+        assert_eq!(rc, 0, "{args:?}: {v}");
+        assert_sandboxed_boot(&fx.root, &fx.data, args[0]);
+    }
+
+    // A brand-new ledger: genesis publish plus root registration is the only command so far.
+    let fresh = out.join("fresh-data");
+    let (v, rc) = run_cli(&fx.root, &fresh, &["init"]);
+    assert_eq!(rc, 0, "{v}");
+    assert_sandboxed_boot(&fx.root, &fresh, "first init");
+}
+
+#[test]
+fn restore_leaves_private_wal_sidecars_beside_the_restored_ledger() {
+    let fx = fixture();
+    let out = fx.data.parent().unwrap();
+    let backup = out.join("backup.db").display().to_string();
+    let dest = out.join("restored");
+    let (v, rc) = run_cli(&fx.root, &fx.data, &["backup", "--out", &backup]);
+    assert_eq!(rc, 0, "{v}");
+    let dest_arg = dest.display().to_string();
+    let (v, rc) = run_cli(
+        &fx.root,
+        &fx.data,
+        &["restore", "--from", &backup, "--dest-dir", &dest_arg],
+    );
+    assert_eq!(rc, 0, "{v}");
+    for name in ["engram.db-wal", "engram.db-shm"] {
+        let meta = fs::metadata(dest.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{name}");
+    }
+}
+
 #[test]
 fn read_only_mode_reports_missing_lock_and_sidecars_without_creating_them() {
     let fx = fixture();
@@ -287,7 +354,7 @@ fn read_only_mode_reports_missing_lock_and_sidecars_without_creating_them() {
     }
     assert_eq!(before, tree(&fx.data), "missing lock was created");
 
-    // Restore the lock; drop the WAL sidecars the way a writable last close does.
+    // Restore the lock; drop the WAL sidecars, as a writer killed before restoring them would.
     File::create(project.join("maintenance.lock")).unwrap();
     fs::remove_file(project.join("engram.db-wal")).unwrap();
     fs::remove_file(project.join("engram.db-shm")).unwrap();

@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::app::{AppDispatcher, Capabilities, Clock, SystemClock};
 use crate::contract::{
     ChangeOp, CheckOutcome, DomainError, EnvelopeOk, ErrorCode, HandoffCheck, HandoffSaveArgs,
-    MAX_INPUT_BYTES, WIRE_VERSION, canonical_to_serde_value, encode_envelope_with_lf,
+    MAX_INPUT_BYTES, OperationV1, WIRE_VERSION, canonical_to_serde_value, encode_envelope_with_lf,
     format_error_envelope, limits, parse_positive_decimal_id, parse_strict_json,
 };
 use crate::source::git::inspect_git_worktree;
@@ -206,6 +206,28 @@ pub fn resolve_bound_paths(explicit_root: Option<&Path>) -> Result<ProjectPaths,
             .map_err(|_| DomainError::new(ErrorCode::IoError, "cannot read current directory"))?,
     };
     resolve_registered_root(&data_dir, &target)
+}
+
+/// Opens the dispatcher. A read op on a read-only data directory falls back to read-only
+/// capabilities, as if `--read-only` were passed; writes and cache refresh keep failing.
+pub fn open_dispatcher(
+    paths: ProjectPaths,
+    read_only: bool,
+    op: &OperationV1,
+) -> Result<AppDispatcher, DomainError> {
+    if read_only {
+        return AppDispatcher::open(paths, Capabilities::read_only(), Arc::new(SystemClock));
+    }
+    match AppDispatcher::open(paths.clone(), Capabilities::full(), Arc::new(SystemClock)) {
+        Err(err)
+            if is_data_dir_read_only(&err)
+                && !op.requires_write()
+                && !op.requires_cache_refresh() =>
+        {
+            AppDispatcher::open(paths, Capabilities::read_only(), Arc::new(SystemClock))
+        }
+        other => other,
+    }
 }
 
 /// Operator `engram init [--root DIR]`.

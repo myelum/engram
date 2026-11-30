@@ -1,7 +1,7 @@
 //! Authoritative ledger store (`engram.db`): verified open, clock-in-tx write runner,
 //! commit, rollback, snapshot header reads, and online backup.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -50,6 +50,8 @@ pub struct LedgerStore {
     pub(crate) paths: ProjectPaths,
     pub(crate) project_id: String,
     pub(crate) root_fs_identity: String,
+    // Drop order: `conn` closes, then the keeper reopens, then the lock releases.
+    _sidecars: Option<SidecarKeeper>,
     _lock: MaintenanceLockGuard,
 }
 
@@ -71,6 +73,8 @@ impl LedgerStore {
         } else {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
         };
+        // Declared before `conn`, so a failed open also closes the connection first.
+        let sidecars = (!read_only).then(|| SidecarKeeper::new(&paths.ledger_db));
         let conn = Connection::open_with_flags(&paths.ledger_db, flags)
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening engram.db"))?;
         // Set in-memory busy_timeout BEFORE verification so concurrent checkpoints do not look corrupt.
@@ -114,6 +118,7 @@ impl LedgerStore {
             paths,
             project_id,
             root_fs_identity: current_fs_id,
+            _sidecars: sidecars,
             _lock: lock,
         })
     }
@@ -365,6 +370,33 @@ pub fn decode_hex_hash(hex_str: &str) -> Result<[u8; 32], DomainError> {
     let raw = hex::decode(hex_str)
         .map_err(|_| DomainError::new(ErrorCode::InvalidInput, "invalid hex digest"))?;
     blob_to_hash(&raw)
+}
+
+/// SQLite deletes `-wal`/`-shm` on the last writable close, and a read-only data directory cannot
+/// create them again. One read-only open, read and close brings them back and never removes them.
+/// Call it after the writable close, under the maintenance lock. Best effort: errors are ignored.
+pub(crate) fn keep_sidecars(ledger_db: &Path) {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let _ = Connection::open_with_flags(ledger_db, flags).and_then(|ro| {
+        ro.busy_timeout(Duration::from_millis(250))?;
+        ro.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
+    });
+}
+
+/// Runs [`keep_sidecars`] on drop. Declare it before the writable connection (locals drop in
+/// reverse order) and after the maintenance lock guard.
+pub(crate) struct SidecarKeeper(PathBuf);
+
+impl SidecarKeeper {
+    pub(crate) fn new(ledger_db: &Path) -> Self {
+        Self(ledger_db.to_path_buf())
+    }
+}
+
+impl Drop for SidecarKeeper {
+    fn drop(&mut self) {
+        keep_sidecars(&self.0);
+    }
 }
 
 /// SQLite cannot read a WAL-mode ledger read-only when `-wal`/`-shm` are absent and the
