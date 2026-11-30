@@ -12,24 +12,32 @@ use crate::contract::{
 };
 use crate::transport::cli_admin::{admin_help, is_bare, rewrite_argv};
 use crate::transport::cli_args::{Cli, CliInspectView, Command};
-use crate::transport::cli_hints;
 use crate::transport::cli_map::command_to_operation;
 use crate::transport::cli_ops::{
     cmd_backup, cmd_check, cmd_init, cmd_mcp, cmd_migrate, cmd_restore, cmd_revoke, cmd_status,
     emit_domain_error, open_dispatcher, read_bounded_stdin, resolve_bound_paths, write_stdout,
 };
 use crate::transport::cli_remember::cmd_remember;
+use crate::transport::{cli_hints, cmdlog};
 
 /// Runs the `engram` CLI and returns the stable process exit code (`0, 2, 3, 4, 5`).
 pub fn run() -> ExitCode {
     let (argv, via_admin) = rewrite_argv(std::env::args_os().collect());
     let lists_admin = via_admin && is_bare(&argv);
-    match Cli::try_parse_from(argv.iter().cloned()) {
-        Ok(cli) => run_command(cli, via_admin),
+    let code = match Cli::try_parse_from(argv.iter().cloned()) {
+        Ok(cli) => {
+            cmdlog::start_parsed(&argv, cli.root.as_deref());
+            run_command(cli, via_admin)
+        }
         // Parsing first keeps bad global values an error for `engram admin` too.
-        Err(err) if lists_admin && only_lacks_command(err.kind()) => print_admin_help(),
+        Err(err) if lists_admin && only_lacks_command(err.kind()) => {
+            cmdlog::start("admin", &argv);
+            print_admin_help()
+        }
         Err(err) => report_parse_outcome(&err, &argv),
-    }
+    };
+    cmdlog::finish();
+    code
 }
 
 /// Parse failures that mean nothing is wrong except that no command was named.
@@ -58,6 +66,7 @@ fn report_parse_outcome(err: &clap::Error, argv: &[std::ffi::OsString]) -> ExitC
         let _ = err.print();
         return ExitCode::SUCCESS;
     }
+    cmdlog::start("cli_parse", argv);
     cli_hints::emit_parse_error(
         format_cli_parse_error(err),
         cli_hints::missing_arg_hint(err),

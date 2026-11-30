@@ -23,13 +23,16 @@ use crate::store::{
     ProjectPaths, build_project_paths, compute_project_key, compute_root_id, is_data_dir_read_only,
     resolve_data_dir, resolve_registered_root,
 };
+use crate::transport::cmdlog;
 use crate::transport::mcp::{McpBinding, run_stdio_loop};
 
 /// Writes exact bytes to stdout and flushes, propagating I/O failures.
 pub fn write_stdout(text: &str) -> Result<(), io::Error> {
     let mut out = io::stdout().lock();
     out.write_all(text.as_bytes())?;
-    out.flush()
+    out.flush()?;
+    cmdlog::note_output(text);
+    Ok(())
 }
 
 /// Writes a compact diagnostic code line to stderr (never echoes request bodies or secrets).
