@@ -15,12 +15,14 @@ use crate::store::commit_memory::{
     apply_memory_lifecycle, apply_memory_outcome, apply_memory_pin, apply_memory_promote,
     apply_memory_put, validate_pins_on_commit,
 };
+use crate::store::commit_v16::{CommitPolicy, enforce_pin_policy};
 use crate::store::ledger::SnapshotHeader;
 use crate::store::ledger_sets::{
     BucketHashes, IdSetKind, load_edge_set, load_id_set_buckets, load_id_set_map,
     load_single_id_bucket, load_ticket_rev, lookup_id_in_set_bucket, persist_edge_set_updates,
     persist_id_set_updates,
 };
+use crate::store::settings_store::load_settings_tx;
 use crate::store::ticket_commit::{TicketMutView, apply_ticket_patch, apply_ticket_put};
 
 /// Result of validating and persisting CoW bucket updates for one commit.
@@ -90,7 +92,9 @@ pub fn apply_commit_changes(
     head: &SnapshotHeader,
     changes: &[ChangeOp],
     now_secs: i64,
+    policy: CommitPolicy,
 ) -> Result<AppliedCommit, DomainError> {
+    enforce_pin_policy(tx, &load_settings_tx(tx)?, changes, policy)?;
     let (mut active_map, active_buckets) =
         load_id_set_map(tx, IdSetKind::ActiveMemory, &head.active_memory_set)?;
     let archived_buckets =
@@ -282,7 +286,7 @@ fn apply_single_change(
         ChangeOp::MemoryTouch { .. }
         | ChangeOp::MemoryArchive { .. }
         | ChangeOp::MemoryRestore { .. } => apply_memory_lifecycle(tx, op, now_secs, st),
-        ChangeOp::MemoryPin { .. } => apply_memory_pin(),
+        ChangeOp::MemoryPin { .. } => apply_memory_pin(tx, op, now_secs, st),
         ChangeOp::MemoryOutcomeOp { .. } => apply_memory_outcome(),
         ChangeOp::MemoryPromote { .. } => apply_memory_promote(),
         ChangeOp::TicketPut { .. } => {

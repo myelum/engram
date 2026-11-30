@@ -106,7 +106,8 @@ impl AppDispatcher {
         caps: Capabilities,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, DomainError> {
-        let ledger = LedgerStore::open_with_mode(paths.clone(), !caps.allow_write)?;
+        let mut ledger = LedgerStore::open_with_mode(paths.clone(), !caps.allow_write)?;
+        ledger.set_operator(caps.operator);
         let source = SourceEngine::new(
             paths.root_path.clone(),
             paths.cache_db.clone(),
@@ -358,7 +359,8 @@ impl AppDispatcher {
         budget: EffectiveBudget,
     ) -> Result<String, DomainError> {
         let _ = self.ledger.take();
-        let reopened = LedgerStore::open_with_mode(self.paths.clone(), !self.caps.allow_write)?;
+        let mut reopened = LedgerStore::open_with_mode(self.paths.clone(), !self.caps.allow_write)?;
+        reopened.set_operator(self.caps.operator);
         self.ledger = Some(reopened);
         if let Some((req_id, digest)) = probe
             && let Some(ledger) = self.ledger.as_ref()

@@ -308,15 +308,17 @@ fn v16_new_memory_change_ops_decode_and_stub() {
         // Decode + validation accept the new change types.
         let args = commit_args(&request);
         digests.push(hex::encode(hash_changes(&args.changes)));
-        // Commit maps them to the not-available-yet stub.
+        // `memory.pin` applies (AW3a); the others still map to the not-available-yet stub.
         let (rejected, rc) = proj.request(&request);
         assert_ne!(rc, 0, "{rejected}");
-        assert_eq!(rejected["error"]["code"], "invalid_input");
         let op_type = op["type"].as_str().unwrap();
-        assert_eq!(
-            rejected["error"]["message"],
-            format!("{op_type} is not available yet")
-        );
+        let (code, message) = if op_type == "memory.pin" {
+            ("not_found", "active memory not found".to_owned())
+        } else {
+            ("invalid_input", format!("{op_type} is not available yet"))
+        };
+        assert_eq!(rejected["error"]["code"], code, "{rejected}");
+        assert_eq!(rejected["error"]["message"], message);
     }
     // Canonicals are distinct per type and per pinned flag.
     digests.push(hex::encode(hash_changes(&[ChangeOp::MemoryTouch {

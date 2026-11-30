@@ -12,6 +12,7 @@ use rusqlite::{
 use crate::contract::{CommitArgs, DomainError, EffectiveBudget, ErrorCode, RollbackArgs};
 use crate::core::ledger::{hash_commit_request, hash_rollback_request};
 use crate::store::cache::is_sqlite_busy;
+use crate::store::commit_v16::CommitPolicy;
 use crate::store::ledger_sets::blob_to_hash;
 pub use crate::store::ledger_tx::{
     enforce_storage_cap, lookup_request_receipt, preflight_envelope, save_request_receipt,
@@ -50,6 +51,8 @@ pub struct LedgerStore {
     pub(crate) paths: ProjectPaths,
     pub(crate) project_id: String,
     pub(crate) root_fs_identity: String,
+    /// Operator channel (D4) for the commit rules; false until the app grants it.
+    operator: bool,
     // Drop order: `conn` closes, then the keeper reopens, then the lock releases.
     _sidecars: Option<SidecarKeeper>,
     _lock: MaintenanceLockGuard,
@@ -118,9 +121,16 @@ impl LedgerStore {
             paths,
             project_id,
             root_fs_identity: current_fs_id,
+            operator: false,
             _sidecars: sidecars,
             _lock: lock,
         })
+    }
+
+    /// Sets whether later writes come from the operator channel (D4). Only the app calls this,
+    /// from its launch capabilities.
+    pub(crate) fn set_operator(&mut self, operator: bool) {
+        self.operator = operator;
     }
 
     /// Registered filesystem identity for this bound root (`unix:<dev>:<ino>` on Unix).
@@ -243,6 +253,9 @@ impl LedgerStore {
         let req_digest = hash_commit_request(args, &actor);
         let project_id = self.project_id.clone();
         let ledger_path = self.paths.ledger_db.clone();
+        let policy = CommitPolicy {
+            operator: self.operator,
+        };
         self.run_write_tx_mode(!args.dry_run, clock_fn, |tx, now_secs| {
             execute_commit_tx(
                 tx,
@@ -253,6 +266,7 @@ impl LedgerStore {
                 &ledger_path,
                 now_secs,
                 budget,
+                policy,
             )
         })
     }
@@ -270,6 +284,9 @@ impl LedgerStore {
         let project_id = self.project_id.clone();
         let ledger_path = self.paths.ledger_db.clone();
         let target_hash = decode_hex_hash(&args.target)?;
+        let policy = CommitPolicy {
+            operator: self.operator,
+        };
         self.run_write_tx(clock_fn, |tx, now_secs| {
             execute_rollback_tx(
                 tx,
@@ -281,6 +298,7 @@ impl LedgerStore {
                 &target_hash,
                 now_secs,
                 budget,
+                policy,
             )
         })
     }
