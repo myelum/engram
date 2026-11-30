@@ -1,7 +1,6 @@
 /**
  * Engram 1.4.0 against 1.5.0: 192 sandboxed Pi runs (DeepSeek v4.1 Flash, Qwen 4 Max) on
- * 2026-11-30. Numbers copy docs/BENCHMARK-REPORT.md sections 11.1 and 11.2. Per-model wall times
- * over all runs come from the raw isolated runs. Pure data.
+ * 2026-11-30. Numbers copy docs/BENCHMARK-REPORT.md sections 11.1 and 11.2. Pure data.
  */
 
 export type ReleaseArm = "scratch" | "handoff" | "previous" | "engram";

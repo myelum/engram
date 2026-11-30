@@ -399,6 +399,17 @@ Three suites, three repeats each: `resume` (3 tasks, strict grader, 120 s), `dis
 | coding · DeepSeek | 314,590 (6/6) | 220,413 (6/6) | 150,578 (6/6) | 152,534 (5/6) |
 | coding · Qwen | 385,441 (5/6) | 252,349 (4/6) | 256,310 (6/6) | 215,694 (5/6) |
 
+Median wall time by model, failed runs included.
+
+| Suite · model | scratch | handoff | engram 1.4.0 | engram 1.5.0 |
+| --- | ---: | ---: | ---: | ---: |
+| resume · DeepSeek | 22.9 s | 16.4 s | 18.2 s | 16.7 s |
+| resume · Qwen | 22.7 s | 23.3 s | 18.7 s | 13.5 s |
+| discovery · DeepSeek | 9.2 s | n/a | 21.4 s | 10.9 s |
+| discovery · Qwen | 14.4 s | n/a | 39.3 s | 14.6 s |
+| coding · DeepSeek | 108.0 s | 85.2 s | 69.8 s | 83.5 s |
+| coding · Qwen | 216.6 s | 192.4 s | 209.9 s | 153.7 s |
+
 Coding medians over passing runs only, because a timed-out run shipped no fix. Arms that passed every run keep the all-runs figures.
 
 | Models | Arm | Pass | Prompt tokens | Wall |
