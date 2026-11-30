@@ -40,12 +40,28 @@ function single(seed: string): Engraving[] {
   return [engraveAt(figureFromSeed(seed), FIGURE_RADIUS, [0, 0, 0])];
 }
 
+/** Puts release line work, engraved at radius 1, where the window's particles are. */
+function placeReleaseLines(items: readonly Engraving[]): void {
+  const centres = releaseCenters(window.innerWidth / window.innerHeight);
+  const radius = releaseRadius(centres);
+  items.forEach(({ group }, i) => {
+    const [x, y, z] = centres[i] ?? [0, 0, 0];
+    group.position.set(x, y, z);
+    group.scale.setScalar(radius);
+  });
+}
+
 function releaseLines(): Engraving[] {
   if (window.innerWidth < 900) return [];
-  const centres = releaseCenters(window.innerWidth / window.innerHeight);
-  return releaseFigures().map((figure, i) =>
-    engraveAt(figure, releaseRadius(centres), centres[i] ?? [0, 0, 0]),
-  );
+  const items = releaseFigures().map((figure) => createEngraving(figure, 1));
+  placeReleaseLines(items);
+  return items;
+}
+
+/** After a resize: move the release lines, or build or drop them across the stacked layout. */
+function fitReleaseLines(set: LineSet, narrow: boolean, build: (set: LineSet) => void): void {
+  if (narrow === set.items.length > 0) build(set);
+  else if (!narrow) placeReleaseLines(set.items);
 }
 
 /** Builds one scene's line work from the seeds the page holds now. */
@@ -115,8 +131,12 @@ export function createProps(world: Scene) {
     rebuild(scenes: readonly SceneId[]): void {
       for (const set of lines) if (scenes.includes(set.scene)) build(set);
     },
-    /** Keeps the tiles out from under the copy: left of centre on desktop, below it on phones. */
+    /**
+     * Follows a resize: refits the release lines and keeps the tiles out from under the copy,
+     * left of centre on desktop and below it on phones.
+     */
     layout(narrow: boolean, width: number, height: number): void {
+      for (const set of lines) if (set.scene === "releases") fitReleaseLines(set, narrow, build);
       if (narrow) tiles.uniforms.uEdge.value.set(-2, -1, height * 0.42, height * 0.62);
       else tiles.uniforms.uEdge.value.set(width * 0.3, width * 0.46, -2, -1);
     },
