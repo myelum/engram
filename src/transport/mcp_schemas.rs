@@ -16,7 +16,7 @@ pub struct McpToolSpec {
     pub annotations: McpToolAnnotations,
 }
 
-/// MCP behaviour hints: engram tools never destroy data and never reach outside the project.
+/// MCP behaviour hints: engram tools never reach outside the project; only rollback is destructive.
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpToolAnnotations {
@@ -29,6 +29,12 @@ impl McpToolSpec {
     /// Marks a tool that writes the ledger, leases or the code index.
     fn mutating(mut self) -> Self {
         self.annotations.read_only_hint = false;
+        self
+    }
+
+    /// Marks a tool that can drop ledger state (rollback), so clients ask before calling it.
+    fn destructive(mut self) -> Self {
+        self.annotations.destructive_hint = true;
         self
     }
 }
@@ -257,7 +263,8 @@ fn write_tool_specs() -> Vec<McpToolSpec> {
                 json!({"expectHead":{"type":"string"},"requestId":{"type":"string"},"target":{"type":"string"},"actor":{"type":"string"}}),
                 &["expectHead", "requestId", "target"],
             ),
-        ),
+        )
+        .destructive(),
         tool(
             "engram_claim",
             "Use to claim a story exclusively before working on it.",

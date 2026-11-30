@@ -7,9 +7,10 @@ def control_tag_re:
   "<(?<slash>/?)(?=(system-reminder|system|assistant|user|human|task-notification|agent-message"
   + "|antml|function_calls|invoke|parameter|tool_use|command-name|pasted_content)(?![A-Za-z0-9_-]))";
 
-# Replaces control characters (except LF) and defuses control-like tags; ordinary `<T>` stays.
+# Replaces control characters (C0 except LF, DEL, C1) and the U+2028/U+2029 line separators with a
+# space, so LF stays the only line break; defuses control-like tags; ordinary `<T>` stays.
 def clean:
-  tostring | gsub("\r\n?"; "\n") | gsub("[\\x00-\\x09\\x0b-\\x1f\\x7f]"; " ")
+  tostring | gsub("\r\n?"; "\n") | gsub("[\\x00-\\x09\\x0b-\\x1f\u007f-\u009f  ]"; " ")
   | gsub(control_tag_re; "\u2039\(.slash)"; "i");
 
 # Collapses a stored value onto one line for ids, titles and list items.

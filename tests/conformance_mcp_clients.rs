@@ -376,7 +376,9 @@ fn mcp_tools_carry_read_only_hints() {
         let hints = &tool["annotations"];
         let is_read = !mutating.contains(&name);
         assert_eq!(hints["readOnlyHint"], is_read, "{name}: {hints}");
-        assert_eq!(hints["destructiveHint"], false, "{name}: {hints}");
+        // Only rollback drops ledger state; lease revoke is operator-only and not an MCP tool.
+        let is_destructive = name == "engram_rollback";
+        assert_eq!(hints["destructiveHint"], is_destructive, "{name}: {hints}");
         assert_eq!(hints["openWorldHint"], false, "{name}: {hints}");
         let description = tool["description"].as_str().unwrap();
         assert!(
