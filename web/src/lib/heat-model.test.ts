@@ -1,7 +1,4 @@
-/**
- * Unit tests for Engram's deterministic 256-step integer half-life cooling simulator,
- * smooth normalized slider curve, and `cl100k_base` 4,096-token boot packet ranker.
- */
+/** Unit tests for the half-life cooling model and the 4,096-token boot packet ranking. */
 
 import { describe, expect, it } from "bun:test";
 import {
@@ -9,13 +6,9 @@ import {
   buildBootPacket,
   computeHeatAtDay,
   computeHeatAtDayFloat,
-  dayOfSliderQ,
   HEAT_FLOOR,
   heatCssColor,
-  heatTypography,
-  MAX_SIM_DAY,
   SAMPLE_MEMORIES,
-  sliderQOfDay,
 } from "./heat-model.ts";
 
 describe("heat-model deterministic cooling & boot packing", () => {
@@ -47,16 +40,6 @@ describe("heat-model deterministic cooling & boot packing", () => {
     expect(computeHeatAtDayFloat(blocker, 3.5)).toBeGreaterThan(computeHeatAtDayFloat(blocker, 4));
   });
 
-  it("inverts the normalized slider curve accurately and expands early cooling days", () => {
-    expect(dayOfSliderQ(0)).toBe(0);
-    expect(dayOfSliderQ(1)).toBe(MAX_SIM_DAY);
-    // Early half of track covers fewer days so rapid early decay glides smoothly
-    expect(dayOfSliderQ(0.5)).toBeLessThan(MAX_SIM_DAY * 0.4);
-    for (const day of [0, 7, 14, 21, 60]) {
-      expect(dayOfSliderQ(sliderQOfDay(day))).toBeCloseTo(day, 6);
-    }
-  });
-
   it("evicts fast-cooling file pointers below floor=32 while keeping pins & warm decisions", () => {
     const day0 = buildBootPacket(SAMPLE_MEMORIES, 0);
     expect(day0.cooled.length).toBe(0);
@@ -73,10 +56,9 @@ describe("heat-model deterministic cooling & boot packing", () => {
     expect(day60.cooled.every((m) => !m.pinned && m.heat < HEAT_FLOOR)).toBe(true);
   });
 
-  it("produces valid OKLCH ramp colors and monotonic cooling typography weights", () => {
+  it("produces valid ramp colours", () => {
     expect(heatCssColor(1000)).toBe("var(--heat-5)");
     expect(heatCssColor(0)).toBe("var(--heat-0)");
     expect(heatCssColor(500)).toContain("color-mix(in oklch");
-    expect(heatTypography(1000).weight).toBeGreaterThan(heatTypography(100).weight);
   });
 });

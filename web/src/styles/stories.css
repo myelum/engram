@@ -1,0 +1,297 @@
+/* The chapters a reader can operate: heat dial, packet, recall console and lease steps. */
+.heat {
+  height: 320svh;
+}
+.heat .stick {
+  display: grid;
+  grid-template-columns: minmax(0, 27rem) minmax(0, 1fr) minmax(0, 22rem);
+  gap: var(--space-5);
+  align-items: center;
+}
+.heat .copy {
+  grid-column: 1;
+  gap: var(--space-4);
+}
+.heat .copy h2.display {
+  font-size: clamp(2.25rem, 3.6vw, 3.5rem);
+}
+.heat .lead {
+  font-size: var(--fs-m);
+}
+.day {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+.day-number {
+  font-family: var(--font-display);
+  font-size: 2.5rem;
+  font-weight: 300;
+  min-width: 4.4em;
+}
+.day input {
+  flex: 1;
+  min-width: 0;
+  height: 2.75rem;
+  accent-color: var(--heat-5);
+}
+.packet-list {
+  grid-column: 3;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-5);
+  max-height: calc(100svh - 7rem);
+  overflow: auto;
+}
+.packet-list ul {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.packet-list li {
+  display: grid;
+  grid-template-columns: 3px 1fr;
+  column-gap: var(--space-3);
+  padding-block: var(--space-2);
+  border-top: 1px solid var(--line);
+  background: transparent;
+}
+.packet-list li[data-cooled="true"] .memory-text {
+  color: var(--text-muted);
+  text-decoration: line-through;
+  text-decoration-color: var(--line-strong);
+}
+.memory-bar {
+  grid-row: 1 / span 2;
+  width: 3px;
+  height: 100%;
+  border-radius: 3px;
+  transform-origin: bottom;
+}
+.memory-text {
+  font-size: var(--fs-s);
+  line-height: 1.4;
+}
+.memory-meta {
+  grid-column: 2;
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+.command-name {
+  margin: 0;
+  font-size: var(--fs-m);
+  color: var(--heat-3);
+  white-space: pre-wrap;
+}
+.legend {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--line);
+  max-width: 28rem;
+}
+.legend li {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: var(--space-3);
+  align-items: center;
+  padding-block: var(--space-2);
+  border-bottom: 1px solid var(--line);
+  font-size: var(--fs-s);
+}
+.swatch {
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 2px;
+}
+.harnesses {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-size: var(--fs-xl);
+  line-height: 1.3;
+  color: var(--text-soft);
+  max-width: 28rem;
+}
+.console {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-5);
+}
+.console-command {
+  font-size: var(--fs-s);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.console-result {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 12.5rem;
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-4);
+  font-size: var(--fs-s);
+}
+.console-result pre {
+  margin: 0;
+  overflow-x: auto;
+  color: var(--text-soft);
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+}
+.verdict {
+  display: flex;
+  gap: var(--space-2);
+  font-size: var(--fs-l);
+  font-weight: 560;
+}
+.ok {
+  color: var(--ok);
+}
+.fail {
+  color: var(--fail);
+}
+.leases {
+  height: 280svh;
+}
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.steps button {
+  display: grid;
+  grid-template-columns: 2.25rem 1fr;
+  gap: var(--space-4);
+  width: 100%;
+  text-align: start;
+  padding: var(--space-4);
+  border-radius: var(--radius-l);
+  border: 1px solid transparent;
+  color: var(--text-muted);
+  transition:
+    background-color var(--fast),
+    border-color var(--fast),
+    color var(--fast);
+}
+.steps strong {
+  display: block;
+  font-weight: 560;
+  color: inherit;
+  font-size: var(--fs-l);
+}
+.step-detail {
+  font-size: var(--fs-s);
+}
+.step-number {
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  font-size: var(--fs-s);
+}
+.steps li[data-state="done"] button {
+  color: var(--text-soft);
+}
+.steps li[data-state="now"] button {
+  background: var(--glass);
+  border-color: var(--line);
+  color: var(--text);
+  backdrop-filter: blur(14px);
+}
+.steps li[data-state="now"] .step-number {
+  background: var(--heat-5);
+  border-color: var(--heat-5);
+  color: var(--button-text);
+}
+
+@media (max-width: 1180px) {
+  .heat .stick {
+    grid-template-columns: minmax(0, 24rem) minmax(0, 1fr) minmax(0, 18rem);
+  }
+}
+
+@media (max-width: 899px) {
+  .heat .stick {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-end;
+    gap: var(--space-3);
+  }
+  .heat .copy {
+    gap: var(--space-3);
+  }
+  .heat .copy h2.display {
+    font-size: 2rem;
+  }
+  .heat .lead,
+  .heat .halflife {
+    display: none;
+  }
+  .packet-list {
+    max-height: none;
+    gap: var(--space-1);
+    padding: var(--space-3) var(--space-4);
+  }
+  .packet-list h3 {
+    font-size: var(--fs-m);
+  }
+  .packet-list > .note[role="status"] {
+    display: none;
+  }
+  .packet-list li {
+    grid-template-columns: 3px minmax(0, 1fr) auto;
+    padding-block: 3px;
+  }
+  .packet-list .memory-text {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: var(--fs-xs);
+  }
+  .packet-list .memory-meta {
+    grid-column: 3;
+  }
+  .packet-list .memory-kind {
+    display: none;
+  }
+  .packet-list .memory-bar {
+    grid-row: 1;
+  }
+  .steps li:not([data-state="now"]) .step-detail {
+    display: none;
+  }
+  .steps button {
+    padding-block: var(--space-2);
+  }
+  .console-result pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-height: 760px) and (min-width: 900px) {
+  .heat .halflife {
+    display: none;
+  }
+}
+
+@media (max-height: 599px) {
+  .scene.heat,
+  .scene.leases {
+    height: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .heat,
+  .leases {
+    height: 260svh;
+  }
+}

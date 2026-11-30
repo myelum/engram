@@ -1,0 +1,81 @@
+/** Several small figures in one formation: the snapshot corridor and the row of releases. */
+
+import { type Figure, figureFromSeed } from "../../lib/guilloche.ts";
+import { createFormation, type Formation, INK, place } from "../formation.ts";
+import { fillFigure } from "./figure.ts";
+
+export type Vec3 = readonly [number, number, number];
+
+/** Snapshots A, B, C and R, receding in depth. R carries A's figure: rollback restores it. */
+export const LEDGER_PLATES: readonly Vec3[] = [
+  [0, 0, 0],
+  [0, 0, -5],
+  [0, 0, -10],
+  [0, 0, -15],
+];
+
+export function ledgerFormation(count: number, headSeed: string): Formation {
+  const formation = createFormation(count);
+  const share = Math.floor(count / LEDGER_PLATES.length);
+  const seeds = [`${headSeed}:A`, `${headSeed}:B`, `${headSeed}:C`, `${headSeed}:A`];
+  LEDGER_PLATES.forEach((center, i) => {
+    fillFigure(formation, figureFromSeed(seeds[i] ?? headSeed), {
+      start: i * share,
+      count: share,
+      radius: 1.75,
+      center,
+    });
+  });
+  return formation;
+}
+
+/** Layers shown by each release: every version engraves one more band. */
+export const RELEASE_LAYERS = [2, 5, 7, 8, 10] as const;
+
+/** Six places in a row, matching six 16 vw columns of text below them. */
+export function releaseCenters(aspect: number): readonly Vec3[] {
+  const spacing = 0.16 * 2 * 12.4 * Math.tan((20 * Math.PI) / 180) * aspect;
+  return Array.from({ length: 6 }, (_, i): Vec3 => [(i - 2.5) * spacing, 0, 0]);
+}
+
+/** The figure each release draws: the same engraving, one band further each time. */
+export function releaseFigures(): readonly Figure[] {
+  const full = figureFromSeed("engram-releases");
+  return RELEASE_LAYERS.map((layers) => ({ layers: full.layers.slice(0, layers) }));
+}
+
+export function releaseRadius(centers: readonly Vec3[]): number {
+  return ((centers[1]?.[0] ?? 0) - (centers[0]?.[0] ?? 0)) * 0.43;
+}
+
+export function releaseFormation(count: number, aspect: number): Formation {
+  const formation = createFormation(count);
+  const centers = releaseCenters(aspect);
+  const radius = releaseRadius(centers);
+  const share = Math.floor(count / centers.length);
+  releaseFigures().forEach((figure, i) => {
+    const used = Math.floor(share * (0.45 + i * 0.1375));
+    fillFigure(formation, figure, {
+      start: i * share,
+      count: used,
+      radius,
+      center: centers[i] ?? [0, 0, 0],
+      scale: 1.9,
+      alpha: 0.8,
+    });
+  });
+  const [gx, gy, gz] = centers[5] ?? [0, 0, 0];
+  for (let j = 0; j < 640; j += 1) {
+    const theta = (j / 640) * Math.PI * 2;
+    if (Math.floor(j / 16) % 2 === 1) continue;
+    place(formation, 5 * share + j, {
+      x: gx + Math.cos(theta) * radius * 0.97,
+      y: gy + Math.sin(theta) * radius * 0.97,
+      z: gz,
+      ink: INK.ink,
+      alpha: 0.75,
+      size: 2.4,
+    });
+  }
+  return formation;
+}
