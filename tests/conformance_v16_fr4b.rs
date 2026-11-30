@@ -1,0 +1,244 @@
+//! v1.6 FR4b conformance: recall and outline pages suggest `engram admin index --all` via
+//! `indexHint` while `cache_meta.full_index_at` is NULL; `index --all` records the clock second
+//! and clears the hint; a rebuilt cache starts NULL again.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "integration test helpers may panic on failure"
+)]
+
+use std::fs;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use engram::app::{AppDispatcher, Capabilities, Clock};
+use engram::contract::decode_and_validate_request;
+use engram::store::cache::MAX_CACHE_DISK_BYTES;
+use engram::store::ledger::LedgerStore;
+use engram::store::{ProjectPaths, build_project_paths, compute_project_key, compute_root_id};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const NOW: i64 = 1_795_700_000;
+const HINT: &str = "engram admin index --all";
+
+struct TestClock(AtomicI64);
+impl Clock for TestClock {
+    fn now_utc_secs(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// Builds a two-file repo with a paged (not full) index, so `full_index_at` stays NULL.
+fn setup_paged() -> (TempDir, ProjectPaths, AppDispatcher) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("src-repo");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("src/workspace.rs"),
+        "pub fn move_tab_to_workspace() {}\npub fn close_tab() {}\n",
+    )
+    .unwrap();
+    fs::write(root.join("src/lib.rs"), "pub fn init_index() {}\n").unwrap();
+    let canonical = fs::canonicalize(&root).unwrap();
+    let paths = build_project_paths(
+        tmp.path().join("data"),
+        compute_project_key(None, &canonical),
+        compute_root_id(&canonical),
+        canonical,
+    );
+    LedgerStore::init_or_register_root(&paths, NOW).unwrap();
+    let clock = Arc::new(TestClock(AtomicI64::new(NOW)));
+    let mut app = AppDispatcher::open(paths.clone(), Capabilities::full(), clock).unwrap();
+    let (idx, rc) = run_json(&mut app, json!({ "v": 1, "op": "index", "args": {} }));
+    assert_eq!(rc, 0, "{idx}");
+    (tmp, paths, app)
+}
+
+fn run_json(app: &mut AppDispatcher, req_val: Value) -> (Value, u8) {
+    let raw = serde_json::to_vec(&req_val).unwrap();
+    let req = decode_and_validate_request(&raw).unwrap();
+    let res = app.dispatch(req);
+    (
+        serde_json::from_str(&res.json_with_lf).unwrap(),
+        res.exit_code,
+    )
+}
+
+fn data_of(app: &mut AppDispatcher, req_val: Value) -> Value {
+    let (resp, rc) = run_json(app, req_val);
+    assert_eq!(rc, 0, "{resp}");
+    resp["data"].clone()
+}
+
+fn global_recall(app: &mut AppDispatcher, query: &str) -> Value {
+    data_of(
+        app,
+        json!({ "v": 1, "op": "recall", "args": { "query": query, "limit": 20 } }),
+    )
+}
+
+fn path_recall(app: &mut AppDispatcher) -> Value {
+    data_of(
+        app,
+        json!({ "v": 1, "op": "recall", "args": { "query": "close_tab", "path": "src/workspace.rs", "limit": 20 } }),
+    )
+}
+
+fn outline(app: &mut AppDispatcher) -> Value {
+    data_of(
+        app,
+        json!({ "v": 1, "op": "outline", "args": { "path": "src/workspace.rs" } }),
+    )
+}
+
+fn full_index_at(paths: &ProjectPaths) -> Option<i64> {
+    let conn = Connection::open(&paths.cache_db).unwrap();
+    let at = conn
+        .query_row(
+            "SELECT full_index_at FROM cache_meta WHERE singleton = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    drop(conn);
+    at
+}
+
+#[test]
+fn v16_recall_index_hint_until_full_index() {
+    let (tmp, paths, mut app) = setup_paged();
+
+    // Paged index never marks a full index: every recall/outline page carries the hint.
+    assert_eq!(full_index_at(&paths), None);
+    let data = global_recall(&mut app, "close_tab");
+    assert_eq!(data["indexHint"], json!(HINT), "global recall: {data}");
+    let data = path_recall(&mut app);
+    assert_eq!(data["indexHint"], json!(HINT), "path recall: {data}");
+    let data = outline(&mut app);
+    assert_eq!(data["indexHint"], json!(HINT), "outline: {data}");
+
+    // `index --all` records the clock second and clears the hint on every page shape.
+    let (idx, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "index", "args": { "all": true } }),
+    );
+    assert_eq!(rc, 0, "{idx}");
+    assert_eq!(full_index_at(&paths), Some(NOW));
+    let data = global_recall(&mut app, "close_tab");
+    assert!(
+        data["indexHint"].is_null(),
+        "global recall after --all: {data}"
+    );
+    let data = path_recall(&mut app);
+    assert!(
+        data["indexHint"].is_null(),
+        "path recall after --all: {data}"
+    );
+    let data = outline(&mut app);
+    assert!(data["indexHint"].is_null(), "outline after --all: {data}");
+
+    // A rebuilt cache starts NULL again, so the hint returns.
+    drop(app);
+    for suffix in ["", "-wal", "-shm"] {
+        let p = paths.cache_db.with_file_name(format!(
+            "{}{suffix}",
+            paths.cache_db.file_name().unwrap().to_str().unwrap()
+        ));
+        if p.exists() {
+            fs::remove_file(p).unwrap();
+        }
+    }
+    let clock = Arc::new(TestClock(AtomicI64::new(NOW)));
+    let mut app = AppDispatcher::open(paths.clone(), Capabilities::full(), clock).unwrap();
+    let data = global_recall(&mut app, "close_tab");
+    assert_eq!(
+        data["indexHint"],
+        json!(HINT),
+        "recall after rebuild: {data}"
+    );
+    assert_eq!(full_index_at(&paths), None);
+    drop(tmp);
+}
+
+/// Sparsely resizes `cache.db-wal` so the publish disk-pressure guard trips without real I/O.
+fn set_wal_len(paths: &ProjectPaths, len: u64) {
+    let wal = paths.cache_db.with_file_name(format!(
+        "{}-wal",
+        paths.cache_db.file_name().unwrap().to_str().unwrap()
+    ));
+    let f = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&wal)
+        .unwrap();
+    f.set_len(len).unwrap();
+}
+
+#[test]
+fn v16_full_index_not_marked_when_sweep_skips_busy() {
+    let (_tmp, paths, mut app) = setup_paged();
+    // Force a real publish, then trip the disk-pressure guard so the batch skips as busy.
+    fs::write(
+        paths.root_path.join("src/lib.rs"),
+        "pub fn init_index_v2() {}\n",
+    )
+    .unwrap();
+    set_wal_len(&paths, MAX_CACHE_DISK_BYTES);
+    let (idx, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "index", "args": { "all": true } }),
+    );
+    assert_eq!(rc, 0, "{idx}");
+    assert!(
+        idx["data"]["skipped"]["busy"].as_u64().unwrap() >= 1,
+        "sweep must report a busy skip: {idx}"
+    );
+    // A skipped (incomplete) sweep must NOT mark the full index complete.
+    assert_eq!(full_index_at(&paths), None, "busy sweep marked full index");
+    let data = global_recall(&mut app, "close_tab");
+    assert_eq!(
+        data["indexHint"],
+        json!(HINT),
+        "hint after busy sweep: {data}"
+    );
+
+    // Once the pressure clears, a clean sweep marks completion and drops the hint.
+    set_wal_len(&paths, 0);
+    let (idx, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "index", "args": { "all": true } }),
+    );
+    assert_eq!(rc, 0, "{idx}");
+    assert_eq!(full_index_at(&paths), Some(NOW));
+    let data = global_recall(&mut app, "close_tab");
+    assert!(
+        data["indexHint"].is_null(),
+        "hint after clean sweep: {data}"
+    );
+}
+
+#[test]
+fn v16_relaxed_recall_page_carries_index_hint() {
+    let (_tmp, paths, mut app) = setup_paged();
+    let data = global_recall(&mut app, "move tab into new workspace");
+    assert_eq!(data["relaxed"], json!(true), "{data}");
+    assert_eq!(data["indexHint"], json!(HINT), "relaxed page: {data}");
+
+    let (idx, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "index", "args": { "all": true } }),
+    );
+    assert_eq!(rc, 0, "{idx}");
+    assert_eq!(full_index_at(&paths), Some(NOW));
+    let data = global_recall(&mut app, "move tab into new workspace");
+    assert_eq!(data["relaxed"], json!(true), "{data}");
+    assert!(
+        data["indexHint"].is_null(),
+        "relaxed page after --all: {data}"
+    );
+}

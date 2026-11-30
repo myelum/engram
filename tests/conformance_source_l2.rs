@@ -709,11 +709,22 @@ fn v16_same_size_same_second_edit_is_seen() {
         json!({ "v": 1, "op": "recall", "args": { "query": "alpha_calc" } }),
     );
     assert_eq!(rc, 0, "{old_hits}");
+    // The relaxed retry may surface the fresh renamed symbol, but only on a labeled relaxed
+    // page (FR2a); the stale old name/blob must never survive.
+    let orig_blob = hash_working_blob(BlobHashAlg::Sha256, initial.as_bytes());
     let old_items = old_hits["data"]["items"].as_array().unwrap();
-    assert!(
-        old_items.iter().all(|it| it["name"] != json!("alpha_calc")),
-        "stale hit after same-size/same-second edit: {old_hits}"
-    );
+    for it in old_items {
+        assert_ne!(
+            it["name"],
+            json!("alpha_calc"),
+            "stale old name returned: {old_hits}"
+        );
+        assert_ne!(
+            it["blob"],
+            json!(orig_blob),
+            "stale old blob returned: {old_hits}"
+        );
+    }
     if !old_items.is_empty() {
         assert_eq!(
             old_hits["data"]["relaxed"],

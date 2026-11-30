@@ -252,6 +252,7 @@ impl SourceEngine {
             live_blob,
             coverage,
             skipped,
+            self.full_index_hint(),
             limit,
             budget,
         )

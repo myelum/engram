@@ -8,7 +8,10 @@ use crate::contract::{
 };
 use crate::source::recall::VerifiedRecallOutcome;
 use crate::source::{MAX_RECALL_CANDIDATES, SourceEngine};
-use crate::store::cache::{CachedSymbolRow, WorktreeCache};
+use crate::store::cache::{CacheOpenResult, CachedSymbolRow, WorktreeCache};
+
+/// Command suggested on recall/outline pages until a full `index --all` completes (FR4b).
+const FULL_INDEX_HINT: &str = "engram admin index --all";
 
 /// Packs a verified global recall page with its coverage and generation-bound continuation cursor.
 pub(super) fn pack_global_recall_page(
@@ -32,6 +35,10 @@ pub(super) fn pack_global_recall_page(
     } else {
         None
     };
+    let index_hint = outcome
+        .full_index_at
+        .is_none()
+        .then(|| FULL_INDEX_HINT.to_owned());
     let inc = outcome.incarnation;
     let gen_val = outcome.generation;
     crate::store::ledger_read::pack_paged_list_with_tail(
@@ -57,7 +64,7 @@ pub(super) fn pack_global_recall_page(
             next_cursor,
             relaxed: false,
             relaxed_query: None,
-            index_hint: None,
+            index_hint: index_hint.clone(),
         },
     )
 }
@@ -116,6 +123,22 @@ pub(super) fn filter_path_symbols(
 }
 
 impl SourceEngine {
+    /// Suggests a full index while the cache records no completed `index --all` (FR4b).
+    /// Missing or rebuilt caches qualify; busy or unreadable caches stay silent.
+    pub(super) fn full_index_hint(&self) -> Option<String> {
+        let absent = match WorktreeCache::open_existing(
+            &self.cache_db_path,
+            &self.project_id,
+            &self.root_id,
+            true,
+        ) {
+            Ok(CacheOpenResult::Ready(c)) => matches!(c.read_full_index_at(), Ok(None)),
+            Ok(CacheOpenResult::NeedsRebuild) => true,
+            _ => false,
+        };
+        absent.then(|| FULL_INDEX_HINT.to_owned())
+    }
+
     /// One relaxed retry: ORed terms over `symbol_fts` plus the file-path union, verified like
     /// literal candidates. Discovery already ran for this request, so stale rows are skipped.
     pub(super) fn relaxed_outcome(
@@ -134,6 +157,7 @@ impl SourceEngine {
             incarnation: snap.meta.incarnation,
             generation: snap.meta.generation,
             relaxed_terms: Some(terms.to_vec()),
+            full_index_at: snap.meta.full_index_at,
         })
     }
 }
@@ -152,6 +176,10 @@ pub(super) fn pack_relaxed_page(
     } else {
         Coverage::Indexed
     };
+    let index_hint = outcome
+        .full_index_at
+        .is_none()
+        .then(|| FULL_INDEX_HINT.to_owned());
     let relaxed_query = terms.join(" ");
     // Keep the trailing marker so `truncated` stays true when unexamined matches remain; the
     // packer's cursor is still discarded by make_data (relaxed pages are single-shot).
@@ -183,7 +211,7 @@ pub(super) fn pack_relaxed_page(
             next_cursor: None,
             relaxed: true,
             relaxed_query: Some(relaxed_query.clone()),
-            index_hint: None,
+            index_hint: index_hint.clone(),
         },
     )
 }
