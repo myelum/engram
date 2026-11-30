@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::contract::{DomainError, ErrorCode, detect_secret};
 use crate::core::ledger::{SnapshotPreimage, hash_changes, hash_snapshot};
-use crate::store::ledger::{LedgerStore, load_head_snapshot_tx};
+use crate::store::ledger::{LedgerStore, SidecarKeeper, load_head_snapshot_tx};
 use crate::store::ledger_sets::seed_empty_sets;
 use crate::store::ledger_tx::insert_snapshot_row;
 use crate::store::migrations::{
@@ -46,6 +46,7 @@ impl LedgerStore {
         }
 
         verify_db_and_sidecars(&paths.ledger_db)?;
+        let _sidecars = SidecarKeeper::new(&paths.ledger_db);
         let mut conn = Connection::open_with_flags(
             &paths.ledger_db,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,

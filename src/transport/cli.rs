@@ -2,11 +2,9 @@
 //! and operator commands (`ARCHITECTURE.md:25, 59, 73`).
 
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use clap::Parser;
 
-use crate::app::{AppDispatcher, Capabilities, SystemClock};
 use crate::contract::{
     ActivityArgs, BootArgs, BriefArgs, ClaimArgs, ClaimState, ClaimsArgs, CommitArgs, DecayArgs,
     DiffArgs, DomainError, ErrorCode, HandoffArgs, HandoffSaveArgs, HeartbeatArgs, HistoryArgs,
@@ -15,15 +13,14 @@ use crate::contract::{
     RequestV1, ResumeArgs, RollbackArgs, WIRE_VERSION, decode_and_validate_request,
     validate_request,
 };
-use crate::store::{ProjectPaths, is_data_dir_read_only};
 use crate::transport::cli_args::{
     Cli, CliClaimState, CliInspectKind, CliInspectView, CliLeaseMode, CliMemStatus, Command,
 };
 use crate::transport::cli_ops::{
     cmd_backup, cmd_check, cmd_init, cmd_mcp, cmd_migrate, cmd_restore, cmd_revoke, cmd_status,
-    emit_domain_error, new_uuid_v4, parse_cli_handoff_checks, read_bounded_notes_file,
-    read_bounded_notes_stdin, read_bounded_stdin, read_commit_changes_stdin,
-    read_handoff_save_stdin, resolve_bound_paths, write_stdout,
+    emit_domain_error, new_uuid_v4, open_dispatcher, parse_cli_handoff_checks,
+    read_bounded_notes_file, read_bounded_notes_stdin, read_bounded_stdin,
+    read_commit_changes_stdin, read_handoff_save_stdin, resolve_bound_paths, write_stdout,
 };
 use crate::transport::cli_remember::cmd_remember;
 
@@ -156,28 +153,6 @@ fn run_v1_request_command(
         return ExitCode::from(ErrorCode::IoError.exit_code());
     }
     ExitCode::from(res.exit_code)
-}
-
-/// Opens the dispatcher. A read op on a read-only data directory falls back to read-only
-/// capabilities, as if `--read-only` were passed; writes and cache refresh keep failing.
-fn open_dispatcher(
-    paths: ProjectPaths,
-    read_only: bool,
-    op: &OperationV1,
-) -> Result<AppDispatcher, DomainError> {
-    if read_only {
-        return AppDispatcher::open(paths, Capabilities::read_only(), Arc::new(SystemClock));
-    }
-    match AppDispatcher::open(paths.clone(), Capabilities::full(), Arc::new(SystemClock)) {
-        Err(err)
-            if is_data_dir_read_only(&err)
-                && !op.requires_write()
-                && !op.requires_cache_refresh() =>
-        {
-            AppDispatcher::open(paths, Capabilities::read_only(), Arc::new(SystemClock))
-        }
-        other => other,
-    }
 }
 
 fn build_request_v1(

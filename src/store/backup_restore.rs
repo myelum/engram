@@ -8,6 +8,7 @@ use rusqlite::backup::Backup;
 use rusqlite::{Connection, OpenFlags, params};
 
 use crate::contract::{DomainError, ErrorCode};
+use crate::store::ledger::{SidecarKeeper, keep_sidecars};
 use crate::store::ledger_check::deep_check_conn;
 use crate::store::migrations::{
     apply_pending_migrations, configure_ledger_connection, verify_ledger_at_version,
@@ -113,6 +114,7 @@ pub fn run_operator_migrate(
         uuid::Uuid::new_v4()
     ));
 
+    let _sidecars = SidecarKeeper::new(ledger_db);
     let mut conn = Connection::open_with_flags(
         ledger_db,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -244,6 +246,7 @@ fn stage_and_fence_restore(
     let _ = deep_check_conn(&conn, &src_project_id)?;
     drop(conn);
     verify_db_and_sidecars(&dest_db)?;
+    keep_sidecars(&dest_db);
     sync_dir(staging_dir)?;
     Ok(new_epoch)
 }
