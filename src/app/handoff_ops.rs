@@ -1,18 +1,17 @@
-//! Application dispatch stub for `handoff_resolve` (v1.6).
+//! Application dispatch for `handoff_resolve` (v1.6).
 
 use crate::app::AppDispatcher;
-use crate::contract::{DomainError, EffectiveBudget, ErrorCode, HandoffResolveArgs};
+use crate::contract::{DomainError, EffectiveBudget, HandoffResolveArgs};
 
 impl AppDispatcher {
-    /// Handles `handoff_resolve` (stub until AW8a implements handoff closing).
+    /// Handles `handoff_resolve`: closes one handoff by id, idempotent by value.
     pub(super) fn handoff_resolve_op(
         &mut self,
-        _args: HandoffResolveArgs,
-        _budget: EffectiveBudget,
+        args: HandoffResolveArgs,
+        budget: EffectiveBudget,
     ) -> Result<String, DomainError> {
-        Err(DomainError::new(
-            ErrorCode::InvalidInput,
-            "handoff_resolve is not available in this build",
-        ))
+        let clock = self.clock.clone();
+        let ledger = self.ledger_mut()?;
+        ledger.handoff_resolve(&args, &|| clock.now_utc_secs(), budget)
     }
 }
