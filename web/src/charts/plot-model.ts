@@ -80,7 +80,7 @@ export type PlotLayout = {
   readonly frontiers: readonly { readonly model: ReleaseModelId; readonly path: string }[];
   /** The lines' straight pieces as thin boxes, which labels avoid. */
   readonly frontierSegments: readonly Box[];
-  /** Below the median of the shown points on both axes. */
+  /** At or below the median of the shown points on both axes. */
   readonly quadrant: Box;
   /** Where the shaded area's name is written. */
   readonly caption: Box;

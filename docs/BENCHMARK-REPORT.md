@@ -427,6 +427,8 @@ Coding medians over passing runs only, because a timed-out run shipped no fix. A
 | Qwen | engram 1.4.0 | 6/6 | 256,310 | 209.9 s |
 | Qwen | engram 1.5.0 | 5/6 | 197,740 | 139.0 s |
 
+Rounding in §11: exact token halves go to even in the per-model figures, including where the passing-run table repeats them (150,578.5 shows 150,578), and up elsewhere (225,024.5 shows 225,025), while wall times are the raw floating-point medians formatted to one decimal.
+
 ### 11.3 What the numbers show
 
 - **Resume:** 1.5.0 passed 18/18 and used about half the prompt tokens of both the written handoff and a fresh start.
