@@ -24,7 +24,7 @@ Adapter lease release at session end is in SF4–SF6. Common rules: index.
 | OP2 | transition details: claims, beats, memories (FT) | api-builder (gemini-4-neon via agy) | medium | OP1, OP3 | worker gate | todo |
 | OP3 | lease_lost explanation + claim rules split (FL) | api-builder (gemini-4-neon via agy) | high | FR1, FD14 | worker gate | todo |
 | OP4 | opt-in command log (FO) | api-builder (gemini-4-neon via agy) | high | FD14 | worker gate | todo |
-| OP5 | opt-in hook log (FO) | api-builder (gemini-4-neon via agy) | medium | HF2 | adapter tests | todo |
+| OP5 | opt-in hook log (FO) | api-builder (gemini-4-neon via agy) | medium | HF2 | adapter tests | done 65c1235 |
 
 ### OP1 — transition details: contract and tickets
 
