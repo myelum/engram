@@ -1,4 +1,4 @@
-//! Real-client MCP conformance: replays captured Claude Code and Codex stdio transcripts and checks
+//! Real-client MCP conformance: replays a captured Claude Code stdio transcript and checks
 //! that strict-parser rejections still answer the request's `id`. Also covers unbound startup on an
 //! unregistered root, server `instructions` and tool annotations.
 
@@ -175,14 +175,6 @@ fn mcp_replays_claude_code_transcript() {
     assert!(tools_list_names(first_page).contains(&"engram_boot"));
     let boot = &pairs.iter().find(|(r, _)| r["id"] == 3).unwrap().1;
     assert_eq!(boot["result"]["isError"], false, "{boot}");
-}
-
-#[test]
-fn mcp_replays_codex_transcript() {
-    let pairs = replay("codex-0.172.0.jsonl");
-    assert_every_request_answered(&pairs);
-    let list = &pairs.iter().find(|(r, _)| r["id"] == 1).unwrap().1;
-    assert_eq!(tools_list_names(list).len(), 14, "{list}");
 }
 
 #[test]

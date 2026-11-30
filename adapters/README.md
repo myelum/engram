@@ -3,7 +3,6 @@
 Thin, vendor-isolated lifecycle adapters implementing `docs/ARCHITECTURE.md` ("Lifecycle adapters"):
 
 - **`claude-code/engram-hook.sh`** — Event-mode (`600s` TTL) hook for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `StopFailure`, and `SessionEnd`.
-- **`codex/engram-hook.sh`** — Event-mode (`600s` TTL) hook for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `Interrupt`, and `SessionEnd`.
 - **`pi/engram-lease.ts`** — Pi user extension using timer mode (`90s` TTL, `20s` in-process heartbeat timer) across `session_start`, `agent_start`, `turn_end`, `tool_result`, `model_select`, and `session_shutdown`.
 
 ## Opt-In Usage
@@ -12,7 +11,6 @@ All adapters are **strict no-ops** unless `ENGRAM_STORY` is explicitly exported 
 
 ```sh
 ENGRAM_STORY=S42 claude
-ENGRAM_STORY=S42 codex
 ENGRAM_STORY=S42 pi
 ```
 
@@ -22,7 +20,7 @@ Optional overrides:
 
 ## SessionStart Context Adapter (Opt-In, Read-Only)
 
-`claude-code/engram-context.sh` and `codex/engram-context.sh` are thin wrappers around the shared
+`claude-code/engram-context.sh` is a thin wrapper around the shared
 `lib/engram-context.sh` (renderer: `lib/engram-context.jq`). Unlike the lease adapters, this one
 **does put model context in front of the agent**: at session start it runs
 `engram --root "$cwd" --read-only boot --budget 1500` (one retry with `neededTokens`, capped at
@@ -56,32 +54,9 @@ Enable it in Claude Code by merging this into `~/.claude/settings.json` (use you
 }
 ```
 
-Enable it in Codex by merging this into `~/.codex/hooks.json` (Codex 0.172.0 `session-start`
-output schema: `hookSpecificOutput.{hookEventName:"SessionStart", additionalContext}`):
-
-```json
-{
-  "hooks": {
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "/path/to/engram/adapters/codex/engram-context.sh",
-            "timeout": 25,
-            "statusMessage": "Engram context"
-          }
-        ]
-      }
-    ]
-  }
-}
-```
-
 The timeout covers the worst case with room to spare: the hook has one overall deadline of about
 8 s (under 9 s at whole-second resolution). Each boot (5 s) and git query (2 s) gets at most the
 time that is left, and the hook prints `{}` once the deadline passes.
-Codex may require you to trust the new hook before it runs.
 
 Enable it in Pi by symlinking the extension (`pi/engram-context.ts`) into Pi's extension
 directory; it resolves the shared script through the symlink:
@@ -143,7 +118,6 @@ unregistered directory it starts unbound: it connects, lists no tools, and its i
 
 ```bash
 claude mcp add --scope user engram -- engram mcp --allow-cache-refresh
-codex mcp add engram -- engram mcp --allow-cache-refresh
 pi mcp add engram -- engram mcp --allow-cache-refresh
 ```
 
@@ -163,13 +137,10 @@ Or add a per-project `.mcp.json`:
 Add `--allow-write` only when you want the model to mutate the ledger/leases over MCP; omit it for
 read-only reviewers and scouts.
 
-Inside Codex's `read-only` or `workspace-write` sandbox the CLI cannot take its lock in the data
-directory, even for reads. The MCP server runs outside the sandbox, so use MCP there.
-
 ## Verification
 
 ```sh
-shellcheck -x adapters/claude-code/*.sh adapters/codex/*.sh adapters/lib/*.sh adapters/test-*.sh
+shellcheck -x adapters/claude-code/*.sh adapters/lib/*.sh adapters/test-*.sh
 ./adapters/test-adapters.sh
 ./adapters/test-context.sh
 ./adapters/test-handoff.sh
