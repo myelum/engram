@@ -82,6 +82,8 @@ pub struct BootPackInput {
     pub latest_handoff: Option<BootHandoffCandidate>,
     pub ready_stories: Vec<BootReadyItem>,
     pub active_memories: Vec<BootCandidate>,
+    /// `bootAgentRows`: most rows from unpinned `agent` memories; 0 disables the cap.
+    pub agent_row_cap: u16,
     pub budget: EffectiveBudget,
 }
 
@@ -96,8 +98,10 @@ struct PackState {
 /// mandatory pins -> focus -> first ready story -> live `latestHandoff` -> remaining ready -> hot.
 pub fn pack_boot_envelope(input: BootPackInput) -> Result<String, DomainError> {
     let as_of = format_utc_timestamp(input.as_of_secs);
-    let (pins, ordinary, scoped_omitted) =
+    let (pins, mut ordinary, scoped_omitted) =
         partition_and_rank(&input.active_memories, &input.scope, input.as_of_secs);
+    let agent_rows_omitted =
+        cap_agent_rows(&mut ordinary, &input.active_memories, input.agent_row_cap);
     let pin_count = pins.len();
     let has_optional = input.focus.is_some()
         || !input.ready_stories.is_empty()
@@ -112,7 +116,7 @@ pub fn pack_boot_envelope(input: BootPackInput) -> Result<String, DomainError> {
         focus: None,
         latest_handoff: None,
         scoped_omitted,
-        agent_rows_omitted: 0,
+        agent_rows_omitted,
     };
     let mut st = init_mandatory_pack(base.clone(), pins, has_optional, input.budget)?;
     let init_truncated = st.truncated;
@@ -153,6 +157,28 @@ pub fn pack_boot_envelope(input: BootPackInput) -> Result<String, DomainError> {
         &ordinary,
     )?;
     finalize_truncated_boot(final_st.data, pin_count, fallbacks, input.budget)
+}
+
+/// Keeps only the first `cap` ranked rows that come from unpinned `agent` memories and returns
+/// how many were dropped. Demoted scoped pins and other origins are never counted or dropped.
+fn cap_agent_rows(rows: &mut Vec<BootHotItem>, memories: &[BootCandidate], cap: u16) -> u32 {
+    if cap == 0 {
+        return 0;
+    }
+    let capped_ids: BTreeSet<&str> = memories
+        .iter()
+        .filter(|m| !m.pinned && m.origin == "agent")
+        .map(|m| m.id.as_str())
+        .collect();
+    let mut seen: u32 = 0;
+    rows.retain(|row| {
+        if !capped_ids.contains(row.id.as_str()) {
+            return true;
+        }
+        seen = seen.saturating_add(1);
+        seen <= u32::from(cap)
+    });
+    seen.saturating_sub(u32::from(cap))
 }
 
 /// Greedy optional-item packing in strict priority order, measuring with the state's current
@@ -498,6 +524,7 @@ mod tests {
             latest_handoff: None,
             ready_stories: Vec::new(),
             active_memories: Vec::new(),
+            agent_row_cap: 0,
             budget: EffectiveBudget {
                 tokens: 32_768,
                 bytes: 262_144,
@@ -753,6 +780,7 @@ mod tests {
                 ),
                 ordinary_candidate("D_GLOBAL", MemoryKind::Decision, "Global decision", None),
             ],
+            agent_row_cap: 0,
             budget: EffectiveBudget {
                 tokens: 500,
                 bytes: 2_048,
@@ -779,6 +807,7 @@ mod tests {
             latest_handoff: None,
             ready_stories: Vec::new(),
             active_memories: Vec::new(),
+            agent_row_cap: 0,
             budget: EffectiveBudget {
                 tokens: 10,
                 bytes: 50,
@@ -795,6 +824,7 @@ mod tests {
             latest_handoff: None,
             ready_stories: Vec::new(),
             active_memories: Vec::new(),
+            agent_row_cap: 0,
             budget: EffectiveBudget {
                 tokens: d_empty.needed_tokens.unwrap(),
                 bytes: d_empty.needed_bytes.unwrap(),
@@ -826,6 +856,7 @@ mod tests {
                 outcomes: OutcomeCounts::default(),
                 contradicted_by: Vec::new(),
             }],
+            agent_row_cap: 0,
             budget: EffectiveBudget {
                 tokens: 128,
                 bytes: 512,
@@ -863,6 +894,7 @@ mod tests {
             }),
             ready_stories: Vec::new(),
             active_memories: Vec::new(),
+            agent_row_cap: 0,
             budget: EffectiveBudget {
                 tokens: 32_768,
                 bytes: 262_144,
@@ -966,6 +998,27 @@ mod tests {
         })
         .unwrap()
         .0
+    }
+
+    #[test]
+    fn v16_agent_row_cap_count_survives_budget_truncation() {
+        let mut input = base_input();
+        let text = "long agent row ".repeat(20);
+        for id in ["F1", "F2", "F3"] {
+            input
+                .active_memories
+                .push(ordinary_candidate(id, MemoryKind::Finding, &text, None));
+        }
+        input.agent_row_cap = 2;
+        input.budget = EffectiveBudget {
+            tokens: 32_768,
+            bytes: 600,
+        };
+        let encoded = pack_boot_envelope(input).unwrap();
+        let env: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(env["truncated"], true, "{env}");
+        assert_eq!(env["data"]["hot"].as_array().unwrap().len(), 1, "{env}");
+        assert_eq!(env["data"]["agentRowsOmitted"], 1, "{env}");
     }
 
     #[test]
@@ -1105,6 +1158,7 @@ mod tests {
                 latest_handoff: None,
                 ready_stories: Vec::new(),
                 active_memories: active,
+                agent_row_cap: 0,
                 budget: EffectiveBudget {
                     tokens: tight_tokens,
                     bytes: tight_bytes,
