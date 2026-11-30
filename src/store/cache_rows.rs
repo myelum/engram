@@ -1,10 +1,11 @@
-//! Schema SQL, keyset rank keys, and row decoders for normalized v4 `cache.db`.
+//! Schema SQL, keyset rank keys, and row decoders for normalized v5 `cache.db`.
 
 use crate::contract::{DomainError, ErrorCode};
 use crate::store::cache::{CachedSymbolRow, SearchCandidate};
 
-/// Normalized v4 `cache.db` schema: integer `file_id`, declarations-only `symbols` + `symbol_fts`
-/// (with identifier sub-word `parts`), and lean FTS-free `call_sites`.
+/// Normalized v5 `cache.db` schema: integer `file_id`, `files.path_parts` + `file_path_fts`,
+/// declarations-only `symbols` (with `span_hash`) + `symbol_fts`, `cache_meta.full_index_at`,
+/// and lean FTS-free `call_sites`.
 pub(super) const CACHE_SCHEMA_SQL: &str = r#"
 CREATE TABLE cache_meta (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -16,7 +17,8 @@ CREATE TABLE cache_meta (
     next_file_gen INTEGER NOT NULL,
     discovery_phase TEXT NOT NULL,
     discovery_cursor TEXT NOT NULL,
-    baseline_id TEXT NOT NULL
+    baseline_id TEXT NOT NULL,
+    full_index_at INTEGER
 ) STRICT;
 
 CREATE TABLE files (
@@ -32,10 +34,36 @@ CREATE TABLE files (
     state TEXT NOT NULL,
     file_gen INTEGER NOT NULL,
     indexed_at INTEGER NOT NULL,
-    payload_bytes INTEGER NOT NULL
+    payload_bytes INTEGER NOT NULL,
+    path_parts TEXT NOT NULL DEFAULT ''
 ) STRICT;
 
 CREATE INDEX idx_files_lru ON files(indexed_at ASC, path_key ASC);
+
+CREATE VIRTUAL TABLE file_path_fts USING fts5(
+    path_parts,
+    content='files',
+    content_rowid='rowid',
+    tokenize='unicode61'
+);
+
+CREATE TRIGGER files_path_ai AFTER INSERT ON files BEGIN
+    INSERT INTO file_path_fts(rowid, path_parts)
+    VALUES (new.rowid, new.path_parts);
+END;
+
+CREATE TRIGGER files_path_ad AFTER DELETE ON files BEGIN
+    INSERT INTO file_path_fts(file_path_fts, rowid, path_parts)
+    VALUES ('delete', old.rowid, old.path_parts);
+END;
+
+CREATE TRIGGER files_path_au AFTER UPDATE ON files
+WHEN old.path_parts != new.path_parts OR old.rowid != new.rowid BEGIN
+    INSERT INTO file_path_fts(file_path_fts, rowid, path_parts)
+    VALUES ('delete', old.rowid, old.path_parts);
+    INSERT INTO file_path_fts(rowid, path_parts)
+    VALUES (new.rowid, new.path_parts);
+END;
 
 CREATE TABLE symbols (
     rowid INTEGER PRIMARY KEY,
@@ -48,6 +76,7 @@ CREATE TABLE symbols (
     first_line INTEGER NOT NULL,
     last_line INTEGER NOT NULL,
     ordinal INTEGER NOT NULL,
+    span_hash TEXT,
     UNIQUE (file_id, kind, name, first_line, ordinal)
 ) STRICT;
 
@@ -214,6 +243,7 @@ pub(super) fn decode_decl_for_file(
         first_line: u32::try_from(first).unwrap_or(1),
         last_line: u32::try_from(last).unwrap_or(1),
         ordinal: u32::try_from(ord).unwrap_or(0),
+        span_hash: r.get(8)?,
     })
 }
 
@@ -241,6 +271,7 @@ pub(super) fn decode_call_for_file(
         first_line: u32::try_from(first).unwrap_or(1),
         last_line: u32::try_from(last).unwrap_or(1),
         ordinal: u32::try_from(ord).unwrap_or(0),
+        span_hash: None,
     })
 }
 
@@ -262,6 +293,7 @@ pub(super) fn decode_joined_decl_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<
         first_line: u32::try_from(first).unwrap_or(1),
         last_line: u32::try_from(last).unwrap_or(1),
         ordinal: u32::try_from(ord).unwrap_or(0),
+        span_hash: None,
     })
 }
 
@@ -284,5 +316,6 @@ pub(super) fn decode_joined_call_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<
         first_line: u32::try_from(first).unwrap_or(1),
         last_line: u32::try_from(last).unwrap_or(1),
         ordinal: u32::try_from(ord).unwrap_or(0),
+        span_hash: None,
     })
 }

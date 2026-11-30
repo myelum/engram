@@ -1,5 +1,7 @@
-//! Pure identifier sub-word splitter feeding the L2 `symbol_fts.parts` column so `recall`
-//! matches `handle_initialize` for `initialize` and `resolveRootPath` for `resolve root`.
+//! Pure identifier and path sub-word splitter feeding the L2 `symbol_fts.parts` and
+//! `file_path_fts.path_parts` columns.
+
+use std::collections::BTreeSet;
 
 /// Splits an identifier on non-alphanumeric separators (`_`, `$`, `::`), case boundaries
 /// (`camelCase`, `PascalCase`, `ACRONYMWord`) and letter/digit boundaries; parts are lower-cased.
@@ -35,6 +37,24 @@ pub fn identifier_parts_text(name: &str) -> String {
     }
 }
 
+/// Splits a relative file path on `/`, `.`, `_`, `-` and camelCase/digit boundaries via
+/// [`split_identifier`], lowercases, deduplicates in first-seen order, and space-joins them.
+#[must_use]
+pub fn path_parts_text(rel_path: &str) -> String {
+    let parts = split_identifier(rel_path);
+    let mut seen = BTreeSet::new();
+    let mut out = String::new();
+    for part in &parts {
+        if seen.insert(part.as_str()) {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(part);
+        }
+    }
+    out
+}
+
 fn is_part_boundary(prev: char, c: char, next: Option<char>) -> bool {
     if !prev.is_alphanumeric() {
         return false;
@@ -52,7 +72,7 @@ fn flush_part(parts: &mut Vec<String>, cur: &mut String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{identifier_parts_text, split_identifier as split};
+    use super::{identifier_parts_text, path_parts_text, split_identifier as split};
 
     #[test]
     fn splits_snake_case() {
@@ -101,5 +121,20 @@ mod tests {
             identifier_parts_text("handle_initialize"),
             "handle initialize"
         );
+    }
+
+    #[test]
+    fn path_parts_splits_separators_camel_case_and_dedups() {
+        assert_eq!(
+            path_parts_text("src/sheet/tokenCache-loader_v2.rs"),
+            "src sheet token cache loader v 2 rs"
+        );
+        assert_eq!(
+            path_parts_text("src/auth/auth_service.test.ts"),
+            "src auth service test ts"
+        );
+        assert_eq!(path_parts_text("a/b/A.rs"), "a b rs");
+        assert_eq!(path_parts_text("///---___"), "");
+        assert_eq!(path_parts_text(""), "");
     }
 }

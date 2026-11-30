@@ -9,6 +9,7 @@ pub mod paths;
 pub mod policy;
 mod recall;
 mod recall_pack;
+pub mod span;
 mod walk;
 
 use std::path::PathBuf;
@@ -338,6 +339,7 @@ impl SourceEngine {
                 first_line: s.first_line,
                 last_line: s.last_line,
                 ordinal: s.ordinal,
+                span_hash: None,
             })
             .collect())
     }
