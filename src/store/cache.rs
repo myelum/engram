@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use crate::contract::{DomainError, ErrorCode};
 pub use crate::store::cache_open::CacheOpenResult;
 use crate::store::cache_rows::{decode_call_for_file, decode_decl_for_file};
+use crate::store::ledger::SidecarKeeper;
 
 /// SQLite `PRAGMA application_id` identifying a disposable worktree `cache.db` (`"ECAC"`).
 pub const CACHE_APPLICATION_ID: i32 = 0x4543_4143;
@@ -80,6 +81,8 @@ pub struct SearchCandidate {
 pub struct WorktreeCache {
     pub(super) conn: Connection,
     pub(super) db_path: PathBuf,
+    // Drop order: `conn` closes, then the keeper reopens, then the lock releases.
+    pub(super) _sidecars: Option<SidecarKeeper>,
     pub(super) _lifecycle_lock: File,
 }
 

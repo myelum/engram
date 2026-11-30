@@ -12,6 +12,7 @@ use crate::store::cache::{
     CACHE_APPLICATION_ID, CACHE_FORMAT_VERSION, WorktreeCache, is_sqlite_busy,
 };
 use crate::store::cache_rows::CACHE_SCHEMA_SQL;
+use crate::store::ledger::SidecarKeeper;
 use crate::store::{
     ensure_private_dir, open_private_file_create, verify_db_and_sidecars, verify_private_path,
 };
@@ -21,6 +22,8 @@ pub enum CacheOpenResult {
     Ready(WorktreeCache),
     NeedsRebuild,
     Busy,
+    /// A read-only open that the environment blocks: the cache may be sound but unreadable here.
+    Unreadable(DomainError),
 }
 
 impl WorktreeCache {
@@ -40,7 +43,11 @@ impl WorktreeCache {
         }
         let lock_file = match acquire_cache_lock_shared(parent, read_only)? {
             CacheLockOutcome::Locked(f) => f,
-            CacheLockOutcome::Missing => return Ok(CacheOpenResult::NeedsRebuild),
+            CacheLockOutcome::Missing => {
+                return Ok(CacheOpenResult::Unreadable(unreadable_cache_error(
+                    "cache.lock is missing and read-only mode creates no files",
+                )));
+            }
             CacheLockOutcome::Busy => return Ok(CacheOpenResult::Busy),
         };
         if !db_path.exists() {
@@ -184,6 +191,8 @@ fn recheck_existing_cache_locked(
         }
         CacheOpenResult::Busy => Ok(LockedRecheck::Busy),
         CacheOpenResult::NeedsRebuild => Ok(LockedRecheck::Rebuild),
+        // Only read-only opens report this; never unlink on it.
+        CacheOpenResult::Unreadable(err) => Err(err),
     }
 }
 
@@ -229,26 +238,23 @@ fn open_and_check_handle(
     } else {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
     };
+    // Declared before `conn`, so a failed open also closes the connection first.
+    let sidecars = (!read_only).then(|| SidecarKeeper::new(db_path));
     let conn = match Connection::open_with_flags(db_path, flags) {
         Ok(c) => c,
-        Err(e) if is_sqlite_busy(&e) => return Ok(CacheOpenResult::Busy),
-        Err(_) => return Ok(CacheOpenResult::NeedsRebuild),
+        Err(e) => return Ok(open_failure(&e, read_only)),
     };
     if conn.busy_timeout(Duration::from_millis(0)).is_err() {
         return Ok(CacheOpenResult::NeedsRebuild);
     }
     if let Err(e) = conn.execute_batch("PRAGMA foreign_keys = ON;") {
-        return Ok(if is_sqlite_busy(&e) {
-            CacheOpenResult::Busy
-        } else {
-            CacheOpenResult::NeedsRebuild
-        });
+        return Ok(open_failure(&e, read_only));
     }
     let app_id: Result<i32, _> = conn.pragma_query_value(None, "application_id", |r| r.get(0));
     match app_id {
         Ok(id) if id == CACHE_APPLICATION_ID => {}
-        Err(ref e) if is_sqlite_busy(e) => return Ok(CacheOpenResult::Busy),
-        _ => return Ok(CacheOpenResult::NeedsRebuild),
+        Ok(_) => return Ok(CacheOpenResult::NeedsRebuild),
+        Err(e) => return Ok(open_failure(&e, read_only)),
     }
     let meta_ok: Result<(String, String, i32), _> = conn.query_row(
         "SELECT project_id, root_id, format_version FROM cache_meta WHERE singleton = 1",
@@ -262,12 +268,44 @@ fn open_and_check_handle(
             Ok(CacheOpenResult::Ready(WorktreeCache {
                 conn,
                 db_path: db_path.to_path_buf(),
+                _sidecars: sidecars,
                 _lifecycle_lock: lock_file,
             }))
         }
-        Err(ref e) if is_sqlite_busy(e) => Ok(CacheOpenResult::Busy),
-        _ => Ok(CacheOpenResult::NeedsRebuild),
+        Ok(_) => Ok(CacheOpenResult::NeedsRebuild),
+        Err(e) => Ok(open_failure(&e, read_only)),
     }
+}
+
+/// Maps a failed open or first read: contention is `Busy`; a read-only open blocked by the
+/// environment is `Unreadable`; anything else means the content must be rebuilt.
+fn open_failure(err: &rusqlite::Error, read_only: bool) -> CacheOpenResult {
+    use rusqlite::ErrorCode::{CannotOpen, PermissionDenied, ReadOnly, SystemIoFailure};
+
+    if is_sqlite_busy(err) {
+        return CacheOpenResult::Busy;
+    }
+    let is_blocked = matches!(
+        err.sqlite_error_code(),
+        Some(CannotOpen | PermissionDenied | ReadOnly | SystemIoFailure)
+    );
+    if read_only && is_blocked {
+        return CacheOpenResult::Unreadable(unreadable_cache_error(
+            "SQLite cannot open it (missing -wal/-shm, permissions or I/O)",
+        ));
+    }
+    CacheOpenResult::NeedsRebuild
+}
+
+/// The error read-only callers surface instead of an empty result.
+fn unreadable_cache_error(cause: &str) -> DomainError {
+    DomainError::new(
+        ErrorCode::IoError,
+        format!(
+            "worktree cache.db cannot be read: {cause}; run `engram index` once with a writable \
+             data directory"
+        ),
+    )
 }
 
 fn acquire_cache_lock_shared(

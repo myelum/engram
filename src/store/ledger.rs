@@ -374,22 +374,22 @@ pub fn decode_hex_hash(hex_str: &str) -> Result<[u8; 32], DomainError> {
 
 /// SQLite deletes `-wal`/`-shm` on the last writable close, and a read-only data directory cannot
 /// create them again. One read-only open, read and close brings them back and never removes them.
-/// Call it after the writable close, under the maintenance lock. Best effort: errors are ignored.
-pub(crate) fn keep_sidecars(ledger_db: &Path) {
+/// Call it after the writable close, under the database's lock. Best effort: errors are ignored.
+pub(crate) fn keep_sidecars(db: &Path) {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let _ = Connection::open_with_flags(ledger_db, flags).and_then(|ro| {
+    let _ = Connection::open_with_flags(db, flags).and_then(|ro| {
         ro.busy_timeout(Duration::from_millis(250))?;
         ro.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
     });
 }
 
 /// Runs [`keep_sidecars`] on drop. Declare it before the writable connection (locals drop in
-/// reverse order) and after the maintenance lock guard.
+/// reverse order) and after the lock guard. Used for `engram.db` and the worktree `cache.db`.
 pub(crate) struct SidecarKeeper(PathBuf);
 
 impl SidecarKeeper {
-    pub(crate) fn new(ledger_db: &Path) -> Self {
-        Self(ledger_db.to_path_buf())
+    pub(crate) fn new(db: &Path) -> Self {
+        Self(db.to_path_buf())
     }
 }
 
