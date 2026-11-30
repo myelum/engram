@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::contract::responses_activity::is_rich_tier;
 pub use crate::contract::responses_activity::{
     ActivityData, ActivityEventItem, ClaimData, ClaimHealthStats, ClaimListItem, ClaimsData,
     HandoffData, HandoffItem, HandoffSaveData, HeartbeatData, ReleaseData, StatusData,
@@ -16,6 +17,7 @@ use crate::contract::responses_v16::PredicateStatus;
 use crate::contract::types::{
     EvidenceRef, MemoryKind, StoryStatus, TicketKind, VerificationStatus,
 };
+use crate::contract::types_v16::HandoffTier;
 
 /// One entry in `boot.data.hot`; v1.6 labels are skipped at their 1.5 defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -97,6 +99,9 @@ pub struct BootHandoffHint {
     pub next_steps: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification: Option<String>,
+    /// Quality tier; serialised only when `auto` (v1.6).
+    #[serde(default, skip_serializing_if = "is_rich_tier")]
+    pub tier: HandoffTier,
 }
 
 /// Response payload for `boot` (field order fixed for pin prefix split).

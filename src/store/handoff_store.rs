@@ -6,8 +6,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 use crate::contract::{
     CursorPayload, DEFAULT_HANDOFF_LIMIT, DomainError, EffectiveBudget, ErrorCode, HandoffArgs,
-    HandoffCheck, HandoffData, HandoffItem, HandoffSaveArgs, HandoffSaveData, StoryStatus,
-    TrackedFileRef, format_utc_timestamp, parse_positive_decimal_id,
+    HandoffCheck, HandoffData, HandoffItem, HandoffSaveArgs, HandoffSaveData, HandoffTier,
+    StoryStatus, TrackedFileRef, format_utc_timestamp, parse_positive_decimal_id,
     validate_handoff_readable_within_server_max, validate_limit_with_default,
 };
 use crate::core::ledger::hash_handoff_save_request;
@@ -17,9 +17,10 @@ use crate::store::handoff_select::select_supersede_target_tx;
 pub use crate::store::handoff_select::{
     count_open_handoffs_tx, latest_handoff_at_tx, load_latest_open_handoff_candidate_tx,
 };
+use crate::store::handoff_v16::{SaveReceiptCtx, apply_auto_tier_tx, receipt_handoff_save_tx};
 use crate::store::ledger::{
     LedgerStore, enforce_storage_cap, load_current_epoch_tx, load_head_snapshot_tx,
-    lookup_request_receipt, preflight_envelope, save_request_receipt, verify_receipt_fits,
+    lookup_request_receipt, preflight_envelope, verify_receipt_fits,
 };
 use crate::store::ledger_read::{digest_filter, pack_paged_list};
 use crate::store::ledger_sets::{IdSetKind, load_id_set_buckets, lookup_id_in_set_bucket};
@@ -65,7 +66,21 @@ impl LedgerStore {
                     args.branch.as_deref(),
                     args.session.as_deref(),
                     args.continues_session.as_deref(),
+                    args.tier,
                 )?;
+            }
+            let receipt_ctx = SaveReceiptCtx {
+                request_id: &args.request_id,
+                req_digest: &req_digest,
+                head_hash: &head.hash,
+                epoch,
+                now_secs,
+                budget,
+            };
+            if let Some(encoded) =
+                apply_auto_tier_tx(tx, &enriched, &receipt_ctx, &mut supersedes_id)?
+            {
+                return Ok(encoded);
             }
             verify_handoff_links_tx(
                 tx,
@@ -85,20 +100,7 @@ impl LedgerStore {
                 supersedes_id,
                 &req_digest,
             )?;
-            tx.execute(
-                "INSERT INTO activity_events (kind, at, snapshot, story, epoch, session, harness, model)
-                 VALUES ('handoff', ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    now_secs,
-                    head.hash.as_slice(),
-                    args.story,
-                    epoch,
-                    args.session,
-                    args.harness,
-                    args.model,
-                ],
-            )
-            .map_err(|e| map_sqlite_stmt_err(&e, "failed appending handoff activity event"))?;
+            append_handoff_activity_tx(tx, args, &head.hash, epoch, now_secs)?;
 
             let data = HandoffSaveData {
                 handoff_id: handoff_id.to_string(),
@@ -106,19 +108,9 @@ impl LedgerStore {
                 epoch: epoch.to_string(),
                 created_at: format_utc_timestamp(now_secs),
                 superseded_id: supersedes_id.map(|id| id.to_string()),
+                skipped: None,
             };
-            let encoded = preflight_envelope(&data, budget)?;
-            save_request_receipt(
-                tx,
-                &args.request_id,
-                &req_digest,
-                "handoff_save",
-                Some(&head.hash),
-                None,
-                &encoded,
-                now_secs,
-            )?;
-            Ok(encoded)
+            receipt_handoff_save_tx(tx, &receipt_ctx, &data)
         })
     }
 
@@ -226,6 +218,31 @@ pub fn resolve_completed_story_handoffs_tx(
     Ok(resolved)
 }
 
+/// Appends the `handoff` activity event for a saved checkpoint.
+fn append_handoff_activity_tx(
+    tx: &Transaction<'_>,
+    args: &HandoffSaveArgs,
+    head_hash: &[u8; 32],
+    epoch: i64,
+    now_secs: i64,
+) -> Result<(), DomainError> {
+    tx.execute(
+        "INSERT INTO activity_events (kind, at, snapshot, story, epoch, session, harness, model)
+         VALUES ('handoff', ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            now_secs,
+            head_hash.as_slice(),
+            args.story,
+            epoch,
+            args.session,
+            args.harness,
+            args.model,
+        ],
+    )
+    .map_err(|e| map_sqlite_stmt_err(&e, "failed appending handoff activity event"))?;
+    Ok(())
+}
+
 fn verify_handoff_links_tx(
     tx: &Transaction<'_>,
     ticket_set: &[u8; 32],
@@ -289,8 +306,8 @@ fn insert_handoff_row_tx(
             created_at, snapshot, epoch, story, branch, session, model, harness, token_count,
             summary, completed_json, next_steps_json, touched_files_json, open_questions_json,
             verification, notes, git_head, tracked_files_json, checks_json,
-            supersedes_id, request_id, request_digest
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+            supersedes_id, request_id, request_digest, tier
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
         params![
             now_secs,
             head_hash.as_slice(),
@@ -314,6 +331,7 @@ fn insert_handoff_row_tx(
             supersedes_id,
             args.request_id,
             req_digest.as_slice(),
+            args.tier.unwrap_or_default().as_str(),
         ],
     )
     .map_err(|e| map_sqlite_stmt_err(&e, "failed inserting handoff row"))?;
@@ -325,7 +343,7 @@ pub(super) const SELECT_HANDOFF_COLS: &str =
     "SELECT handoff_id, created_at, snapshot, epoch, story, branch, session, model, harness,
         token_count, summary, completed_json, next_steps_json, touched_files_json,
         open_questions_json, verification, notes, git_head, tracked_files_json, checks_json,
-        supersedes_id, resolved_at
+        supersedes_id, resolved_at, tier
  FROM handoffs";
 
 fn load_single_handoff_tx(
@@ -436,6 +454,7 @@ pub(super) fn decode_handoff_row(
     let checks_s: String = r.get(19)?;
     let supersedes_id: Option<i64> = r.get(20)?;
     let resolved_at: Option<i64> = r.get(21)?;
+    let tier_s: String = r.get(22)?;
 
     Ok((|| {
         let tracked_files: Vec<TrackedFileRef> = decode_json_any(&tracked_files_s)?;
@@ -464,6 +483,7 @@ pub(super) fn decode_handoff_row(
             checks,
             supersedes_id: supersedes_id.map(|v| v.to_string()),
             resolved_at: resolved_at.map(format_utc_timestamp),
+            tier: HandoffTier::parse_str(&tier_s)?,
         })
     })())
 }

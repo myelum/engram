@@ -6,6 +6,12 @@ use serde::Serialize;
 
 use crate::contract::responses_resume::{HandoffCheck, TrackedFileRef};
 use crate::contract::types::{ClaimState, LeaseMode};
+use crate::contract::types_v16::HandoffTier;
+
+/// Serde skip predicate: the default `rich` tier stays off the wire (v1.6).
+pub(crate) fn is_rich_tier(tier: &HandoffTier) -> bool {
+    *tier == HandoffTier::Rich
+}
 
 /// Response payload for `claim`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -110,6 +116,9 @@ pub struct HandoffSaveData {
     pub created_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub superseded_id: Option<String>,
+    /// `"unchanged"` when a tier-auto save reused an identical open checkpoint (v1.6).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
 }
 
 /// One structured session handoff record returned by `handoff`.
@@ -156,6 +165,9 @@ pub struct HandoffItem {
     pub supersedes_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved_at: Option<String>,
+    /// Quality tier; serialised only when `auto` (v1.6).
+    #[serde(skip_serializing_if = "is_rich_tier")]
+    pub tier: HandoffTier,
 }
 
 /// Response payload for `handoff`.
