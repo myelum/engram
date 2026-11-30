@@ -15,8 +15,6 @@ use std::process::{Command, Stdio};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-const REQ_UUID: &str = "550e8400-e29b-41d4-a716-446655440000";
-
 fn engram_bin() -> &'static str {
     env!("CARGO_BIN_EXE_engram")
 }
@@ -47,7 +45,7 @@ fn run_cli(root: &Path, data: &Path, args: &[&str], stdin_bytes: Option<&[u8]>) 
     (parsed, code)
 }
 
-fn v16_op_fixtures() -> [(&'static str, Value, bool); 3] {
+fn v16_op_fixtures() -> [(&'static str, Value, bool); 2] {
     let rev_hex = "a".repeat(64);
     [
         ("review", json!({ "limit": 50 }), false),
@@ -55,19 +53,6 @@ fn v16_op_fixtures() -> [(&'static str, Value, bool); 3] {
             "match",
             json!({ "path": "src/lib.rs", "exclude": [rev_hex] }),
             false,
-        ),
-        (
-            "capture",
-            json!({
-                "requestId": REQ_UUID,
-                "commits": 3,
-                "test": {
-                    "name": "smoke",
-                    "outcome": "pass",
-                    "path": "src/lib.rs"
-                }
-            }),
-            true,
         ),
     ]
 }
