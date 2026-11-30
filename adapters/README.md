@@ -95,6 +95,39 @@ On the first prompt of a session it adds the same text as a hidden custom messag
 no second copy. Unregistered directories, `ENGRAM_CONTEXT=off`, script failure and timeout leave
 the session unchanged. It works in interactive and print (`-p`) mode.
 
+## Handoff Checkpoint (Writes the Ledger)
+
+`lib/engram-handoff.sh` saves a handoff markdown file as an engram checkpoint, so the context
+adapter above shows it to the next session. Call it after your harness writes the file:
+
+```sh
+adapters/lib/engram-handoff.sh <handoff.md> [--cwd DIR] [--session ID] [--previous-session ID] \
+  [--token-count N] [--harness NAME]
+```
+
+| Handoff heading | Checkpoint field (kept) |
+| --- | --- |
+| Goal and current state | `summary` (1200 bytes, ending with `Full handoff: <path>`) |
+| Done this session | `completed` (8 items) |
+| Next steps | `nextSteps` (10 items; a cut item keeps `[safe]` / `[owner]`) |
+| Open questions for the user | `openQuestions` (6 items) |
+| In progress, Decisions, Gotchas | `notes` (1200 bytes each) |
+
+- The first notes line is `engram-handoff v1 harness=NAME path=/abs/handoff.md`; read that file
+  for everything that was cut. Boot shows only the summary and the first 3 next steps.
+- It supersedes at most one open checkpoint: the newest with the same harness marker, Git branch
+  and story link (or both none), saved by `--session` or by `--previous-session` (the session this
+  one continued from after a clear). Hand-saved and other sessions' checkpoints stay open, so
+  parallel sessions keep their own. A detached HEAD or no session ID supersedes nothing.
+- `ENGRAM_STORY` links the checkpoint to that story.
+- If engram rejects the content (secret screening, limits, unknown story), it retries once with the
+  summary, next steps and marker line, then prints `error: <code>` and exits 1.
+- In an unregistered linked worktree it writes to the main worktree's ledger and keeps the
+  worktree's branch (engram records the main worktree's HEAD commit). It never runs `engram init`.
+- A missing `engram`, `jq` or `timeout`, an unregistered directory or a file without a goal section
+  prints `skipped: <reason>` and exits 0.
+- It prints one result line and never the file content.
+
 ## CLI First, MCP Optional
 
 The CLI plus these adapters is the recommended integration for any harness with a shell. MCP is
@@ -136,7 +169,8 @@ directory, even for reads. The MCP server runs outside the sandbox, so use MCP t
 ## Verification
 
 ```sh
-shellcheck -x adapters/claude-code/*.sh adapters/codex/*.sh adapters/lib/engram-context.sh adapters/test-*.sh
+shellcheck -x adapters/claude-code/*.sh adapters/codex/*.sh adapters/lib/*.sh adapters/test-*.sh
 ./adapters/test-adapters.sh
 ./adapters/test-context.sh
+./adapters/test-handoff.sh
 ```

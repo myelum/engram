@@ -162,6 +162,14 @@ test_linked_worktree_fallback() {
   expect_empty "$(hook "$CLAUDE_HOOK" "$other")" "unrelated git repo"
 }
 
+# A context script that cannot load its sourced git helper stays silent.
+test_missing_helper_is_silent() {
+  mkdir -p "$tmp/nolib/lib" "$tmp/nolib/claude-code"
+  cp "$script_dir/lib/engram-context.sh" "$script_dir/lib/engram-context.jq" "$tmp/nolib/lib/"
+  cp "$CLAUDE_HOOK" "$tmp/nolib/claude-code/"
+  expect_empty "$(hook "$tmp/nolib/claude-code/engram-context.sh" "$tmp/repo")" "missing git helper"
+}
+
 test_overall_deadline() {
   # Every boot takes 4 s: pins_over_budget at 1500, then unregistered_root on the retry. Without an
   # overall deadline the cwd pair plus the main-worktree pair would run 16 s.
@@ -237,6 +245,7 @@ main() {
   test_pins_over_budget_retry
   test_unicode_controls_are_stripped
   test_linked_worktree_fallback
+  test_missing_helper_is_silent
   test_pi_extension
   test_overall_deadline
   printf 'PASS: context adapter checks passed\n'
