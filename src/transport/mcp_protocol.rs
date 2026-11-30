@@ -8,25 +8,35 @@ use serde_json::{Value, json};
 
 use crate::app::AppDispatcher;
 use crate::contract::{
-    CanonicalValue, ErrorCode, decode_mcp_tool_call, fixed_budget_floor_error,
+    CanonicalValue, DomainError, ErrorCode, decode_mcp_tool_call, fixed_budget_floor_error,
     format_error_envelope,
 };
-use crate::transport::mcp::{MCP_PROTOCOL_VERSION, McpSessionPhase, McpSessionState, rpc_error};
-use crate::transport::mcp_schemas::{enabled_tool_specs, resolve_enabled_tool_op};
+use crate::transport::mcp::{
+    MCP_PROTOCOL_VERSION, McpBinding, McpSessionPhase, McpSessionState, rpc_error,
+};
+use crate::transport::mcp_schemas::{
+    UNBOUND_INSTRUCTIONS, bound_instructions, enabled_tool_specs, resolve_enabled_tool_op,
+};
 
 /// Optional request metadata key clients may attach to any params object.
 const META_KEY: &str = "_meta";
 
 /// Routes one validated JSON-RPC request to its handler and returns the reply frame.
 pub(crate) fn dispatch_mcp_method(
-    dispatcher: &mut AppDispatcher,
+    binding: &mut McpBinding,
     session: &mut McpSessionState,
     id: Value,
     method: &str,
     params: Option<CanonicalValue>,
 ) -> Value {
     match method {
-        "initialize" => handle_initialize(session, id, params),
+        "initialize" => {
+            let instructions = match binding {
+                McpBinding::Bound(dispatcher) => bound_instructions(dispatcher.capabilities()),
+                McpBinding::Unbound => UNBOUND_INSTRUCTIONS.to_owned(),
+            };
+            handle_initialize(session, id, params, &instructions)
+        }
         "ping" => json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -36,13 +46,19 @@ pub(crate) fn dispatch_mcp_method(
             if session.phase != McpSessionPhase::Ready {
                 return rpc_error(id, -32002, "Server not initialized");
             }
-            handle_tools_list(dispatcher, id, params)
+            match binding {
+                McpBinding::Bound(dispatcher) => handle_tools_list(dispatcher, id, params),
+                McpBinding::Unbound => json!({"jsonrpc": "2.0", "id": id, "result": {"tools": []}}),
+            }
         }
         "tools/call" => {
             if session.phase != McpSessionPhase::Ready {
                 return rpc_error(id, -32002, "Server not initialized");
             }
-            handle_tools_call(dispatcher, id, params)
+            match binding {
+                McpBinding::Bound(dispatcher) => handle_tools_call(dispatcher, id, params),
+                McpBinding::Unbound => unbound_tool_result(id),
+            }
         }
         _ => rpc_error(id, -32601, "Method not found"),
     }
@@ -53,6 +69,7 @@ fn handle_initialize(
     session: &mut McpSessionState,
     id: Value,
     params: Option<CanonicalValue>,
+    instructions: &str,
 ) -> Value {
     if session.phase != McpSessionPhase::PreInit {
         return rpc_error(id, -32600, "Session already initialized");
@@ -90,7 +107,8 @@ fn handle_initialize(
             "serverInfo": {
                 "name": "engram",
                 "version": env!("CARGO_PKG_VERSION")
-            }
+            },
+            "instructions": instructions
         }
     })
 }
@@ -161,6 +179,16 @@ fn handle_tools_call(
     let dispatched = dispatcher.dispatch(req);
     let text_no_lf = dispatched.json_with_lf.trim_end_matches('\n');
     tool_result(id, text_no_lf, !dispatched.ok)
+}
+
+/// Answers any tool call on an unbound server with the `unregistered_root` error envelope.
+fn unbound_tool_result(id: Value) -> Value {
+    let err = DomainError::new(
+        ErrorCode::UnregisteredRoot,
+        "directory is not under a registered engram root; run `engram init --root DIR` and reconnect",
+    );
+    let env = format_error_envelope(&err, None);
+    tool_result(id, env.trim_end_matches('\n'), true)
 }
 
 fn tool_result(id: Value, text_no_lf: &str, is_error: bool) -> Value {

@@ -38,9 +38,17 @@ pub struct McpSessionState {
     pub phase: McpSessionPhase,
 }
 
+/// What one `engram mcp` process serves for its lifetime.
+pub enum McpBinding {
+    /// Bound to a registered root: tool calls reach the application dispatcher.
+    Bound(Box<AppDispatcher>),
+    /// Launched outside any registered root: lists no tools and explains `engram init`.
+    Unbound,
+}
+
 /// Runs the synchronous single-flight stdio MCP loop until EOF or framing loss.
 pub fn run_stdio_loop<R: BufRead, W: Write>(
-    dispatcher: &mut AppDispatcher,
+    binding: &mut McpBinding,
     mut reader: R,
     mut writer: W,
 ) -> Result<(), std::io::Error> {
@@ -71,7 +79,7 @@ pub fn run_stdio_loop<R: BufRead, W: Write>(
             continue;
         }
 
-        let Some(reply) = handle_mcp_frame_with_state(dispatcher, &mut session, &line_buf) else {
+        let Some(reply) = handle_mcp_frame_with_state(binding, &mut session, &line_buf) else {
             continue;
         };
         write_rpc_frame(&mut writer, &reply)?;
@@ -81,7 +89,7 @@ pub fn run_stdio_loop<R: BufRead, W: Write>(
 
 /// Processes one raw UTF-8 JSON-RPC line with explicit session state; returns `None` for notifications.
 pub fn handle_mcp_frame_with_state(
-    dispatcher: &mut AppDispatcher,
+    binding: &mut McpBinding,
     session: &mut McpSessionState,
     raw: &[u8],
 ) -> Option<Value> {
@@ -132,9 +140,7 @@ pub fn handle_mcp_frame_with_state(
         }
         return None;
     };
-    Some(dispatch_mcp_method(
-        dispatcher, session, id, &method, params,
-    ))
+    Some(dispatch_mcp_method(binding, session, id, &method, params))
 }
 
 fn validate_rpc_id(id: Option<&CanonicalValue>) -> Result<Option<Value>, &'static str> {
