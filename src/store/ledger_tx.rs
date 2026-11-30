@@ -13,6 +13,7 @@ use crate::core::ledger::{SnapshotPreimage, hash_changes, hash_snapshot};
 use crate::store::activity_store::{
     delete_claim_head_tx, load_claim_head_tx, revoke_ineligible_claims_tx,
 };
+use crate::store::commit_v16::{CommitPolicy, enforce_rollback_pin_policy};
 use crate::store::handoff_store::resolve_completed_story_handoffs_tx;
 use crate::store::ledger::{
     SnapshotHeader, load_current_epoch_tx, load_head_snapshot_tx, load_snapshot_by_hash_tx,
@@ -56,6 +57,7 @@ pub(crate) fn execute_commit_tx(
     ledger_path: &Path,
     now_secs: i64,
     budget: EffectiveBudget,
+    policy: CommitPolicy,
 ) -> Result<String, DomainError> {
     if !args.dry_run
         && let Some(replayed) = lookup_request_receipt(tx, &args.request_id, req_digest)?
@@ -73,7 +75,7 @@ pub(crate) fn execute_commit_tx(
         validate_fenced_release(live.as_ref(), claim_id, &rc.run, now_secs)?;
     }
 
-    let mut applied = apply_commit_changes(tx, &head, &args.changes, now_secs)?;
+    let mut applied = apply_commit_changes(tx, &head, &args.changes, now_secs, policy)?;
     let changes_digest = hash_changes(&args.changes);
     let next_seq = head.seq.saturating_add(1);
     let snap_hash = hash_snapshot(&SnapshotPreimage {
@@ -185,6 +187,7 @@ pub(crate) fn execute_rollback_tx(
     target_hash: &[u8; 32],
     now_secs: i64,
     budget: EffectiveBudget,
+    policy: CommitPolicy,
 ) -> Result<String, DomainError> {
     if let Some(replayed) = lookup_request_receipt(tx, &args.request_id, req_digest)? {
         return verify_receipt_fits(&replayed, budget);
@@ -196,6 +199,7 @@ pub(crate) fn execute_rollback_tx(
     let target = load_snapshot_by_hash_tx(tx, target_hash)?.ok_or_else(|| {
         DomainError::new(ErrorCode::NotFound, "rollback target snapshot not found")
     })?;
+    enforce_rollback_pin_policy(tx, &head, &target, policy)?;
 
     let changes_digest = hash_changes(&[]);
     let next_seq = head.seq.saturating_add(1);

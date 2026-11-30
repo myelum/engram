@@ -167,12 +167,36 @@ pub(crate) fn apply_memory_put(
     Ok(())
 }
 
-/// Rejects `memory.pin` until the pin-policy slice implements it.
-pub(crate) fn apply_memory_pin() -> Result<(), DomainError> {
-    Err(DomainError::new(
-        ErrorCode::InvalidInput,
-        "memory.pin is not available yet",
-    ))
+/// Applies `memory.pin`: a new revision of an active memory that differs only in `pinned` and
+/// `last_touch`. The owner pin policy has already run for the whole commit.
+pub(crate) fn apply_memory_pin(
+    tx: &Transaction<'_>,
+    op: &ChangeOp,
+    now_secs: i64,
+    st: &mut CommitMutState<'_>,
+) -> Result<(), DomainError> {
+    let ChangeOp::MemoryPin { id, pinned } = op else {
+        return Ok(());
+    };
+    let prev_rev = st
+        .active_map
+        .get(id)
+        .copied()
+        .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "active memory not found"))?;
+    let prev = load_memory_rev(tx, &prev_rev)?;
+    if prev.draft {
+        return Err(DomainError::new(
+            ErrorCode::InvalidInput,
+            "drafts cannot be pinned",
+        ));
+    }
+    let mut next = preimage_from_stored(&prev, false, now_secs);
+    next.pinned = *pinned;
+    let rev = insert_memory_rev(tx, &next, prev.text_id)?;
+    st.active_map.insert(id.clone(), rev);
+    st.touched_active.insert(bucket_index(id));
+    st.applied.memories_touched = st.applied.memories_touched.saturating_add(1);
+    Ok(())
 }
 
 /// Rejects `memory.outcome` until the outcome-tracking slice implements it.
