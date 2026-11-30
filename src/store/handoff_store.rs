@@ -10,9 +10,12 @@ use crate::contract::{
     TrackedFileRef, format_utc_timestamp, parse_positive_decimal_id,
     validate_handoff_readable_within_server_max, validate_limit_with_default,
 };
-use crate::core::heat::{BootHandoffCandidate, BootScope};
 use crate::core::ledger::hash_handoff_save_request;
 use crate::core::tickets::TicketRecord;
+pub(crate) use crate::store::handoff_select::load_latest_story_handoff_tx;
+pub use crate::store::handoff_select::{
+    count_open_handoffs_tx, latest_handoff_at_tx, load_latest_open_handoff_candidate_tx,
+};
 use crate::store::ledger::{
     LedgerStore, enforce_storage_cap, load_current_epoch_tx, load_head_snapshot_tx,
     lookup_request_receipt, preflight_envelope, save_request_receipt, verify_receipt_fits,
@@ -213,121 +216,6 @@ pub fn resolve_completed_story_handoffs_tx(
     Ok(resolved)
 }
 
-/// Selects the newest unresolved current-epoch scope-matching handoff ID first, then fetches
-/// only the rich boot-hint fields for that single winning row (never loading `notes`).
-pub fn load_latest_open_handoff_candidate_tx(
-    conn: &Connection,
-    epoch: i64,
-    scope: &BootScope,
-) -> Result<Option<BootHandoffCandidate>, DomainError> {
-    let Some(winning_id) = select_latest_open_handoff_id_tx(conn, epoch, scope)? else {
-        return Ok(None);
-    };
-    let row = conn
-        .query_row(
-            "SELECT handoff_id, created_at, story, branch, summary, next_steps_json, verification
-             FROM handoffs
-             WHERE handoff_id = ?1",
-            params![winning_id],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, Option<String>>(6)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(|e| map_sqlite_read_err(&e, "failed loading winning boot handoff row"))?;
-    let Some((id, created_at, story, branch, summary, next_steps_s, verification)) = row else {
-        return Ok(None);
-    };
-    Ok(Some(BootHandoffCandidate {
-        id: id.to_string(),
-        at: format_utc_timestamp(created_at),
-        story,
-        branch,
-        summary,
-        next_steps: decode_json_vec(&next_steps_s)?,
-        verification,
-    }))
-}
-
-fn select_latest_open_handoff_id_tx(
-    conn: &Connection,
-    epoch: i64,
-    scope: &BootScope,
-) -> Result<Option<i64>, DomainError> {
-    match scope {
-        BootScope::Global => conn
-            .query_row(
-                "SELECT handoff_id FROM handoffs
-                 WHERE epoch = ?1 AND resolved_at IS NULL
-                 ORDER BY handoff_id DESC LIMIT 1",
-                params![epoch],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| map_sqlite_read_err(&e, "failed selecting global boot handoff id")),
-        BootScope::Story { story_id } => conn
-            .query_row(
-                "SELECT handoff_id FROM handoffs
-                 WHERE epoch = ?1 AND story = ?2 AND resolved_at IS NULL
-                 ORDER BY handoff_id DESC LIMIT 1",
-                params![epoch, story_id],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| map_sqlite_read_err(&e, "failed selecting story boot handoff id")),
-        BootScope::Epic { epic_id, story_ids } => {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT handoff_id, story FROM handoffs
-                     WHERE epoch = ?1 AND resolved_at IS NULL AND story IS NOT NULL
-                     ORDER BY handoff_id DESC",
-                )
-                .map_err(|e| {
-                    map_sqlite_read_err(&e, "failed preparing epic boot handoff id scan")
-                })?;
-            let rows = stmt
-                .query_map(params![epoch], |r| {
-                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-                })
-                .map_err(|e| map_sqlite_read_err(&e, "failed running epic boot handoff id scan"))?;
-            for row in rows {
-                let (id, story) =
-                    row.map_err(|e| map_sqlite_read_err(&e, "failed decoding boot handoff id"))?;
-                if story == *epic_id || story_ids.contains(&story) {
-                    return Ok(Some(id));
-                }
-            }
-            Ok(None)
-        }
-    }
-}
-
-/// Counts open (unresolved) handoffs in the active epoch for `engram status`.
-pub fn count_open_handoffs_tx(conn: &Connection, epoch: i64) -> Result<u64, DomainError> {
-    let n: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM handoffs WHERE epoch = ?1 AND resolved_at IS NULL",
-            params![epoch],
-            |r| r.get(0),
-        )
-        .map_err(|e| map_sqlite_read_err(&e, "failed counting open handoffs"))?;
-    Ok(u64::try_from(n).unwrap_or(0))
-}
-
-/// Returns the UTC unix timestamp of the most recent handoff record for `engram status`.
-pub fn latest_handoff_at_tx(conn: &Connection) -> Result<Option<i64>, DomainError> {
-    conn.query_row("SELECT MAX(created_at) FROM handoffs", [], |r| r.get(0))
-        .map_err(|e| map_sqlite_read_err(&e, "failed querying latest handoff timestamp"))
-}
-
 fn verify_handoff_links_tx(
     tx: &Transaction<'_>,
     ticket_set: &[u8; 32],
@@ -422,33 +310,13 @@ fn insert_handoff_row_tx(
     Ok(tx.last_insert_rowid())
 }
 
-const SELECT_HANDOFF_COLS: &str =
+/// Handoff row projection; column order matches `decode_handoff_row`.
+pub(super) const SELECT_HANDOFF_COLS: &str =
     "SELECT handoff_id, created_at, snapshot, epoch, story, branch, session, model, harness,
         token_count, summary, completed_json, next_steps_json, touched_files_json,
         open_questions_json, verification, notes, git_head, tracked_files_json, checks_json,
         supersedes_id, resolved_at
  FROM handoffs";
-
-/// Loads the newest handoff for `story` in `epoch`, preferring unresolved checkpoints.
-pub(crate) fn load_latest_story_handoff_tx(
-    conn: &Connection,
-    epoch: i64,
-    story: &str,
-    head_hash: &[u8; 32],
-) -> Result<Option<HandoffItem>, DomainError> {
-    let sql = format!(
-        "{SELECT_HANDOFF_COLS}
-         WHERE epoch = ?1 AND story = ?2
-         ORDER BY (resolved_at IS NOT NULL) ASC, handoff_id DESC
-         LIMIT 1"
-    );
-    conn.query_row(&sql, params![epoch, story], |r| {
-        decode_handoff_row(r, head_hash)
-    })
-    .optional()
-    .map_err(|e| map_sqlite_read_err(&e, "failed querying latest story handoff"))?
-    .transpose()
-}
 
 fn load_single_handoff_tx(
     conn: &Connection,
@@ -531,7 +399,8 @@ fn load_epoch_handoffs_tx(
     Ok(pairs)
 }
 
-fn decode_handoff_row(
+/// Decodes one `SELECT_HANDOFF_COLS` row, flagging drift against `head_hash`.
+pub(super) fn decode_handoff_row(
     r: &rusqlite::Row<'_>,
     head_hash: &[u8; 32],
 ) -> rusqlite::Result<Result<HandoffItem, DomainError>> {
@@ -656,7 +525,8 @@ fn encode_json_any<T: serde::Serialize + ?Sized>(val: &T) -> Result<String, Doma
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "handoff JSON encode failed"))
 }
 
-fn decode_json_vec(raw: &str) -> Result<Vec<String>, DomainError> {
+/// Decodes a stored handoff string list; invalid JSON is `corrupt`.
+pub(super) fn decode_json_vec(raw: &str) -> Result<Vec<String>, DomainError> {
     decode_json_any(raw)
 }
 

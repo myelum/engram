@@ -18,6 +18,7 @@ use crate::source::discovery::{
 use crate::source::git::hash_working_blob;
 use crate::source::parser::PARSER_VERSION;
 use crate::source::paths::{FileSkipReason, language_for_path};
+use crate::source::recall_pack::{filter_path_symbols, pack_global_recall_page};
 use crate::source::{
     L2_SERVICE_DEADLINE, MAX_FILE_VALIDATIONS_PER_PAGE, MAX_RECALL_CANDIDATES, SourceEngine,
 };
@@ -26,12 +27,12 @@ use crate::store::cache_ops::RecallRankKey;
 use crate::store::ledger_read::{digest_filter, pack_paged_list};
 
 /// Verified global recall outcome pairing emitted items, last examined key, whether more remain, and snapshot tag.
-struct VerifiedRecallOutcome {
-    pairs: Vec<(String, SymbolHit)>,
-    last_examined_key: Option<String>,
-    has_unexamined: bool,
-    incarnation: String,
-    generation: u64,
+pub(super) struct VerifiedRecallOutcome {
+    pub(super) pairs: Vec<(String, SymbolHit)>,
+    pub(super) last_examined_key: Option<String>,
+    pub(super) has_unexamined: bool,
+    pub(super) incarnation: String,
+    pub(super) generation: u64,
 }
 
 impl SourceEngine {
@@ -430,103 +431,6 @@ impl SourceEngine {
         }
         (pairs, last_examined_key, stopped_early)
     }
-}
-
-fn pack_global_recall_page(
-    outcome: VerifiedRecallOutcome,
-    filter_hash: String,
-    discovery_exhausted: bool,
-    skipped: SkippedCounts,
-    limit: usize,
-    budget: EffectiveBudget,
-) -> Result<String, DomainError> {
-    let coverage = if discovery_exhausted || outcome.has_unexamined || skipped.any() {
-        Coverage::Partial
-    } else {
-        Coverage::Indexed
-    };
-    let trailing = if outcome.has_unexamined {
-        outcome.last_examined_key
-    } else {
-        None
-    };
-    let inc = outcome.incarnation;
-    let gen_val = outcome.generation;
-    crate::store::ledger_read::pack_paged_list_with_tail(
-        outcome.pairs,
-        limit,
-        trailing,
-        budget,
-        |key| CursorPayload {
-            v: 1,
-            op: "recall".to_owned(),
-            filter_hash: filter_hash.clone(),
-            snapshot: None,
-            as_of: None,
-            incarnation: Some(inc.clone()),
-            generation: Some(gen_val),
-            epoch: None,
-            key: key.to_owned(),
-        },
-        |items, next_cursor| RecallData {
-            items,
-            coverage,
-            skipped: skipped.clone(),
-            next_cursor,
-        },
-    )
-}
-
-fn filter_path_symbols(
-    query: &str,
-    syms: Vec<CachedSymbolRow>,
-    after_idx: Option<usize>,
-) -> Vec<(String, SymbolHit)> {
-    let query_terms: Vec<String> = query
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|s| !s.is_empty())
-        .map(str::to_ascii_lowercase)
-        .collect();
-    let mut matched: Vec<(bool, bool, SymbolHit)> = syms
-        .into_iter()
-        .filter_map(|s| {
-            let exact = s.name == query;
-            let hay = format!(
-                "{} {}",
-                s.name.to_ascii_lowercase(),
-                s.signature.to_ascii_lowercase()
-            );
-            let all_terms = !query_terms.is_empty() && query_terms.iter().all(|t| hay.contains(t));
-            if !exact && !all_terms {
-                return None;
-            }
-            Some((
-                s.is_call,
-                !exact,
-                SymbolHit {
-                    path: s.path_key,
-                    blob: s.blob_id,
-                    kind: s.kind,
-                    name: s.name,
-                    signature: s.signature,
-                    first_line: s.first_line,
-                    last_line: s.last_line,
-                    enclosing_symbol: s.enclosing_symbol,
-                },
-            ))
-        })
-        .collect();
-    matched.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.cmp(&b.1))
-            .then_with(|| a.2.first_line.cmp(&b.2.first_line))
-    });
-    matched
-        .into_iter()
-        .enumerate()
-        .filter(|(idx, _)| after_idx.is_none_or(|a| *idx > a))
-        .map(|(idx, (_, _, hit))| (idx.to_string(), hit))
-        .collect()
 }
 
 /// Converts source-ordered symbol rows into keyset-paginated `(ordinal, SymbolHit)` pairs,

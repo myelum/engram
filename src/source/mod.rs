@@ -8,6 +8,7 @@ pub mod parser;
 pub mod paths;
 pub mod policy;
 mod recall;
+mod recall_pack;
 mod walk;
 
 use std::path::PathBuf;
