@@ -149,7 +149,7 @@ pub(super) enum Command {
         cursor: Option<String>,
     },
     /// List actionable unblocked todo stories.
-    #[command(hide = true)]
+    #[command(hide = true, alias = "stories")]
     Ready {
         /// Snapshot SHA-256 hash (defaults to HEAD).
         #[arg(long)]
@@ -172,7 +172,7 @@ pub(super) enum Command {
         /// Symbol name or query terms (or pass --query).
         #[arg(
             value_name = "QUERY",
-            required_unless_present = "query_flag",
+            required_unless_present_any = ["query_flag", "path", "story"],
             conflicts_with = "query_flag"
         )]
         query_pos: Option<String>,
@@ -180,7 +180,7 @@ pub(super) enum Command {
         #[arg(long = "query", value_name = "QUERY", conflicts_with = "query_pos")]
         query_flag: Option<String>,
         /// Restrict recall to one root-relative file path.
-        #[arg(long)]
+        #[arg(long, alias = "file")]
         path: Option<String>,
         /// Include syntactic call sites alongside declarations.
         #[arg(long)]
@@ -197,6 +197,9 @@ pub(super) enum Command {
         /// Filter by memory kind (with --memories).
         #[arg(long, requires = "memories")]
         kind: Option<CliMemoryKind>,
+        /// Rejected spelling that points at `engram brief --story`.
+        #[arg(long, hide = true)]
+        story: Option<String>,
     },
     /// Verified symbol outline for one source file.
     #[command(hide = true)]
@@ -204,12 +207,17 @@ pub(super) enum Command {
         /// Root-relative source path (or pass --path).
         #[arg(
             value_name = "PATH",
-            required_unless_present = "path_flag",
+            required_unless_present_any = ["path_flag", "story"],
             conflicts_with = "path_flag"
         )]
         path_pos: Option<String>,
         /// Root-relative source path (alternative to positional PATH).
-        #[arg(long = "path", value_name = "PATH", conflicts_with = "path_pos")]
+        #[arg(
+            long = "path",
+            value_name = "PATH",
+            conflicts_with = "path_pos",
+            alias = "file"
+        )]
         path_flag: Option<String>,
         /// Include syntactic call sites alongside declarations.
         #[arg(long)]
@@ -220,6 +228,9 @@ pub(super) enum Command {
         /// Opaque continuation cursor from a prior page.
         #[arg(long)]
         cursor: Option<String>,
+        /// Rejected spelling that points at `engram brief --story`.
+        #[arg(long, hide = true)]
+        story: Option<String>,
     },
     /// Refresh derived L2 cache for one path, one discovery page, or the full worktree (`--all`).
     #[command(hide = true)]
@@ -380,10 +391,19 @@ pub(super) enum Command {
     /// Inspect a memory or ticket revision.
     #[command(hide = true)]
     Inspect {
+        /// Item kind; omit to try memory first, then ticket.
         #[arg(long)]
-        kind: CliInspectKind,
-        #[arg(long)]
-        id: String,
+        kind: Option<CliInspectKind>,
+        /// Memory or ticket ID (or pass --id).
+        #[arg(
+            value_name = "ID",
+            conflicts_with = "id_flag",
+            required_unless_present = "id_flag"
+        )]
+        id_pos: Option<String>,
+        /// Memory or ticket ID (alternative to positional ID).
+        #[arg(long = "id", value_name = "ID", conflicts_with = "id_pos")]
+        id_flag: Option<String>,
         #[arg(long)]
         snapshot: Option<String>,
         #[arg(long)]

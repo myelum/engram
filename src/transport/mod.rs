@@ -5,6 +5,7 @@ mod cli_admin;
 mod cli_admin_ops;
 mod cli_args;
 mod cli_handoff;
+mod cli_hints;
 mod cli_init;
 mod cli_map;
 pub mod cli_ops;
