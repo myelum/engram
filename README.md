@@ -168,7 +168,6 @@ To give an agent the tools over MCP (in an unregistered folder the server connec
 
 ```bash
 claude mcp add --scope user engram -- engram mcp --allow-cache-refresh
-codex mcp add engram -- engram mcp --allow-cache-refresh
 ```
 
 [adapters/README.md](adapters/README.md) covers Pi, write access, and the session-start context hook.

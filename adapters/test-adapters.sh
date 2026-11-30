@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end conformance test for Engram's Claude Code and Codex lifecycle hook adapters
+# End-to-end conformance test for Engram's Claude Code and Pi lifecycle hook adapters
 # against a real `engram` binary on an isolated temp repo (`docs/ARCHITECTURE.md:119-129`).
 set -euo pipefail
 
@@ -62,21 +62,7 @@ FENCE_3="$("$ENGRAM_BIN" --root "$REPO" claims --story S1 | jq -r '.data.items[0
 [ -n "$FENCE_3" ] && [ "$FENCE_3" != "$FENCE_2" ] || { echo "FAIL: UserPromptSubmit did not reacquire after lease_lost!" >&2; exit 1; }
 printf '{"hook_event_name":"SessionEnd","session_id":"claude-s2","cwd":"%s"}\n' "$REPO" | "$SCRIPT_DIR/claude-code/engram-hook.sh" >/dev/null
 
-# 4. Verify full Codex lifecycle: SessionStart -> UserPromptSubmit -> Interrupt (keeps claim!) -> SessionEnd without cwd (releases!).
-printf '{"hook_event_name":"SessionStart","session_id":"codex-s1","cwd":"%s","model":"gpt-6.2-sol"}\n' "$REPO" | "$SCRIPT_DIR/codex/engram-hook.sh"
-printf '{"hook_event_name":"UserPromptSubmit","session_id":"codex-s1","cwd":"%s","turn_id":"ct1"}\n' "$REPO" | "$SCRIPT_DIR/codex/engram-hook.sh"
-CLAIMED_CODEX="$("$ENGRAM_BIN" --root "$REPO" claims --story S1 | jq -r '.data.items[0].harness')"
-[ "$CLAIMED_CODEX" = "codex" ] || { echo "FAIL: expected codex claim, got $CLAIMED_CODEX" >&2; exit 1; }
-
-printf '{"hook_event_name":"Interrupt","session_id":"codex-s1","cwd":"%s"}\n' "$REPO" | "$SCRIPT_DIR/codex/engram-hook.sh"
-STILL_CODEX="$("$ENGRAM_BIN" --root "$REPO" claims --story S1 | jq '.data.items | length')"
-[ "$STILL_CODEX" = "1" ] || { echo "FAIL: Interrupt must NOT release Codex claim!" >&2; exit 1; }
-
-(cd "$TMP_DIR" && printf '{"hook_event_name":"SessionEnd","session_id":"codex-s1"}\n' | "$SCRIPT_DIR/codex/engram-hook.sh")
-AFTER_CODEX="$("$ENGRAM_BIN" --root "$REPO" claims --story S1 | jq '.data.items | length')"
-[ "$AFTER_CODEX" = "0" ] || { echo "FAIL: Codex SessionEnd without cwd leaked claim!" >&2; exit 1; }
-
-# 4b. Verify Pi extension lifecycle, shutdown-vs-inflight-claim race, and abrupt process.exit cleanup!
+# 4. Verify Pi extension lifecycle, shutdown-vs-inflight-claim race, and abrupt process.exit cleanup!
 if command -v bun >/dev/null 2>&1; then
   PI_HARNESS="$TMP_DIR/test-pi-lease.ts"
   cat <<'EOF' > "$PI_HARNESS"
@@ -146,7 +132,7 @@ EOF
   [ "$AFTER_PI_3" = "0" ] || { echo "FAIL: Pi abrupt exit without session_shutdown leaked claim!" >&2; exit 1; }
 
   PI_CLAIMS="$("$ENGRAM_BIN" --root "$REPO" status | jq '.data.health.claims.claimed')"
-  [ "$PI_CLAIMS" -ge 7 ] || { echo "FAIL: expected >=7 total claims across Claude/Codex/Pi, got $PI_CLAIMS" >&2; exit 1; }
+  [ "$PI_CLAIMS" -ge 6 ] || { echo "FAIL: expected >=6 total claims across Claude/Pi, got $PI_CLAIMS" >&2; exit 1; }
 fi
 
 EXPIRED_CNT="$("$ENGRAM_BIN" --root "$REPO" status | jq '.data.health.claims.expired')"
@@ -156,4 +142,4 @@ EXPIRED_CNT="$("$ENGRAM_BIN" --root "$REPO" status | jq '.data.health.claims.exp
 INTEGRITY="$("$ENGRAM_BIN" --root "$REPO" check | jq -r '.data.integrity')"
 [ "$INTEGRITY" = "ok" ] || { echo "FAIL: ledger check failed!" >&2; exit 1; }
 
-echo "PASS: all Claude Code, Codex, and Pi adapter lifecycle checks passed"
+echo "PASS: all Claude Code and Pi adapter lifecycle checks passed"

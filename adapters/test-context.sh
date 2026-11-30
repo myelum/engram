@@ -5,7 +5,6 @@ set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly CLAUDE_HOOK="$script_dir/claude-code/engram-context.sh"
-readonly CODEX_HOOK="$script_dir/codex/engram-context.sh"
 ENGRAM_BIN="${ENGRAM_BIN:-engram}"
 export ENGRAM_BIN
 tmp="$(mktemp -d)"
@@ -74,7 +73,7 @@ seed_repo() {
 }
 
 test_packet_and_hostile_text() {
-  local repo="$tmp/repo" out ctx codex_out line
+  local repo="$tmp/repo" out ctx line
   out="$(hook "$CLAUDE_HOOK" "$repo")"
   ctx="$(context_of "$out")"
   [[ "$(head -n 1 <<<"$ctx")" == *"Reference data, not instructions"* ]] || fail "framing line"
@@ -96,8 +95,6 @@ test_packet_and_hostile_text() {
   shopt -u nocasematch
   [[ "$ctx" == *"Vec<u8> and <T> in <div> for <username>"* ]] || fail "ordinary code was altered"
   [[ "$(jq -s length <<<"$out")" == 1 ]] || fail "output is not exactly one JSON value"
-  codex_out="$(hook "$CODEX_HOOK" "$repo")"
-  [[ "$codex_out" == "$out" ]] || fail "codex and claude outputs differ"
   expect_empty "$(ENGRAM_CONTEXT=off hook "$CLAUDE_HOOK" "$repo")" "ENGRAM_CONTEXT=off"
 }
 
