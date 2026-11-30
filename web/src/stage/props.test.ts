@@ -1,8 +1,9 @@
-/** The line work over the release particles must follow the window, as the particles do. */
+/** The line work over the release particles must follow the window and the column model. */
 
 import { afterAll, describe, expect, it } from "bun:test";
 import { type Group, type LineSegments, Scene } from "three";
-import { releaseCenters, releaseRadius } from "./formations/plates.ts";
+import { createEngraving } from "./engraving.ts";
+import { releaseDiscs, releaseFigure } from "./formations/plates.ts";
 import { createProps } from "./props.ts";
 
 const view = { innerWidth: 0, innerHeight: 826 };
@@ -37,13 +38,13 @@ function resized(from: number, to: number): Group[] {
 }
 
 function expectInPlace(groups: readonly Group[], width: number): void {
-  const centres = releaseCenters(width / view.innerHeight);
-  // Six figures, one of them on the centre line.
-  const expected = centres.slice(0, 6).filter(([x]) => x !== 0);
-  expect(groups.map((group) => group.position.x)).toEqual(expected.map(([x]) => x));
-  for (const group of groups) {
-    expect(outerRadius(group)).toBeLessThanOrEqual(releaseRadius(centres) * 1.012);
-  }
+  // A disc on the centre line is not told apart from the other scenes' line work.
+  const discs = releaseDiscs(width / view.innerHeight).filter((disc) => disc.center[0] !== 0);
+  const expected = discs.toSorted((a, b) => a.center[0] - b.center[0]);
+  expect(groups.map((group) => group.position.x)).toEqual(expected.map((disc) => disc.center[0]));
+  groups.forEach((group, i) => {
+    expect(outerRadius(group)).toBeLessThanOrEqual((expected[i]?.radius ?? 0) * 1.012);
+  });
 }
 
 describe("release line work", () => {
@@ -57,5 +58,15 @@ describe("release line work", () => {
 
   it("goes away when the window narrows to the stacked layout", () => {
     expect(resized(1600, 800)).toHaveLength(0);
+  });
+
+  it("finishes drawing every band of a long major", () => {
+    const engraving = createEngraving(releaseFigure({ bands: 24, of: 24 }), 1);
+    engraving.update(0, 1, 1);
+    for (const line of engraving.group.children as LineSegments[]) {
+      const total = line.geometry.getAttribute("position").count;
+      expect(line.geometry.drawRange.count).toBe(total);
+    }
+    engraving.dispose();
   });
 });
