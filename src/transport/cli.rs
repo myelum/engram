@@ -2,11 +2,9 @@
 //! and operator commands (`ARCHITECTURE.md:25, 59, 73`).
 
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use clap::Parser;
 
-use crate::app::{AppDispatcher, Capabilities, SystemClock};
 use crate::contract::{
     ActivityArgs, BootArgs, BriefArgs, ClaimArgs, ClaimState, ClaimsArgs, CommitArgs, DecayArgs,
     DiffArgs, DomainError, ErrorCode, HandoffArgs, HandoffSaveArgs, HeartbeatArgs, HistoryArgs,
@@ -20,9 +18,9 @@ use crate::transport::cli_args::{
 };
 use crate::transport::cli_ops::{
     cmd_backup, cmd_check, cmd_init, cmd_mcp, cmd_migrate, cmd_restore, cmd_revoke, cmd_status,
-    emit_domain_error, new_uuid_v4, parse_cli_handoff_checks, read_bounded_notes_file,
-    read_bounded_notes_stdin, read_bounded_stdin, read_commit_changes_stdin,
-    read_handoff_save_stdin, resolve_bound_paths, write_stdout,
+    emit_domain_error, new_uuid_v4, open_dispatcher, parse_cli_handoff_checks,
+    read_bounded_notes_file, read_bounded_notes_stdin, read_bounded_stdin,
+    read_commit_changes_stdin, read_handoff_save_stdin, resolve_bound_paths, write_stdout,
 };
 use crate::transport::cli_remember::cmd_remember;
 
@@ -146,12 +144,7 @@ fn run_v1_request_command(
         Ok(p) => p,
         Err(err) => return emit_domain_error(&err),
     };
-    let caps = if read_only {
-        Capabilities::read_only()
-    } else {
-        Capabilities::full()
-    };
-    let mut dispatcher = match AppDispatcher::open(paths, caps, Arc::new(SystemClock)) {
+    let mut dispatcher = match open_dispatcher(paths, read_only, &req.op) {
         Ok(d) => d,
         Err(err) => return emit_domain_error(&err),
     };
