@@ -38,10 +38,14 @@ export function releaseCenters(aspect: number): readonly Vec3[] {
   return Array.from({ length: 7 }, (_, i): Vec3 => [(i - 3) * spacing, 0, 0]);
 }
 
-/** The figure each release draws: the same engraving, one band further each time. */
+/**
+ * The figure each release draws: the same engraving, one band further each time.
+ * Flat, so perspective cannot pull the bands off their rim at the ends of the row.
+ */
 export function releaseFigures(): readonly Figure[] {
   const full = figureFromSeed("engram-releases");
-  return RELEASE_LAYERS.map((layers) => ({ layers: full.layers.slice(0, layers) }));
+  const flat = full.layers.map((layer) => ({ ...layer, lift: 0, depth: 0 }));
+  return RELEASE_LAYERS.map((layers) => ({ layers: flat.slice(0, layers) }));
 }
 
 export function releaseRadius(centers: readonly Vec3[]): number {
@@ -62,6 +66,7 @@ export function releaseFormation(count: number, aspect: number): Formation {
       center: centers[i] ?? [0, 0, 0],
       scale: 1.9,
       alpha: 0.8,
+      flat: true,
     });
   });
   // The empty ring: the next release, not engraved yet.
