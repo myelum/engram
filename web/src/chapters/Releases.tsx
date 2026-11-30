@@ -1,4 +1,4 @@
-/** Five releases, each engraving one more band, and what comes next. */
+/** Six releases, each engraving one more band, and what comes next. */
 
 import { Heading } from "../components/Heading.tsx";
 import { StaticFigure } from "../components/StaticFigure.tsx";
@@ -33,7 +33,7 @@ export function Releases() {
           </li>
         ))}
         <li className="release-next">
-          <p className="release-version display">1.5</p>
+          <p className="release-version display">1.6</p>
           <h3>Not engraved yet</h3>
           <ul>
             {NEXT.map((item) => (

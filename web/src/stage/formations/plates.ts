@@ -30,12 +30,12 @@ export function ledgerFormation(count: number, headSeed: string): Formation {
 }
 
 /** Layers shown by each release: every version engraves one more band. */
-export const RELEASE_LAYERS = [2, 5, 7, 8, 10] as const;
+export const RELEASE_LAYERS = [2, 4, 6, 7, 8, 10] as const;
 
-/** Six places in a row, matching six 16 vw columns of text below them. */
+/** Seven places in a row, matching seven 13.8 vw columns of text below them. */
 export function releaseCenters(aspect: number): readonly Vec3[] {
-  const spacing = 0.16 * 2 * 12.4 * Math.tan((20 * Math.PI) / 180) * aspect;
-  return Array.from({ length: 6 }, (_, i): Vec3 => [(i - 2.5) * spacing, 0, 0]);
+  const spacing = 0.138 * 2 * 12.4 * Math.tan((20 * Math.PI) / 180) * aspect;
+  return Array.from({ length: 7 }, (_, i): Vec3 => [(i - 3) * spacing, 0, 0]);
 }
 
 /** The figure each release draws: the same engraving, one band further each time. */
@@ -54,7 +54,7 @@ export function releaseFormation(count: number, aspect: number): Formation {
   const radius = releaseRadius(centers);
   const share = Math.floor(count / centers.length);
   releaseFigures().forEach((figure, i) => {
-    const used = Math.floor(share * (0.45 + i * 0.1375));
+    const used = Math.floor(share * (0.45 + i * 0.11));
     fillFigure(formation, figure, {
       start: i * share,
       count: used,
@@ -64,11 +64,12 @@ export function releaseFormation(count: number, aspect: number): Formation {
       alpha: 0.8,
     });
   });
-  const [gx, gy, gz] = centers[5] ?? [0, 0, 0];
+  // The empty ring: the next release, not engraved yet.
+  const [gx, gy, gz] = centers[6] ?? [0, 0, 0];
   for (let j = 0; j < 640; j += 1) {
     const theta = (j / 640) * Math.PI * 2;
     if (Math.floor(j / 16) % 2 === 1) continue;
-    place(formation, 5 * share + j, {
+    place(formation, 6 * share + j, {
       x: gx + Math.cos(theta) * radius * 0.97,
       y: gy + Math.sin(theta) * radius * 0.97,
       z: gz,

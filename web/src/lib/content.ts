@@ -110,15 +110,21 @@ export const RELEASES: readonly Release[] = [
   {
     version: "1.4",
     title: "A work order per agent",
-    detail: "Rules scoped to paths, and brief for delegated agents. Shipping now.",
+    detail: "Rules scoped to paths, and brief for delegated agents.",
+  },
+  {
+    version: "1.5",
+    title: "Fits where you work",
+    detail:
+      "Notes arrive at session start, recall finds names by their parts, and reads work inside sandboxes. Shipping now.",
   },
 ];
 
 export const NEXT: readonly string[] = [
-  "Declared links between repositories",
-  "Checks tied to commands, exit codes and platforms",
-  "Verification on real Windows and macOS",
-  "Tighter adapters for parallel agents",
+  "Safe writes from agents",
+  "A brief built from the task itself",
+  "Memory that arrives when code is touched",
+  "Checks that enforce your rules",
 ];
 
 export const QUICK_START: readonly { readonly command: string; readonly note: string }[] = [
