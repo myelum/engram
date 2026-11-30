@@ -8,6 +8,7 @@ pub mod parser;
 pub mod paths;
 pub mod policy;
 mod recall;
+mod walk;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};

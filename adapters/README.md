@@ -20,26 +20,104 @@ Optional overrides:
 - `ENGRAM_ROOT` — Explicit registered worktree root (defaults to hook `cwd`).
 - `ENGRAM_BIN` — Path to the `engram` binary (defaults to `engram` on `$PATH`).
 
-## Per-Project MCP Setup
+## SessionStart Context Adapter (Opt-In, Read-Only)
 
-Because `engram mcp` binds to one registered root (`engram init`), configure MCP per project (`.mcp.json` or `claude mcp add` / `codex mcp add`) rather than globally across unregistered directories:
+`claude-code/engram-context.sh` and `codex/engram-context.sh` are thin wrappers around the shared
+`lib/engram-context.sh` (renderer: `lib/engram-context.jq`). Unlike the lease adapters, this one
+**does put model context in front of the agent**: at session start it runs
+`engram --root "$cwd" --read-only boot --budget 1500` (one retry with `neededTokens`, capped at
+2500, each call under `timeout 5`) and returns pins, hot memories, the latest handoff, ready
+stories and one line of CLI commands as `hookSpecificOutput.additionalContext` (under 10 KB).
+It never writes the ledger. Any failure or an empty ledger prints `{}`.
+
+- The first line frames the block as reference data from earlier sessions, not instructions.
+- Stored text is indented under its header, so it cannot pose as a heading or hook output.
+- An unregistered linked Git worktree boots its main worktree's shared ledger and adds a line
+  asking you to run `engram init --root <worktree>` there.
+- `ENGRAM_CONTEXT=off` disables it; `ENGRAM_BIN` overrides the binary.
+
+Enable it in Claude Code by merging this into `~/.claude/settings.json` (use your absolute path):
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/engram/adapters/claude-code/engram-context.sh",
+            "timeout": 25
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Enable it in Codex by merging this into `~/.codex/hooks.json` (Codex 0.172.0 `session-start`
+output schema: `hookSpecificOutput.{hookEventName:"SessionStart", additionalContext}`):
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/engram/adapters/codex/engram-context.sh",
+            "timeout": 25,
+            "statusMessage": "Engram context"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+The timeout covers the worst case with room to spare: the hook has one overall deadline of about
+8 s (under 9 s at whole-second resolution). Each boot (5 s) and git query (2 s) gets at most the
+time that is left, and the hook prints `{}` once the deadline passes.
+Codex may require you to trust the new hook before it runs.
+
+## MCP Setup
+
+`engram mcp` binds the registered root that contains its working directory (or `--root DIR`). In an
+unregistered directory it starts unbound: it connects, lists no tools, and its instructions say to run
+`engram init --root <dir>` and reconnect. A user-wide configuration is therefore possible:
+
+```bash
+claude mcp add --scope user engram -- engram mcp --allow-cache-refresh
+codex mcp add engram -- engram mcp --allow-cache-refresh
+pi mcp add engram -- engram mcp --allow-cache-refresh
+```
+
+Or commit a per-project `.mcp.json`:
 
 ```json
 {
   "mcpServers": {
     "engram": {
       "command": "engram",
-      "args": ["mcp", "--root", "/path/to/repo", "--allow-cache-refresh"]
+      "args": ["mcp", "--allow-cache-refresh"]
     }
   }
 }
 ```
 
-Add `--allow-write` only when you want the model to mutate the ledger/leases over MCP; omit it for read-only reviewers and scouts.
+Add `--allow-write` only when you want the model to mutate the ledger/leases over MCP; omit it for
+read-only reviewers and scouts.
+
+Inside Codex's `read-only` or `workspace-write` sandbox the CLI cannot take its lock in the data
+directory, even for reads. The MCP server runs outside the sandbox, so use MCP there.
 
 ## Verification
 
 ```sh
-shellcheck -x adapters/claude-code/engram-hook.sh adapters/codex/engram-hook.sh adapters/test-adapters.sh
+shellcheck -x adapters/claude-code/*.sh adapters/codex/*.sh adapters/lib/engram-context.sh adapters/test-*.sh
 ./adapters/test-adapters.sh
+./adapters/test-context.sh
 ```

@@ -251,7 +251,7 @@ fn golden_cli_and_mcp_yield_byte_identical_envelopes_and_enforce_capabilities() 
     assert!(dup_v["error"].is_object());
     assert!(mcp.close().success());
 
-    // Launch MCP with --allow-cache-refresh ONLY: exposes engram_index (13 tools across 2 pages), still blocks commit!
+    // Launch MCP with --allow-cache-refresh ONLY: exposes engram_index (15 tools in one page), still blocks commit!
     let mut mcp_cache = McpSession::spawn(&root, &data, &["--allow-cache-refresh"]);
     let _ = mcp_cache.send(json!({
         "jsonrpc":"2.0","id":0,"method":"initialize",
@@ -260,17 +260,11 @@ fn golden_cli_and_mcp_yield_byte_identical_envelopes_and_enforce_capabilities() 
     mcp_cache
         .send_notification(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n");
     let tools_c1 = mcp_cache.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
-    let c_cursor = tools_c1["result"]["nextCursor"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let tools_c2 = mcp_cache
-        .send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"cursor":c_cursor}}));
+    assert!(tools_c1["result"]["nextCursor"].is_null(), "{tools_c1}");
     let names_c: Vec<String> = tools_c1["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
-        .chain(tools_c2["result"]["tools"].as_array().unwrap().iter())
         .map(|t| t["name"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(names_c.len(), 15);
@@ -279,7 +273,7 @@ fn golden_cli_and_mcp_yield_byte_identical_envelopes_and_enforce_capabilities() 
     assert!(!names_c.contains(&"engram_handoff_save".to_owned()));
     assert!(mcp_cache.close().success());
 
-    // Launch MCP with --allow-write ONLY: exposes 18 tools (paginated across 2 pages), blocks index!
+    // Launch MCP with --allow-write ONLY: exposes 20 tools in one page, blocks index!
     let mut mcp_write = McpSession::spawn(&root, &data, &["--allow-write"]);
     let _ = mcp_write.send(json!({
         "jsonrpc":"2.0","id":0,"method":"initialize",
@@ -288,14 +282,11 @@ fn golden_cli_and_mcp_yield_byte_identical_envelopes_and_enforce_capabilities() 
     mcp_write
         .send_notification(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n");
     let p1 = mcp_write.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
-    let cursor = p1["result"]["nextCursor"].as_str().unwrap().to_owned();
-    let p2 = mcp_write
-        .send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"cursor":cursor}}));
+    assert!(p1["result"]["nextCursor"].is_null(), "{p1}");
     let mut all_w: Vec<String> = p1["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
-        .chain(p2["result"]["tools"].as_array().unwrap().iter())
         .map(|t| t["name"].as_str().unwrap().to_owned())
         .collect();
     all_w.sort();

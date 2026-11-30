@@ -1,10 +1,10 @@
-//! Schema SQL, keyset rank keys, and row decoders for normalized v3 `cache.db`.
+//! Schema SQL, keyset rank keys, and row decoders for normalized v4 `cache.db`.
 
 use crate::contract::{DomainError, ErrorCode};
 use crate::store::cache::{CachedSymbolRow, SearchCandidate};
 
-/// Normalized v3 `cache.db` schema: integer `file_id`, declarations-only `symbols` + `symbol_fts`,
-/// and lean FTS-free `call_sites`.
+/// Normalized v4 `cache.db` schema: integer `file_id`, declarations-only `symbols` + `symbol_fts`
+/// (with identifier sub-word `parts`), and lean FTS-free `call_sites`.
 pub(super) const CACHE_SCHEMA_SQL: &str = r#"
 CREATE TABLE cache_meta (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -42,6 +42,7 @@ CREATE TABLE symbols (
     file_id INTEGER NOT NULL REFERENCES files(file_id) ON DELETE CASCADE,
     kind TEXT NOT NULL,
     name TEXT NOT NULL,
+    parts TEXT NOT NULL,
     enclosing_symbol TEXT,
     signature TEXT NOT NULL,
     first_line INTEGER NOT NULL,
@@ -55,6 +56,7 @@ CREATE INDEX idx_symbols_name ON symbols(name, file_id, first_line);
 
 CREATE VIRTUAL TABLE symbol_fts USING fts5(
     name,
+    parts,
     signature,
     content='symbols',
     content_rowid='rowid',
@@ -62,18 +64,20 @@ CREATE VIRTUAL TABLE symbol_fts USING fts5(
 );
 
 CREATE TRIGGER symbols_ai AFTER INSERT ON symbols BEGIN
-    INSERT INTO symbol_fts(rowid, name, signature) VALUES (new.rowid, new.name, new.signature);
+    INSERT INTO symbol_fts(rowid, name, parts, signature)
+    VALUES (new.rowid, new.name, new.parts, new.signature);
 END;
 
 CREATE TRIGGER symbols_ad AFTER DELETE ON symbols BEGIN
-    INSERT INTO symbol_fts(symbol_fts, rowid, name, signature)
-    VALUES ('delete', old.rowid, old.name, old.signature);
+    INSERT INTO symbol_fts(symbol_fts, rowid, name, parts, signature)
+    VALUES ('delete', old.rowid, old.name, old.parts, old.signature);
 END;
 
 CREATE TRIGGER symbols_au AFTER UPDATE ON symbols BEGIN
-    INSERT INTO symbol_fts(symbol_fts, rowid, name, signature)
-    VALUES ('delete', old.rowid, old.name, old.signature);
-    INSERT INTO symbol_fts(rowid, name, signature) VALUES (new.rowid, new.name, new.signature);
+    INSERT INTO symbol_fts(symbol_fts, rowid, name, parts, signature)
+    VALUES ('delete', old.rowid, old.name, old.parts, old.signature);
+    INSERT INTO symbol_fts(rowid, name, parts, signature)
+    VALUES (new.rowid, new.name, new.parts, new.signature);
 END;
 
 CREATE TABLE call_sites (

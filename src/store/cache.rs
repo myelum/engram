@@ -18,7 +18,7 @@ use crate::store::{
 pub const CACHE_APPLICATION_ID: i32 = 0x4543_4143;
 
 /// Current cache schema format version; mismatch triggers a clean rebuild.
-pub const CACHE_FORMAT_VERSION: i32 = 3;
+pub const CACHE_FORMAT_VERSION: i32 = 4;
 
 /// Maximum outline payload budget per worktree cache (256 MiB, `ARCHITECTURE.md:163`).
 pub const MAX_CACHE_PAYLOAD_BYTES: i64 = 256 * 1024 * 1024;

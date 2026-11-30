@@ -1,0 +1,225 @@
+//! MCP method handlers (`initialize`, `ping`, `tools/list`, `tools/call`) behind the stdio framing.
+//!
+//! Client `_meta` in params is ignored; every other params field, `arguments` and `args` stay strict.
+
+use std::collections::BTreeMap;
+
+use serde_json::{Value, json};
+
+use crate::app::AppDispatcher;
+use crate::contract::{
+    CanonicalValue, DomainError, ErrorCode, decode_mcp_tool_call, fixed_budget_floor_error,
+    format_error_envelope,
+};
+use crate::transport::mcp::{
+    MCP_PROTOCOL_VERSION, McpBinding, McpSessionPhase, McpSessionState, rpc_error,
+};
+use crate::transport::mcp_schemas::{
+    UNBOUND_INSTRUCTIONS, bound_instructions, enabled_tool_specs, resolve_enabled_tool_op,
+};
+
+/// Optional request metadata key clients may attach to any params object.
+const META_KEY: &str = "_meta";
+
+/// Routes one validated JSON-RPC request to its handler and returns the reply frame.
+pub(crate) fn dispatch_mcp_method(
+    binding: &mut McpBinding,
+    session: &mut McpSessionState,
+    id: Value,
+    method: &str,
+    params: Option<CanonicalValue>,
+) -> Value {
+    match method {
+        "initialize" => {
+            let instructions = match binding {
+                McpBinding::Bound(dispatcher) => bound_instructions(dispatcher.capabilities()),
+                McpBinding::Unbound => UNBOUND_INSTRUCTIONS.to_owned(),
+            };
+            handle_initialize(session, id, params, &instructions)
+        }
+        "ping" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {}
+        }),
+        "tools/list" => {
+            if session.phase != McpSessionPhase::Ready {
+                return rpc_error(id, -32002, "Server not initialized");
+            }
+            match binding {
+                McpBinding::Bound(dispatcher) => handle_tools_list(dispatcher, id, params),
+                McpBinding::Unbound => json!({"jsonrpc": "2.0", "id": id, "result": {"tools": []}}),
+            }
+        }
+        "tools/call" => {
+            if session.phase != McpSessionPhase::Ready {
+                return rpc_error(id, -32002, "Server not initialized");
+            }
+            match binding {
+                McpBinding::Bound(dispatcher) => handle_tools_call(dispatcher, id, params),
+                McpBinding::Unbound => unbound_tool_result(id),
+            }
+        }
+        _ => rpc_error(id, -32601, "Method not found"),
+    }
+}
+
+/// Validates the fields engram needs and ignores unknown ones, since clients add new keys freely.
+fn handle_initialize(
+    session: &mut McpSessionState,
+    id: Value,
+    params: Option<CanonicalValue>,
+    instructions: &str,
+) -> Value {
+    if session.phase != McpSessionPhase::PreInit {
+        return rpc_error(id, -32600, "Session already initialized");
+    }
+    let Some(CanonicalValue::Object(mut map)) = params else {
+        return rpc_error(id, -32602, "initialize params must be an object");
+    };
+    let Some(CanonicalValue::String(proto)) = map.remove("protocolVersion") else {
+        return rpc_error(id, -32602, "initialize requires string protocolVersion");
+    };
+    if proto.is_empty() || proto.len() > 64 {
+        return rpc_error(id, -32602, "invalid protocolVersion");
+    }
+    let Some(CanonicalValue::Object(_)) = map.remove("capabilities") else {
+        return rpc_error(id, -32602, "initialize requires object capabilities");
+    };
+    let Some(CanonicalValue::Object(info_map)) = map.remove("clientInfo") else {
+        return rpc_error(id, -32602, "initialize requires object clientInfo");
+    };
+    let name_ok = matches!(info_map.get("name"), Some(CanonicalValue::String(s)) if !s.is_empty() && s.len() <= 128);
+    if !name_ok {
+        return rpc_error(
+            id,
+            -32602,
+            "initialize clientInfo.name must be non-empty string",
+        );
+    }
+    session.phase = McpSessionPhase::AwaitingInitialized;
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": { "tools": {} },
+            "serverInfo": {
+                "name": "engram",
+                "version": env!("CARGO_PKG_VERSION")
+            },
+            "instructions": instructions
+        }
+    })
+}
+
+/// Returns every enabled tool from the cursor offset in one page (no `nextCursor`).
+fn handle_tools_list(
+    dispatcher: &AppDispatcher,
+    id: Value,
+    params: Option<CanonicalValue>,
+) -> Value {
+    let start_offset = match parse_tools_cursor(params) {
+        Ok(off) => off,
+        Err(msg) => return rpc_error(id, -32602, msg),
+    };
+    let all = enabled_tool_specs(dispatcher.capabilities());
+    let Some(page) = all.get(start_offset..) else {
+        return rpc_error(id, -32602, "Invalid tools/list cursor");
+    };
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": { "tools": page }
+    })
+}
+
+fn handle_tools_call(
+    dispatcher: &mut AppDispatcher,
+    id: Value,
+    params: Option<CanonicalValue>,
+) -> Value {
+    let Some(CanonicalValue::Object(mut pmap)) = params else {
+        return rpc_error(id, -32602, "tools/call params must be an object");
+    };
+    let Some(CanonicalValue::String(name)) = pmap.remove("name") else {
+        return rpc_error(id, -32602, "tools/call requires string 'name'");
+    };
+    let arguments = pmap
+        .remove("arguments")
+        .unwrap_or_else(|| CanonicalValue::Object(BTreeMap::new()));
+    pmap.remove(META_KEY);
+    if !pmap.is_empty() {
+        return rpc_error(id, -32602, "unknown tools/call params field");
+    }
+
+    let Some(op_name) = resolve_enabled_tool_op(&name, dispatcher.capabilities()) else {
+        return rpc_error(id, -32601, "Unknown or disabled tool");
+    };
+
+    let req = match decode_mcp_tool_call(op_name, arguments) {
+        Ok(r) => r,
+        Err(err) => {
+            return match err.code {
+                ErrorCode::InvalidInput | ErrorCode::UnsupportedVersion => {
+                    rpc_error(id, -32602, &err.message)
+                }
+                ErrorCode::BudgetTooSmall => {
+                    let floor = fixed_budget_floor_error();
+                    tool_result(id, floor.trim_end_matches('\n'), true)
+                }
+                _ => {
+                    let env = format_error_envelope(&err, None);
+                    tool_result(id, env.trim_end_matches('\n'), true)
+                }
+            };
+        }
+    };
+
+    let dispatched = dispatcher.dispatch(req);
+    let text_no_lf = dispatched.json_with_lf.trim_end_matches('\n');
+    tool_result(id, text_no_lf, !dispatched.ok)
+}
+
+/// Answers any tool call on an unbound server with the `unregistered_root` error envelope.
+fn unbound_tool_result(id: Value) -> Value {
+    let err = DomainError::new(
+        ErrorCode::UnregisteredRoot,
+        "directory is not under a registered engram root; run `engram init --root DIR` and reconnect",
+    );
+    let env = format_error_envelope(&err, None);
+    tool_result(id, env.trim_end_matches('\n'), true)
+}
+
+fn tool_result(id: Value, text_no_lf: &str, is_error: bool) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {
+            "content": [{ "type": "text", "text": text_no_lf }],
+            "isError": is_error
+        }
+    })
+}
+
+/// Reads the optional numeric offset cursor kept for clients that paged before v1.5.
+fn parse_tools_cursor(params: Option<CanonicalValue>) -> Result<usize, &'static str> {
+    let Some(val) = params else {
+        return Ok(0);
+    };
+    let CanonicalValue::Object(mut map) = val else {
+        return Err("tools/list params must be an object");
+    };
+    let cursor = map.remove("cursor");
+    map.remove(META_KEY);
+    if !map.is_empty() {
+        return Err("unknown field in tools/list params");
+    }
+    match cursor {
+        None => Ok(0),
+        Some(CanonicalValue::String(s)) => {
+            s.parse::<usize>().map_err(|_| "invalid tools/list cursor")
+        }
+        _ => Err("tools/list cursor must be a string"),
+    }
+}
