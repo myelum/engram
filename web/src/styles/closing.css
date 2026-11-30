@@ -17,8 +17,14 @@
 }
 .release-row {
   display: grid;
-  grid-template-columns: repeat(6, 16vw);
+  /* Seven places: six releases and the next one; `releaseCenters` uses the same width. */
+  grid-template-columns: repeat(7, 13.8vw);
   justify-content: center;
+}
+@media (min-width: 900px) and (max-width: 1280px) {
+  .release-row li {
+    padding-inline: var(--space-2);
+  }
 }
 .release-slot {
   flex: 1;
