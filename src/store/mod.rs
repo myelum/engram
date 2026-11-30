@@ -20,16 +20,18 @@ pub mod ledger_resume;
 pub mod ledger_sets;
 pub mod ledger_tx;
 pub mod migrations;
+pub mod roots;
 mod ticket_commit;
 
-use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub use self::roots::{
+    RegisteredRootEntry, RootRegistryFile, load_root_registry, resolve_registered_root,
+    save_root_registry, update_root_registry,
+};
 use crate::contract::{DomainError, ErrorCode};
 
 /// Default local ledger storage cap (512 MiB, with 32 MiB reserved WAL headroom).
@@ -49,20 +51,6 @@ pub struct ProjectPaths {
     pub root_path: PathBuf,
     pub worktree_cache_dir: PathBuf,
     pub cache_db: PathBuf,
-}
-
-/// Persisted root mapping stored in `<data_dir>/roots.json` (private 0600 file).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct RootRegistryFile {
-    pub roots: BTreeMap<String, RegisteredRootEntry>,
-}
-
-/// One registered worktree entry in the local user root registry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RegisteredRootEntry {
-    pub project_key: String,
-    pub root_id: String,
-    pub fs_identity: String,
 }
 
 /// Resolves the OS user's private application-data directory (`ENGRAM_DATA_DIR` overrides for isolation).
@@ -398,103 +386,6 @@ pub fn build_project_paths(
     }
 }
 
-/// Loads the user's private root registry file (`roots.json`).
-pub fn load_root_registry(data_dir: &Path) -> Result<RootRegistryFile, DomainError> {
-    let reg_path = data_dir.join("roots.json");
-    if !reg_path.exists() {
-        return Ok(RootRegistryFile::default());
-    }
-    verify_private_path(&reg_path, false)?;
-    let bytes = fs::read(&reg_path)
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed to read root registry"))?;
-    serde_json::from_slice(&bytes)
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "root registry JSON is corrupt"))
-}
-
-/// Atomically writes `roots.json` (temp file + fsync + rename + parent dir fsync, mode 0600).
-pub fn save_root_registry(data_dir: &Path, reg: &RootRegistryFile) -> Result<(), DomainError> {
-    ensure_private_dir(data_dir)?;
-    let reg_path = data_dir.join("roots.json");
-    let tmp_path = data_dir.join(format!(".roots.json.tmp.{}", uuid::Uuid::new_v4()));
-    let bytes = serde_json::to_vec_pretty(reg)
-        .map_err(|_| DomainError::new(ErrorCode::InternalError, "registry serialization failed"))?;
-    {
-        let mut f = open_private_file_create(&tmp_path, true)?;
-        f.write_all(&bytes)
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed to write temp registry"))?;
-        f.sync_all()
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed to fsync temp registry"))?;
-    }
-    fs::rename(&tmp_path, &reg_path).map_err(|_| {
-        let _ = fs::remove_file(&tmp_path);
-        DomainError::new(ErrorCode::IoError, "failed to replace root registry")
-    })?;
-    sync_dir(data_dir)?;
-    Ok(())
-}
-
-/// Serializes read-modify-write updates to `roots.json` under `<data_dir>/roots.lock`.
-pub fn update_root_registry<F>(data_dir: &Path, mutate: F) -> Result<(), DomainError>
-where
-    F: FnOnce(&mut RootRegistryFile),
-{
-    ensure_private_dir(data_dir)?;
-    let lock_path = data_dir.join("roots.lock");
-    let lock_file = open_lock_file(&lock_path)?;
-    lock_file
-        .lock()
-        .map_err(|_| DomainError::new(ErrorCode::Busy, "failed acquiring root registry lock"))?;
-    let mut reg = load_root_registry(data_dir)?;
-    mutate(&mut reg);
-    save_root_registry(data_dir, &reg)
-}
-
-/// Finds the registered worktree root containing `target_dir` (longest canonical prefix match)
-/// and verifies its filesystem identity matches the registration.
-pub fn resolve_registered_root(
-    data_dir: &Path,
-    target_dir: &Path,
-) -> Result<ProjectPaths, DomainError> {
-    let canonical = fs::canonicalize(target_dir).map_err(|_| {
-        DomainError::new(
-            ErrorCode::UnregisteredRoot,
-            "target root path cannot be resolved",
-        )
-    })?;
-    let reg = load_root_registry(data_dir)?;
-
-    let mut best: Option<(&String, &RegisteredRootEntry)> = None;
-    for (root_str, entry) in &reg.roots {
-        let registered_path = Path::new(root_str);
-        if canonical == registered_path || canonical.starts_with(registered_path) {
-            let replace = best.is_none_or(|(b, _)| root_str.len() > b.len());
-            if replace {
-                best = Some((root_str, entry));
-            }
-        }
-    }
-    let Some((root_str, entry)) = best else {
-        return Err(DomainError::new(
-            ErrorCode::UnregisteredRoot,
-            "directory is not under a registered engram root; run `engram init --root DIR`",
-        ));
-    };
-    let root_path = PathBuf::from(root_str);
-    let current_id = path_fs_identity(&root_path)?;
-    if current_id != entry.fs_identity {
-        return Err(DomainError::new(
-            ErrorCode::UnregisteredRoot,
-            "registered root filesystem identity changed; rebind explicitly with `engram init`",
-        ));
-    }
-    Ok(build_project_paths(
-        data_dir.to_path_buf(),
-        entry.project_key.clone(),
-        entry.root_id.clone(),
-        root_path,
-    ))
-}
-
 /// RAII guard holding either a shared (normal client) or exclusive (`migrate`/`restore`) lock on
 /// `<project_dir>/maintenance.lock`.
 pub struct MaintenanceLockGuard {
@@ -527,7 +418,7 @@ impl MaintenanceLockGuard {
     }
 }
 
-fn open_lock_file(lock_path: &Path) -> Result<File, DomainError> {
+pub(crate) fn open_lock_file(lock_path: &Path) -> Result<File, DomainError> {
     let mut opts = OpenOptions::new();
     opts.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]

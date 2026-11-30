@@ -133,14 +133,14 @@ fn v11_cache_v3_normalized_call_sites_pagination_and_v2_auto_rebuild() {
     assert_eq!(rc, 0, "{idx_v}");
     assert_eq!(idx_v["data"]["indexed"], 4);
 
-    // Inspect raw cache.db: v3 schema, declarations ONLY in `symbols`/`symbol_fts`, calls ONLY in `call_sites`!
+    // Inspect raw cache.db: v4 schema, declarations ONLY in `symbols`/`symbol_fts`, calls ONLY in `call_sites`!
     {
         let conn = Connection::open(&paths.cache_db).unwrap();
         let ver: i32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
         assert_eq!(ver, CACHE_FORMAT_VERSION);
-        assert_eq!(ver, 3);
+        assert_eq!(ver, 4, "v1.5 adds symbol_fts.parts (cache format 4)");
         let decl_calls: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM symbols WHERE kind = 'call'",
@@ -249,16 +249,16 @@ fn v11_cache_v3_normalized_call_sites_pagination_and_v2_auto_rebuild() {
         );
     }
 
-    // Simulate legacy v2 cache.db -> index automatically rebuilds to v3 without disturbing ledger!
+    // Simulate legacy v3 cache.db -> index automatically rebuilds to v4 without disturbing ledger!
     drop(disp);
     {
         let conn = Connection::open(&paths.cache_db).unwrap();
         conn.execute(
-            "UPDATE cache_meta SET format_version = 2 WHERE singleton = 1",
+            "UPDATE cache_meta SET format_version = 3 WHERE singleton = 1",
             [],
         )
         .unwrap();
-        conn.pragma_update(None, "user_version", 2).unwrap();
+        conn.pragma_update(None, "user_version", 3).unwrap();
     }
     let mut disp2 = AppDispatcher::open(paths.clone(), Capabilities::full(), _clock).unwrap();
     let (reidx, rc) = send(&mut disp2, json!({"v":1,"op":"index","args":{}}));
@@ -268,7 +268,7 @@ fn v11_cache_v3_normalized_call_sites_pagination_and_v2_auto_rebuild() {
     let ver_after: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(ver_after, 3);
+    assert_eq!(ver_after, 4);
 }
 
 #[test]
