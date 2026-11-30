@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use crate::contract::{
-    CanonicalValue, ChangeOp, CommitArgs, HandoffSaveArgs, ReleaseClaimSpec, RollbackArgs,
-    canonical_obj,
+    CanonicalValue, ChangeOp, CommitArgs, HandoffSaveArgs, HandoffTier, ReleaseClaimSpec,
+    RollbackArgs, canonical_obj,
 };
 use crate::core::ledger::{
     evidence_canonical, hash_domain, normalize_scope_paths, predicate_canonical,
@@ -60,6 +60,8 @@ pub fn hash_rollback_request(args: &RollbackArgs, actor: &str) -> [u8; 32] {
 ///
 /// Preserves the exact v1.1 preimage when `args.notes` is `None` (so pre-migration receipts replay
 /// identically after v2 -> v3 migration), and includes `"notes"` when `Some` so notes affect idempotency.
+/// v1.6 keys join only when non-default: `supersedeLatest` when true, `continuesSession` when set,
+/// `tier` only when `auto`.
 #[must_use]
 pub fn hash_handoff_save_request(args: &HandoffSaveArgs) -> [u8; 32] {
     let opt_s = |v: &Option<String>| {
@@ -120,6 +122,21 @@ pub fn hash_handoff_save_request(args: &HandoffSaveArgs) -> [u8; 32] {
         if !args.checks.is_empty() {
             let checks = args.checks.iter().map(handoff_check_canonical).collect();
             map.insert("checks".to_owned(), CanonicalValue::Array(checks));
+        }
+        if args.supersede_latest {
+            map.insert("supersedeLatest".to_owned(), CanonicalValue::Bool(true));
+        }
+        if let Some(cont) = &args.continues_session {
+            map.insert(
+                "continuesSession".to_owned(),
+                CanonicalValue::String(cont.clone()),
+            );
+        }
+        if args.tier == Some(HandoffTier::Auto) {
+            map.insert(
+                "tier".to_owned(),
+                CanonicalValue::String(HandoffTier::Auto.as_str().to_owned()),
+            );
         }
     }
     hash_domain("engram.v1.request.handoff_save", &val)
@@ -416,4 +433,75 @@ fn ticket_patch_canonical(c: &ChangeOp) -> CanonicalValue {
         ),
         ("type", CanonicalValue::String("ticket.patch".to_owned())),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use sha2::{Digest, Sha256};
+
+    use super::*;
+
+    /// Same base payload as the v1.1 golden in `core::ledger`, with v1.6 fields at defaults.
+    fn base_args() -> HandoffSaveArgs {
+        HandoffSaveArgs {
+            request_id: "55550000-0000-4000-8000-000000000002".to_owned(),
+            story: Some("S1".to_owned()),
+            branch: Some("main".to_owned()),
+            session: None,
+            harness: None,
+            model: None,
+            token_count: Some(250_000),
+            summary: "checkpoint".to_owned(),
+            completed: vec!["a".to_owned()],
+            next_steps: vec!["b".to_owned()],
+            touched_files: vec!["src/lib.rs".to_owned()],
+            open_questions: vec![],
+            verification: Some("ok".to_owned()),
+            notes: None,
+            git_head: None,
+            tracked_files: vec![],
+            checks: vec![],
+            supersedes_id: None,
+            supersede_latest: false,
+            continues_session: None,
+            tier: None,
+        }
+    }
+
+    #[test]
+    fn handoff_save_v16_keys_join_digest_only_when_non_default() {
+        let base = base_args();
+        let d0 = hash_handoff_save_request(&base);
+        let mut rich = base.clone();
+        rich.tier = Some(HandoffTier::Rich);
+        assert_eq!(
+            hash_handoff_save_request(&rich),
+            d0,
+            "tier=rich is the default and must not join the digest"
+        );
+        let mut latest = base.clone();
+        latest.supersede_latest = true;
+        assert_ne!(hash_handoff_save_request(&latest), d0);
+        let mut cont = base.clone();
+        cont.continues_session = Some("sess-0".to_owned());
+        assert_ne!(hash_handoff_save_request(&cont), d0);
+        let mut auto = base;
+        auto.tier = Some(HandoffTier::Auto);
+        assert_ne!(hash_handoff_save_request(&auto), d0);
+    }
+
+    #[test]
+    fn handoff_save_v16_keys_exact_preimage() {
+        let mut a = base_args();
+        a.supersede_latest = true;
+        a.continues_session = Some("sess-0".to_owned());
+        a.tier = Some(HandoffTier::Auto);
+        let expected = "engram.v1.request.handoff_save\0{\"branch\":\"main\",\"completed\":[\"a\"],\"continuesSession\":\"sess-0\",\"harness\":null,\"model\":null,\"nextSteps\":[\"b\"],\"op\":\"handoff_save\",\"openQuestions\":[],\"session\":null,\"story\":\"S1\",\"summary\":\"checkpoint\",\"supersedeLatest\":true,\"supersedesId\":null,\"tier\":\"auto\",\"tokenCount\":250000,\"touchedFiles\":[\"src/lib.rs\"],\"verification\":\"ok\"}";
+        let digest: [u8; 32] = Sha256::digest(expected.as_bytes()).into();
+        assert_eq!(
+            hash_handoff_save_request(&a),
+            digest,
+            "v1.6 key preimage mismatch"
+        );
+    }
 }

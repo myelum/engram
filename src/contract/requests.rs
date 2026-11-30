@@ -12,7 +12,7 @@ use crate::contract::types::{
     ClaimState, EvidenceRef, InspectKind, InspectView, LeaseMode, MemoryKind, MemorySetStatus,
     StoryStatus, TicketKind, VerificationStatus,
 };
-use crate::contract::types_v16::{MemoryOutcome, Predicate};
+use crate::contract::types_v16::{HandoffTier, MemoryOutcome, Predicate};
 
 /// Caller-supplied budget limits.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -492,6 +492,15 @@ pub struct HandoffSaveArgs {
     pub checks: Vec<HandoffCheck>,
     #[serde(default)]
     pub supersedes_id: Option<String>,
+    /// Resolves the newest open handoff matching story, branch and session (v1.6, opt-in).
+    #[serde(default)]
+    pub supersede_latest: bool,
+    /// Prior session this checkpoint continues; widens `supersedeLatest` session matching (v1.6).
+    #[serde(default)]
+    pub continues_session: Option<String>,
+    /// Quality tier of this checkpoint; only `auto` joins the request digest (v1.6).
+    #[serde(default)]
+    pub tier: Option<HandoffTier>,
 }
 
 /// Arguments for `resume` (story-scoped resume packet with live worktree and check drift).

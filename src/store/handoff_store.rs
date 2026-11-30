@@ -13,6 +13,7 @@ use crate::contract::{
 use crate::core::ledger::hash_handoff_save_request;
 use crate::core::tickets::TicketRecord;
 pub(crate) use crate::store::handoff_select::load_latest_story_handoff_tx;
+use crate::store::handoff_select::select_supersede_target_tx;
 pub use crate::store::handoff_select::{
     count_open_handoffs_tx, latest_handoff_at_tx, load_latest_open_handoff_candidate_tx,
 };
@@ -41,7 +42,7 @@ impl LedgerStore {
         validate_handoff_readable_within_server_max(args)?;
         let req_digest = hash_handoff_save_request(args);
         let ledger_path = self.paths.ledger_db.clone();
-        let supersedes_id = args
+        let mut supersedes_id = args
             .supersedes_id
             .as_deref()
             .map(|s| parse_positive_decimal_id(s, "supersedesId"))
@@ -57,6 +58,15 @@ impl LedgerStore {
             validate_handoff_readable_within_server_max(&enriched)?;
             let head = load_head_snapshot_tx(tx)?;
             let epoch = load_current_epoch_tx(tx)?;
+            if args.supersede_latest {
+                supersedes_id = select_supersede_target_tx(
+                    tx,
+                    args.story.as_deref(),
+                    args.branch.as_deref(),
+                    args.session.as_deref(),
+                    args.continues_session.as_deref(),
+                )?;
+            }
             verify_handoff_links_tx(
                 tx,
                 &head.ticket_set,
