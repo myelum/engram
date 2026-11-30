@@ -38,6 +38,15 @@ export function plotFrame(available: number): Frame {
 
 export type Placed = ParetoPoint & { readonly x: number; readonly y: number };
 
+/** The radius of a point's tap target, in plot units. */
+export const HIT_RADIUS = 16;
+
+/** The nearest point within reach, so overlapping tap targets cannot shadow each other. */
+export function pointAt(points: readonly Placed[], x: number, y: number): Placed | undefined {
+  const gap = (p: Placed) => Math.hypot(p.x - x, p.y - y);
+  return points.filter((p) => gap(p) <= HIT_RADIUS).sort((a, b) => gap(a) - gap(b))[0];
+}
+
 export type PlotLayout = {
   readonly frame: Frame;
   readonly points: readonly Placed[];
