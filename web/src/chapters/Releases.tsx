@@ -4,7 +4,9 @@ import { Heading } from "../components/Heading.tsx";
 import { StaticFigure } from "../components/StaticFigure.tsx";
 import { useMediaQuery } from "../hooks/useMediaQuery.ts";
 import { NEXT, RELEASES } from "../lib/content.ts";
-import { RELEASE_LAYERS } from "../stage/formations/plates.ts";
+import { releaseFigures } from "../stage/formations/plates.ts";
+
+const FIGURES = releaseFigures();
 
 export function Releases() {
   const stacked = useMediaQuery("(max-width: 899px)");
@@ -22,11 +24,7 @@ export function Releases() {
       <ol className="release-row">
         {RELEASES.map((release, i) => (
           <li key={release.version}>
-            <StaticFigure
-              seed="engram-releases"
-              layers={RELEASE_LAYERS[i] ?? 10}
-              always={stacked}
-            />
+            <StaticFigure figure={FIGURES[i] ?? { layers: [] }} always={stacked} />
             <p className="release-version display">{release.version}</p>
             <h3>{release.title}</h3>
             <p>{release.detail}</p>

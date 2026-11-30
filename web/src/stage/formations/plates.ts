@@ -1,6 +1,6 @@
 /** Several small figures in one formation: the snapshot corridor and the row of releases. */
 
-import { type Figure, figureFromSeed } from "../../lib/guilloche.ts";
+import { type Figure, figureFromSeed, type Layer } from "../../lib/guilloche.ts";
 import { createFormation, type Formation, INK, place } from "../formation.ts";
 import { fillFigure } from "./figure.ts";
 
@@ -29,23 +29,52 @@ export function ledgerFormation(count: number, headSeed: string): Formation {
   return formation;
 }
 
-/** Layers shown by each release: every version engraves one more band. */
-export const RELEASE_LAYERS = [2, 4, 6, 7, 8, 10] as const;
-
 /** Seven places in a row, matching seven 13.8 vw columns of text below them. */
 export function releaseCenters(aspect: number): readonly Vec3[] {
   const spacing = 0.138 * 2 * 12.4 * Math.tan((20 * Math.PI) / 180) * aspect;
   return Array.from({ length: 7 }, (_, i): Vec3 => [(i - 3) * spacing, 0, 0]);
 }
 
+/** Outer edge of the first release's core, and the width of every band engraved after it. */
+const CORE_EDGE = 0.28;
+const BAND_WIDTH = 0.135;
+/** One colour step along the heat ramp per band, hottest at the centre. */
+const BAND_HEAT = [1, 0.84, 0.66, 0.5, 0.3, 0.14] as const;
+
+/** The patterned layers of two seeded figures, innermost first: one for each release. */
+function bandPatterns(): readonly Layer[] {
+  const first = figureFromSeed("engram-releases").layers;
+  const second = figureFromSeed("engram-releases:outer").layers;
+  // In `figureFromSeed` order, 0 is the core, 2 the rose, 5 the weave and 7 the lace.
+  return [first[0], first[2], first[5], second[5], first[7], second[7]].filter(
+    (layer) => layer !== undefined,
+  );
+}
+
 /**
- * The figure each release draws: the same engraving, one band further each time.
+ * Fits a pattern into band `i`, so bands never cross and each release reaches one step further.
  * Flat, so perspective cannot pull the bands off their rim at the ends of the row.
  */
+function band(pattern: Layer, i: number): Layer {
+  const reach = pattern.amplitude + pattern.harmonicAmplitude;
+  // The core scales as a whole; an outer band keeps a margin on both sides of its own radius.
+  const scale = i === 0 ? CORE_EDGE / (pattern.radius + reach) : (BAND_WIDTH * 0.42) / reach;
+  const radius = i === 0 ? pattern.radius * scale : CORE_EDGE + (i - 0.5) * BAND_WIDTH;
+  return {
+    ...pattern,
+    radius,
+    amplitude: pattern.amplitude * scale,
+    harmonicAmplitude: pattern.harmonicAmplitude * scale,
+    heat: BAND_HEAT[i] ?? 0,
+    lift: 0,
+    depth: 0,
+  };
+}
+
+/** The figure each release draws: the one before it plus one more band. */
 export function releaseFigures(): readonly Figure[] {
-  const full = figureFromSeed("engram-releases");
-  const flat = full.layers.map((layer) => ({ ...layer, lift: 0, depth: 0 }));
-  return RELEASE_LAYERS.map((layers) => ({ layers: flat.slice(0, layers) }));
+  const bands = bandPatterns().map(band);
+  return bands.map((_, i) => ({ layers: bands.slice(0, i + 1) }));
 }
 
 export function releaseRadius(centers: readonly Vec3[]): number {

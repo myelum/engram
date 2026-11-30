@@ -3,7 +3,7 @@
   min-height: 100svh;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: center;
   gap: var(--space-5);
   padding-block: 7rem var(--space-7);
   overflow: clip;
@@ -27,8 +27,9 @@
   }
 }
 .release-slot {
-  flex: 1;
-  min-height: 15vw;
+  flex: none;
+  /* A figure is about 12vw across: 13.8vw columns, `releaseRadius` 0.43 of one. */
+  height: 14vw;
 }
 :root[data-stage="off"] .release-slot {
   display: none;
