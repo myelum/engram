@@ -134,6 +134,15 @@ pub struct ErrorDetails {
     /// `Some(vec![])` means nothing is allowed).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allowed: Option<Vec<String>>,
+    /// How a lost lease ended (v1.6; `lease_lost` only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_by: Option<String>,
+    /// RFC 3339 time the lease ended (v1.6; `lease_lost` only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<String>,
+    /// Why a revoked lease was revoked (v1.6; `lease_lost` only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revoke_reason: Option<String>,
 }
 
 impl ErrorDetails {
@@ -148,6 +157,9 @@ impl ErrorDetails {
             && self.hint.is_none()
             && self.current_state.is_none()
             && self.allowed.is_none()
+            && self.ended_by.is_none()
+            && self.ended_at.is_none()
+            && self.revoke_reason.is_none()
     }
 }
 
