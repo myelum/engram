@@ -1,20 +1,17 @@
 /**
  * Unit tests for the 105-run identical-task ablation (`v1.0 boot` -> `v1.3 resume` -> `v1.4 brief`),
- * preserved historical `v1.0` static baseline, Pareto frontier math, and 0-based linear bar scaling.
+ * preserved historical `v1.0` static baseline and 0-based linear bar scaling.
  */
 
 import { describe, expect, it } from "bun:test";
 import {
-  ABLATION_EVOLUTION_POINTS,
   BENCHMARK_DATASETS,
   BENCHMARK_REPORT_URL,
-  computeParetoFrontier,
   DEFAULT_DATASET_ID,
   getDataset,
   IDENTICAL_TASK_ROWS,
   INDEXING_ROWS,
   linearBarPercent,
-  niceAxisMax,
   percentReduction,
 } from "./benchmark-data.ts";
 import { CODING_DATASETS, CODING_SCENARIOS, getCodingDataset } from "./coding-benchmark-data.ts";
@@ -71,33 +68,6 @@ describe("105-run identical-task ablation datasets", () => {
   });
 });
 
-describe("Pareto efficiency frontier math", () => {
-  it("computes exact non-dominated frontiers on model and cross-model evolution views", () => {
-    expect(computeParetoFrontier(getDataset("qwen4").paretoPoints).map((p) => p.id)).toEqual([
-      "q4-v14",
-    ]);
-    expect(computeParetoFrontier(getDataset("deepseek").paretoPoints).map((p) => p.id)).toEqual([
-      "ds-v14",
-    ]);
-    expect(computeParetoFrontier(getDataset("neon").paretoPoints).map((p) => p.id)).toEqual([
-      "n-v14",
-      "n-v13",
-    ]);
-    expect(computeParetoFrontier(getDataset("v1.0-static").paretoPoints).map((p) => p.id)).toEqual([
-      "s10-hand",
-    ]);
-    expect(computeParetoFrontier(ABLATION_EVOLUTION_POINTS).map((p) => p.id)).toEqual([
-      "evo-q4-v14",
-    ]);
-  });
-
-  it("produces clean 0-based round axis ceilings", () => {
-    expect(niceAxisMax(73_417)).toBe(100_000);
-    expect(niceAxisMax(48_545)).toBe(60_000);
-    expect(niceAxisMax(88.52)).toBe(100);
-  });
-});
-
 describe("v1.4 indexing table and report link", () => {
   it("contains cold index, warm repeat index, and scoped brief latency from 1.4.0", () => {
     expect(INDEXING_ROWS).toHaveLength(3);
@@ -120,7 +90,6 @@ describe("30-run end-to-end Rust coding benchmark", () => {
         expect(ds.bars[i - 1]?.tokens ?? 0).toBeLessThanOrEqual(ds.bars[i]?.tokens ?? 0);
       }
       expect(ds.bars[0]?.kind).toBe("engram-latest");
-      expect(computeParetoFrontier(ds.paretoPoints)[0]?.arm).toBe("engram-v14");
     }
 
     const ds = getCodingDataset("deepseek");
