@@ -9,4 +9,4 @@ if [[ ! -r "$lib" ]]; then
   printf '{}\n'
   exit 0
 fi
-exec bash "$lib"
+exec bash "$lib" --harness claude-code

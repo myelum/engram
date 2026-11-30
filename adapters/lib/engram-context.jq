@@ -1,6 +1,7 @@
 # Renders an `engram boot` envelope into a SessionStart hook output object (Claude Code, Codex).
 # Stored text is data: every stored line is indented under its header so it cannot pose as a
-# heading or as hook output. Inputs: $note (optional notice line), $max_bytes (block cap).
+# heading or as hook output. Inputs: $note (optional notice line), $handoff_start ("on" to replace
+# handoff summary/next steps with a pointer line), $max_bytes (block cap).
 
 # Harness control-tag names; a `<` or `</` before one of them becomes U+2039.
 def control_tag_re:
@@ -34,14 +35,29 @@ def memories:
       (.text | block("    ")))
   end;
 
+# Safe header metadata validators; values outside these shapes are omitted from headers.
+def safe_ts:
+  select(type == "string" and test("\\A[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?Z\\z"));
+
+def safe_story:
+  select(type == "string" and test("\\A[A-Za-z0-9._-]{1,64}\\z"));
+
+def handoff_meta:
+  [(.at | safe_ts), (.story | safe_story | "story " + .)]
+  | if length == 0 then "" else " (" + join(", ") + ")" end;
+
 def handoff:
   .latestHandoff // empty
-  | "Latest handoff \(.id | oneline) (\(.at | oneline)\(if .story then ", story \(.story | oneline)" else "" end)):",
-    "  Summary:",
-    (.summary | block("    ")),
-    (if (.nextSteps // [] | length) > 0 then
-      "  Next steps:", (.nextSteps[] | "    - " + (oneline | cut(400)))
-    else empty end);
+  | if $handoff_start == "on" and (.id | type == "string" and test("\\A[0-9]{1,20}\\z")) then
+      "latest handoff \(.id): shown in full in its own block (if it is missing: engram handoff --id \(.id))"
+    else
+      "Latest handoff \(.id | oneline)\(handoff_meta):",
+      "  Summary:",
+      (.summary | block("    ")),
+      (if (.nextSteps // [] | length) > 0 then
+        "  Next steps:", (.nextSteps[] | "    - " + (oneline | cut(400)))
+      else empty end)
+    end;
 
 def ready:
   if (.ready | length) == 0 then empty else
