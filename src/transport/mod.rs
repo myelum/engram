@@ -5,4 +5,5 @@ mod cli_args;
 pub mod cli_ops;
 mod cli_remember;
 pub mod mcp;
+mod mcp_protocol;
 pub mod mcp_schemas;
