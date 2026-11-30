@@ -14,7 +14,7 @@ pub use crate::store::backup_restore::{
 pub const LEDGER_APPLICATION_ID: i32 = 0x454E_4752;
 
 /// Current supported ledger schema `PRAGMA user_version`.
-pub const LEDGER_USER_VERSION: i32 = 5;
+pub const LEDGER_USER_VERSION: i32 = 6;
 
 /// One embedded SQL schema migration.
 pub struct Migration {
@@ -43,6 +43,10 @@ pub const LEDGER_MIGRATIONS: &[Migration] = &[
     Migration {
         version: 5,
         sql: MIGRATION_V5_SQL,
+    },
+    Migration {
+        version: 6,
+        sql: LEDGER_V6_SQL,
     },
 ];
 
@@ -315,6 +319,20 @@ ALTER TABLE handoffs ADD COLUMN checks_json TEXT NOT NULL DEFAULT '[]';
 
 const MIGRATION_V5_SQL: &str = r#"
 ALTER TABLE memory_rev ADD COLUMN scope_paths_json TEXT NOT NULL DEFAULT '[]';
+"#;
+
+const LEDGER_V6_SQL: &str = r#"
+ALTER TABLE memory_rev ADD COLUMN title TEXT;
+ALTER TABLE memory_rev ADD COLUMN evidence_span_json TEXT;
+ALTER TABLE memory_rev ADD COLUMN extra_evidence_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE memory_rev ADD COLUMN draft INTEGER NOT NULL DEFAULT 0 CHECK (draft IN (0, 1));
+ALTER TABLE memory_rev ADD COLUMN expires_at INTEGER;
+ALTER TABLE memory_rev ADD COLUMN session TEXT;
+ALTER TABLE memory_rev ADD COLUMN outcomes_json TEXT;
+ALTER TABLE memory_rev ADD COLUMN predicate_json TEXT;
+CREATE INDEX idx_memory_rev_session ON memory_rev(session) WHERE session IS NOT NULL;
+ALTER TABLE handoffs ADD COLUMN tier TEXT NOT NULL DEFAULT 'rich' CHECK (tier IN ('rich', 'auto'));
+CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL) STRICT;
 "#;
 
 /// Computes SHA-256 checksum for an embedded SQL migration script.

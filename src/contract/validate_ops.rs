@@ -1,5 +1,6 @@
 //! Per-operation validators: memory puts, rollback and history reads, leases, and inspect.
 
+use crate::contract::fields::validate_path;
 use crate::contract::requests::{
     ActivityArgs, ChangeOp, ClaimArgs, ClaimsArgs, CommitArgs, DiffArgs, HeartbeatArgs,
     HistoryArgs, InspectArgs, ReleaseArgs, ReleaseClaimSpec, RollbackArgs,
@@ -126,10 +127,22 @@ pub(super) fn validate_memory_put(change: &ChangeOp) -> Result<(), DomainError> 
     Ok(())
 }
 
+/// Evidence pointer rules for wire input, secret screening included.
 fn validate_evidence(ev: &EvidenceRef) -> Result<(), DomainError> {
-    validate_relative_path(&ev.path, "evidence.path")?;
+    check_evidence(ev, true)
+}
+
+/// Integrity rules for a stored pointer. Never screens for secrets: a stricter detector must
+/// not turn old rows into `Corrupt`.
+pub(crate) fn validate_stored_evidence(ev: &EvidenceRef) -> Result<(), DomainError> {
+    check_evidence(ev, false)
+}
+
+fn check_evidence(ev: &EvidenceRef, screen_secrets: bool) -> Result<(), DomainError> {
+    validate_path(&ev.path, "evidence.path", screen_secrets)?;
     if let Some(sym) = &ev.symbol {
-        validate_text(sym, "evidence.symbol", limits::SYMBOL_NAME, false, true)?;
+        let max = limits::SYMBOL_NAME;
+        validate_text(sym, "evidence.symbol", max, false, screen_secrets)?;
     }
     validate_tagged_blob(&ev.blob, "evidence.blob")?;
     validate_evidence_span(ev.first_line, ev.last_line, ev.span_hash.as_deref())?;

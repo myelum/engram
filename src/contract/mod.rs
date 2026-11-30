@@ -37,6 +37,7 @@ pub use secrets::{SecretMatch, detect_secret};
 pub use types::*;
 pub use types_v16::*;
 pub use validate::{decode_and_validate_request, decode_mcp_tool_call, validate_request};
+pub(crate) use validate_ops::validate_stored_evidence;
 pub use validate_v11::{MAX_HANDOFF_FILES, validate_handoff_readable_within_server_max};
 
 /// Serializes an error envelope guaranteed to fit within a budget ceiling (or server floor),

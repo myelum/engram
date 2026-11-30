@@ -203,6 +203,15 @@ pub fn format_utc_timestamp(secs: i64) -> String {
 
 /// Validates a root-relative forward-slash path on the wire (`ARCHITECTURE.md:176`).
 pub fn validate_relative_path(path: &str, field: &str) -> Result<(), DomainError> {
+    validate_path(path, field, true)
+}
+
+/// Clean root-relative path rules; `screen_secrets` is false only for stored rows.
+pub(crate) fn validate_path(
+    path: &str,
+    field: &str,
+    screen_secrets: bool,
+) -> Result<(), DomainError> {
     if path.is_empty() || path.len() > limits::PATH {
         return Err(DomainError::new(
             ErrorCode::InvalidInput,
@@ -234,7 +243,7 @@ pub fn validate_relative_path(path: &str, field: &str) -> Result<(), DomainError
             ));
         }
     }
-    if detect_secret(path).is_some() {
+    if screen_secrets && detect_secret(path).is_some() {
         return Err(DomainError::new(
             ErrorCode::SecretBlocked,
             format!("{field} rejected by secret screening"),
