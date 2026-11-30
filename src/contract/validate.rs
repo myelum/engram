@@ -189,9 +189,13 @@ fn decode_operation(op_name: &str, args_val: CanonicalValue) -> Result<Operation
         "activity" => Ok(OperationV1::Activity(parse_args::<ActivityArgs>(
             sv, "activity",
         )?)),
-        "inspect" => Ok(OperationV1::Inspect(parse_args::<InspectArgs>(
-            sv, "inspect",
-        )?)),
+        "inspect" => Ok(OperationV1::Inspect(
+            serde_json::from_value::<InspectArgs>(sv).map_err(|e| {
+                let msg = crate::contract::types::inspect_deserialize_error(&e.to_string())
+                    .unwrap_or("invalid or unknown fields in inspect args");
+                DomainError::new(ErrorCode::InvalidInput, msg)
+            })?,
+        )),
         "handoff" => Ok(OperationV1::Handoff(parse_args::<HandoffArgs>(
             sv, "handoff",
         )?)),
