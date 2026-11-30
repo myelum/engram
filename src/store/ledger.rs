@@ -64,7 +64,7 @@ impl LedgerStore {
     pub fn open_with_mode(paths: ProjectPaths, read_only: bool) -> Result<Self, DomainError> {
         verify_private_path(&paths.project_dir, true)?;
         verify_db_and_sidecars(&paths.ledger_db)?;
-        let lock = MaintenanceLockGuard::acquire_shared(&paths.maintenance_lock)?;
+        let lock = MaintenanceLockGuard::acquire_shared(&paths.maintenance_lock, read_only)?;
 
         let flags = if read_only {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
@@ -77,7 +77,8 @@ impl LedgerStore {
         conn.busy_timeout(Duration::from_millis(250))
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting busy_timeout"))?;
         // Verify header, user_version, FTS5, migrations, and quick_check BEFORE setting WAL mode.
-        verify_ledger_on_open(&conn)?;
+        verify_ledger_on_open(&conn)
+            .map_err(|e| explain_missing_sidecars(e, read_only, &paths.ledger_db))?;
         if read_only {
             configure_ledger_readonly(&conn)?;
         } else {
@@ -364,6 +365,24 @@ pub fn decode_hex_hash(hex_str: &str) -> Result<[u8; 32], DomainError> {
     let raw = hex::decode(hex_str)
         .map_err(|_| DomainError::new(ErrorCode::InvalidInput, "invalid hex digest"))?;
     blob_to_hash(&raw)
+}
+
+/// SQLite cannot read a WAL-mode ledger read-only when `-wal`/`-shm` are absent and the
+/// directory refuses to create them; replace the generic I/O error with that cause.
+fn explain_missing_sidecars(err: DomainError, read_only: bool, db: &Path) -> DomainError {
+    let missing = ["-wal", "-shm"].iter().any(|suffix| {
+        let mut sidecar = db.as_os_str().to_owned();
+        sidecar.push(suffix);
+        !Path::new(&sidecar).exists()
+    });
+    if !read_only || err.code != ErrorCode::IoError || !missing {
+        return err;
+    }
+    DomainError::new(
+        ErrorCode::IoError,
+        "engram.db WAL sidecars (-wal/-shm) are missing and a read-only data directory cannot \
+         create them; run `engram --read-only status` once with a writable data directory",
+    )
 }
 
 fn map_sqlite_write_err(err: rusqlite::Error) -> DomainError {

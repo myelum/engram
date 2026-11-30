@@ -20,8 +20,8 @@ use crate::source::git::inspect_git_worktree;
 use crate::store::ledger::LedgerStore;
 use crate::store::migrations::{run_operator_migrate, run_operator_restore};
 use crate::store::{
-    ProjectPaths, build_project_paths, compute_project_key, compute_root_id, resolve_data_dir,
-    resolve_registered_root,
+    ProjectPaths, build_project_paths, compute_project_key, compute_root_id, is_data_dir_read_only,
+    resolve_data_dir, resolve_registered_root,
 };
 use crate::transport::mcp::{McpBinding, run_stdio_loop};
 
@@ -250,7 +250,13 @@ pub fn cmd_init(root_arg: Option<PathBuf>) -> ExitCode {
 pub fn cmd_status(root_arg: Option<&Path>, read_only: bool) -> ExitCode {
     let res = (|| -> Result<serde_json::Value, DomainError> {
         let paths = resolve_bound_paths(root_arg)?;
-        let store = LedgerStore::open_with_mode(paths, read_only)?;
+        // A read-only data directory implies --read-only for this read command.
+        let store = match LedgerStore::open_with_mode(paths.clone(), read_only) {
+            Err(err) if !read_only && is_data_dir_read_only(&err) => {
+                LedgerStore::open_with_mode(paths, true)?
+            }
+            other => other?,
+        };
         let st = store.status(SystemClock.now_utc_secs())?;
         serde_json::to_value(st)
             .map_err(|_| DomainError::new(ErrorCode::InternalError, "status serialize failed"))
