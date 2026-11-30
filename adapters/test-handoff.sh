@@ -31,9 +31,23 @@ new_repo() {
   "$ENGRAM_BIN" --root "$1" init >/dev/null
 }
 
-# Runs the saver on file `$1` for repository `$2` as harness claude-code.
+# Runs the saver on file `$1` for repository `$2` as harness claude-code, with extra flags.
+save_flags() {
+  "$SAVE" "$1" --cwd "$2" --harness claude-code "${@:3}" 2>&1
+}
+
+# Like save_flags, as session sess-1.
 save() {
-  "$SAVE" "$1" --cwd "$2" --harness claude-code --session sess-1 --token-count 250000 2>&1
+  save_flags "$1" "$2" --session sess-1 --token-count 250000
+}
+
+# Creates epic E1 with story S1 in repository `$1`.
+add_story() {
+  "$ENGRAM_BIN" --root "$1" commit --message story \
+    --expect-head "$("$ENGRAM_BIN" --root "$1" boot | jq -r .data.snapshot)" >/dev/null <<'EOF'
+[{"type":"ticket.put","id":"E1","kind":"epic","title":"Work"},
+ {"type":"ticket.put","id":"S1","kind":"story","epic":"E1","title":"One","status":"todo","priority":1}]
+EOF
 }
 
 # Applies jq filter `$2` to all handoffs of repository `$1`, resolved ones included, newest first.
@@ -78,11 +92,17 @@ EOF
 }
 
 test_skips() {
-  local out
+  local out dir
   mkdir -p "$tmp/unreg"
   write_handoff "$tmp/basic.md" "Goal." "1. Do it [safe]"
   out="$(save "$tmp/basic.md" "$tmp/unreg")" || fail "unregistered dir: exit $?"
   [[ "$out" == "skipped: not a registered engram root" ]] || fail "unregistered dir: $out"
+  git_q init "$tmp/unreg-git" && git_q -C "$tmp/unreg-git" commit --allow-empty -m init
+  git_q -C "$tmp/unreg-git" worktree add -b side "$tmp/unreg-wt" || fail "worktree add"
+  for dir in "$tmp/unreg-git" "$tmp/unreg-wt"; do
+    out="$(save "$tmp/basic.md" "$dir")" || fail "$dir: exit $?"
+    [[ "$out" == "skipped: not a registered engram root" ]] || fail "$dir: $out"
+  done
   out="$(ENGRAM_BIN="$tmp/missing-engram" save "$tmp/basic.md" "$tmp/unreg")" \
     || fail "missing engram: exit $?"
   [[ "$out" == "skipped: engram not found" ]] || fail "missing engram: $out"
@@ -114,8 +134,8 @@ test_mapping() {
   out="$(save "$tmp/map.md" "$repo/sub")" || fail "save: $out"
   [[ "$out" == "saved: handoff 1" ]] || fail "save line: $out"
   item="$(handoffs "$repo" '.[0] | tojson')"
-  jq -e --arg marker "$MARKER$tmp/map.md" '
-    .summary == "Adaptorul e pe jumătate.\n\nSecond paragraph."
+  jq -e --arg marker "$MARKER$tmp/map.md" --arg path "$tmp/map.md" '
+    .summary == "Adaptorul e pe jumătate.\n\nSecond paragraph.\n\nFull handoff: " + $path
     and .completed == ["Am scris adaptorul în `adapters/lib`. A trecut testul.", "Second done bullet"]
     and .nextSteps == ["Rulează testele [safe]", "Publică site-ul [owner] - după backup"]
     and .openQuestions == ["Ștergem worktree-ul vechi?"]
@@ -145,8 +165,8 @@ test_caps_keep_tags_and_utf8() {
   for i in 4 5 6 7 8 9 10 11 12; do steps+=$'\n'"$i. pas $i [safe]"; done
   write_handoff "$tmp/caps.md" "$long$long" "$steps"
   save "$tmp/caps.md" "$repo" >/dev/null || fail "capped save"
-  handoffs "$repo" '.[0] | tojson' | jq -e '
-    (.summary | utf8bytelength) <= 1200 and (.summary | endswith(" [...]"))
+  handoffs "$repo" '.[0] | tojson' | jq -e --arg tail $'\n\nFull handoff: '"$tmp/caps.md" '
+    (.summary | utf8bytelength) <= 1200 and (.summary | endswith(" [...]" + $tail))
     and (.nextSteps | length) == 10
     and all(.nextSteps[]; utf8bytelength <= 390 and (contains("�") | not))
     and (.nextSteps[0] | endswith("[...] [owner]") and (contains("[safe]") | not))
@@ -156,7 +176,24 @@ test_caps_keep_tags_and_utf8() {
   [[ "$injected" == *"[...] [owner]"*$'\n'"    - "*"[safe]"*$'\n'"    - "*"[...] [safe]"* ]] \
     || fail "injected steps lost a tag"
   [[ "$injected" != *"[...cut]"* ]] || fail "renderer cut a capped field"
+  [[ "$injected" == *"    Full handoff: $tmp/caps.md"$'\n'* ]] || fail "injected summary lost the path"
   (($(printf '%s' "$injected" | wc -c) <= 2700)) || fail "injected handoff too large"
+}
+
+# The path survives the renderer's growth of defused tags; an absurdly long path is left out.
+test_summary_keeps_path() {
+  local repo="$tmp/path" injected deep
+  new_repo "$repo"
+  write_handoff "$tmp/angles.md" "$(printf '<user> %.0s' {1..200})" "1. a [safe]"
+  save "$tmp/angles.md" "$repo" >/dev/null || fail "angled save"
+  injected="$(injected_handoff "$repo")"
+  [[ "$injected" == *"    Full handoff: $tmp/angles.md"$'\n'* && "$injected" != *"[...cut]"* ]] \
+    || fail "renderer lost the handoff path"
+  deep="$tmp/$(printf 'd%.0s' {1..200})/$(printf 'e%.0s' {1..200})/$(printf 'f%.0s' {1..200})"
+  mkdir -p "$deep"
+  write_handoff "$deep/long.md" "Goal." "1. a [safe]"
+  save "$deep/long.md" "$repo" >/dev/null || fail "long path save"
+  [[ "$(handoffs "$repo" '.[0].summary')" == "Goal." ]] || fail "long path in summary"
 }
 
 # A secret that straddles a cap must not be stored as a piece too short to be recognised.
@@ -172,16 +209,19 @@ test_cut_never_splits_a_word() {
 }
 
 test_supersedes_only_marked_same_branch() {
+  # Hand saves and the pi save share the session ID, so only the marker tells them apart.
   local repo="$tmp/sup" out
   new_repo "$repo"
   write_handoff "$tmp/sup.md" "Goal." "1. a [safe]"
-  "$ENGRAM_BIN" --root "$repo" handoff-save --summary "by hand" --branch main >/dev/null
+  "$ENGRAM_BIN" --root "$repo" handoff-save --summary "by hand" --branch main --session sess-1 \
+    >/dev/null
   [[ "$(save "$tmp/sup.md" "$repo")" == "saved: handoff 2" ]] || fail "superseded a hand save"
-  "$SAVE" "$tmp/sup.md" --cwd "$repo" --harness pi >/dev/null || fail "pi save"
+  "$SAVE" "$tmp/sup.md" --cwd "$repo" --harness pi --session sess-1 >/dev/null || fail "pi save"
   git_q -C "$repo" switch -c side
   [[ "$(save "$tmp/sup.md" "$repo")" == "saved: handoff 4" ]] || fail "superseded across branches"
   git_q -C "$repo" switch main
-  "$ENGRAM_BIN" --root "$repo" handoff-save --summary "newer by hand" --branch main >/dev/null
+  "$ENGRAM_BIN" --root "$repo" handoff-save --summary "newer by hand" --branch main \
+    --session sess-1 >/dev/null
   out="$(save "$tmp/sup.md" "$repo")"
   [[ "$out" == "saved: handoff 6, superseded 2" ]] || fail "supersede: $out"
   [[ "$(handoffs "$repo" '[.[] | select(.resolvedAt) | .handoffId] | join(",")')" == 2 ]] \
@@ -189,6 +229,45 @@ test_supersedes_only_marked_same_branch() {
   git_q -C "$repo" switch --detach
   [[ "$(save "$tmp/sup.md" "$repo")" == "saved: handoff 7" ]] || fail "detached save"
   [[ "$(save "$tmp/sup.md" "$repo")" == "saved: handoff 8" ]] || fail "detached superseded"
+}
+
+# Parallel sessions on one branch keep their own checkpoints. Only this session's, or the one it
+# continued from, with the same story link, is superseded.
+test_supersedes_only_own_session() {
+  local repo="$tmp/own" file="$tmp/own.md" out
+  new_repo "$repo"
+  add_story "$repo"
+  write_handoff "$file" "Goal." "1. a [safe]"
+  save_flags "$file" "$repo" --session A >/dev/null || fail "first save"
+  out="$(save_flags "$file" "$repo" --session B)"
+  [[ "$out" == "saved: handoff 2" ]] || fail "superseded a parallel session: $out"
+  out="$(save_flags "$file" "$repo" --session A)"
+  [[ "$out" == "saved: handoff 3, superseded 1" ]] || fail "own session: $out"
+  out="$(save_flags "$file" "$repo" --session C --previous-session A)"
+  [[ "$out" == "saved: handoff 4, superseded 3" ]] || fail "previous session: $out"
+  out="$(save_flags "$file" "$repo")"
+  [[ "$out" == "saved: handoff 5" ]] || fail "no session: $out"
+  out="$(ENGRAM_STORY=S1 save_flags "$file" "$repo" --session B)"
+  [[ "$out" == "saved: handoff 6" ]] || fail "superseded across story links: $out"
+  out="$(ENGRAM_STORY=S1 save_flags "$file" "$repo" --session B)"
+  [[ "$out" == "saved: handoff 7, superseded 6" ]] || fail "same story: $out"
+  out="$(save_flags "$file" "$repo" --session B)"
+  [[ "$out" == "saved: handoff 8, superseded 2" ]] || fail "no story link: $out"
+}
+
+# An unregistered linked worktree saves into the main worktree's ledger under its own branch.
+test_linked_worktree_uses_main_ledger() {
+  local repo="$tmp/main-wt" wt="$tmp/side-wt" out
+  new_repo "$repo"
+  git_q -C "$repo" worktree add -b topic "$wt" || fail "worktree add"
+  write_handoff "$tmp/wt.md" "Goal." "1. a [safe]"
+  out="$(save "$tmp/wt.md" "$wt")" || fail "linked worktree: exit $?: $out"
+  [[ "$out" == "saved: handoff 1" ]] || fail "linked worktree: $out"
+  [[ "$(handoffs "$repo" '.[0].branch')" == topic ]] || fail "linked worktree branch"
+  out="$(save "$tmp/wt.md" "$wt")"
+  [[ "$out" == "saved: handoff 2, superseded 1" ]] || fail "linked worktree supersede: $out"
+  out="$("$ENGRAM_BIN" --root "$wt" --read-only handoff || true)"
+  [[ "$(jq -r .error.code <<<"$out")" == unregistered_root ]] || fail "worktree got registered"
 }
 
 # Large newer hand saves push the marked checkpoint past the first list page.
@@ -216,8 +295,9 @@ test_rejection_retries_reduced_then_fails() {
   out="$(save "$tmp/soft.md" "$repo")" || fail "reduced save: $out"
   [[ "$out" == "saved: handoff 1, summary and next steps only after secret_blocked" ]] \
     || fail "reduced line: $out"
-  handoffs "$repo" '.[0] | tojson' | jq -e --arg marker "$MARKER$tmp/soft.md" '
-    .summary == "Goal." and .nextSteps == ["a [safe]"] and .notes == $marker
+  handoffs "$repo" '.[0] | tojson' | jq -e --arg marker "$MARKER$tmp/soft.md" \
+    --arg path "$tmp/soft.md" '
+    .summary == "Goal.\n\nFull handoff: " + $path and .nextSteps == ["a [safe]"] and .notes == $marker
     and (has("completed") or has("openQuestions") | not) and .branch == "main"' >/dev/null \
     || fail "reduced content"
   write_handoff "$tmp/hard.md" "Leaked $fake here." "1. a [safe]"
@@ -232,11 +312,7 @@ test_story() {
   write_handoff "$tmp/story.md" "Goal." "1. a [safe]"
   out="$(ENGRAM_STORY=NOPE save "$tmp/story.md" "$repo")" || fail "unknown story: $out"
   [[ "$out" == *"only after not_found" ]] || fail "unknown story line: $out"
-  "$ENGRAM_BIN" --root "$repo" commit --message story \
-    --expect-head "$("$ENGRAM_BIN" --root "$repo" boot | jq -r .data.snapshot)" >/dev/null <<'EOF'
-[{"type":"ticket.put","id":"E1","kind":"epic","title":"Work"},
- {"type":"ticket.put","id":"S1","kind":"story","epic":"E1","title":"One","status":"todo","priority":1}]
-EOF
+  add_story "$repo"
   ENGRAM_STORY=S1 save "$tmp/story.md" "$repo" >/dev/null || fail "story save"
   [[ "$(handoffs "$repo" '.[0].story')" == S1 ]] || fail "story not linked"
 }
@@ -271,8 +347,11 @@ main() {
   test_skips
   test_mapping
   test_caps_keep_tags_and_utf8
+  test_summary_keeps_path
   test_cut_never_splits_a_word
   test_supersedes_only_marked_same_branch
+  test_supersedes_only_own_session
+  test_linked_worktree_uses_main_ledger
   test_supersede_beyond_first_page
   test_rejection_retries_reduced_then_fails
   test_story

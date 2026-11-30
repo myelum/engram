@@ -1,6 +1,7 @@
 # Maps a handoff markdown file (read with `jq -Rs`) to `engram handoff-save` content fields.
 # The file is data only. Counts and lengths are capped so the injected boot hint stays small and
-# the stored checkpoint fits one default `engram handoff` read. Input: $marker (first notes line).
+# the stored checkpoint fits one default `engram handoff` read. Inputs: $marker (first notes line)
+# and $path (the handoff file).
 
 # CR becomes LF; other control characters (the ledger rejects them) become spaces.
 def clean: gsub("\r\n?"; "\n") | gsub("[\\x00-\\x09\\x0b-\\x1f\u007f-\u009f]"; " ");
@@ -27,6 +28,17 @@ def clip_step:
           elif test("\\[safe\\b"; "i") then " [safe]" else "" end) as $tag
       | (gsub("`?\\[(safe|owner)\\b[^\\]]*\\]`?"; ""; "i") | strip | clip($n - ($tag | length)))
         + $tag
+    end;
+
+# Ends the summary with the handoff file path, both within the 1200-byte cap. The context renderer
+# cuts at 1500 bytes after growing a defused `<` by 2 bytes, so many `<` lower the cap further.
+# A very long path is left to the notes marker line.
+def with_path($file):
+  ("\n\nFull handoff: " + ($file | clean | gsub("\n"; " "))) as $tail
+  | ($tail | utf8bytelength) as $size
+  | if . == "" or $size > 600 then clip(1200)
+    else ([(. + $tail) | scan("<")] | length) as $angles
+      | clip(([[1200, 1490 - 2 * $angles] | min, 700] | max) - $size) + $tail
     end;
 
 # {lowercased level-2 heading: [body lines]}; text before the first heading is dropped.
@@ -67,7 +79,7 @@ def note($title):
 (clean | sections) as $s
 | {
     summary: ($s | section("goal and current state") | join("\n")
-      | gsub("\n{3,}"; "\n\n") | strip | clip(1200)),
+      | gsub("\n{3,}"; "\n\n") | strip | with_path($path)),
     completed: ($s | section("done this session") | items | .[:8] | map(clip(240))),
     nextSteps: ($s | section("next steps") | items | .[:10] | map(clip_step)),
     openQuestions: ($s | section("open questions") | items | .[:6] | map(clip(240))),

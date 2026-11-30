@@ -101,12 +101,13 @@ the session unchanged. It works in interactive and print (`-p`) mode.
 adapter above shows it to the next session. Call it after your harness writes the file:
 
 ```sh
-adapters/lib/engram-handoff.sh <handoff.md> [--cwd DIR] [--session ID] [--token-count N] [--harness NAME]
+adapters/lib/engram-handoff.sh <handoff.md> [--cwd DIR] [--session ID] [--previous-session ID] \
+  [--token-count N] [--harness NAME]
 ```
 
 | Handoff heading | Checkpoint field (kept) |
 | --- | --- |
-| Goal and current state | `summary` (1200 bytes) |
+| Goal and current state | `summary` (1200 bytes, ending with `Full handoff: <path>`) |
 | Done this session | `completed` (8 items) |
 | Next steps | `nextSteps` (10 items; a cut item keeps `[safe]` / `[owner]`) |
 | Open questions for the user | `openQuestions` (6 items) |
@@ -114,13 +115,17 @@ adapters/lib/engram-handoff.sh <handoff.md> [--cwd DIR] [--session ID] [--token-
 
 - The first notes line is `engram-handoff v1 harness=NAME path=/abs/handoff.md`; read that file
   for everything that was cut. Boot shows only the summary and the first 3 next steps.
-- It supersedes only the newest open checkpoint with the same harness marker on the same Git
-  branch. Hand-saved checkpoints are never superseded. A detached HEAD supersedes nothing.
+- It supersedes at most one open checkpoint: the newest with the same harness marker, Git branch
+  and story link (or both none), saved by `--session` or by `--previous-session` (the session this
+  one continued from after a clear). Hand-saved and other sessions' checkpoints stay open, so
+  parallel sessions keep their own. A detached HEAD or no session ID supersedes nothing.
 - `ENGRAM_STORY` links the checkpoint to that story.
 - If engram rejects the content (secret screening, limits, unknown story), it retries once with the
   summary, next steps and marker line, then prints `error: <code>` and exits 1.
-- A missing `engram`, `jq` or `timeout`, an unregistered directory (including an unregistered
-  linked worktree) or a file without a goal section prints `skipped: <reason>` and exits 0.
+- In an unregistered linked worktree it writes to the main worktree's ledger and keeps the
+  worktree's branch (engram records the main worktree's HEAD commit). It never runs `engram init`.
+- A missing `engram`, `jq` or `timeout`, an unregistered directory or a file without a goal section
+  prints `skipped: <reason>` and exits 0.
 - It prints one result line and never the file content.
 
 ## CLI First, MCP Optional

@@ -10,12 +10,14 @@ readonly MAX_FILE_BYTES=262144
 readonly MAX_LIST_PAGES=3
 # Server maximum budgets, so a large stored checkpoint never fails a list read.
 readonly LIST_ARGS=(--read-only handoff --budget 32768 --budget-bytes 262144)
-readonly USAGE='usage: engram-handoff.sh <handoff.md> [--cwd DIR] [--session ID] [--token-count N] [--harness NAME]'
+readonly USAGE='usage: engram-handoff.sh <handoff.md> [--cwd DIR] [--session ID]
+  [--previous-session ID] [--token-count N] [--harness NAME]'
 
 lib_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 engram_bin="${ENGRAM_BIN:-engram}"
 deadline=$((SECONDS + TOTAL_DEADLINE_SECS))
-file="" cwd="$PWD" session="" token_count="" harness="unknown"
+# `cwd` is the session directory; `root` is the directory whose ledger is written.
+file="" cwd="$PWD" root="" session="" previous_session="" token_count="" harness="unknown"
 
 skip() {
   printf 'skipped: %s\n' "$1"
@@ -27,15 +29,20 @@ die() {
   exit "${2:-1}"
 }
 
+# step_limit and main_worktree_of.
+# shellcheck source-path=SCRIPTDIR source=engram-git.sh
+source "$lib_dir/engram-git.sh" 2>/dev/null || die "cannot load engram-git.sh"
+
 parse_args() {
   while (($# > 0)); do
     case "$1" in
       -h | --help) printf '%s\n' "$USAGE" && exit 0 ;;
-      --cwd | --session | --token-count | --harness)
+      --cwd | --session | --previous-session | --token-count | --harness)
         (($# > 1)) || die "$USAGE" 2
         case "$1" in
           --cwd) cwd="$2" ;;
           --session) session="$2" ;;
+          --previous-session) previous_session="$2" ;;
           --token-count) token_count="$2" ;;
           --harness) harness="$2" ;;
         esac
@@ -52,16 +59,18 @@ parse_args() {
   [[ -n "$file" ]] || die "$USAGE" 2
   [[ "$harness" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || die "$USAGE" 2
   [[ "$token_count" =~ ^[0-9]{0,15}$ ]] || die "$USAGE" 2
-  ((${#session} <= 128)) && [[ "$session" != *[[:cntrl:]]* ]] || die "$USAGE" 2
+  local id
+  for id in "$session" "$previous_session"; do
+    ((${#id} <= 128)) && [[ "$id" != *[[:cntrl:]]* ]] || die "$USAGE" 2
+  done
 }
 
-# Runs engram on the session directory within the overall deadline and prints its envelope;
-# prints nothing on timeout.
+# Runs engram on the ledger root within the overall deadline and prints its envelope; prints
+# nothing on timeout.
 call_engram() {
-  local left=$((deadline - SECONDS))
-  ((left > 0)) || return 0
-  timeout "$((left < CALL_TIMEOUT_SECS ? left : CALL_TIMEOUT_SECS))" \
-    "$engram_bin" --root "$cwd" "$@" 2>/dev/null || true
+  local limit
+  limit="$(step_limit "$CALL_TIMEOUT_SECS")" || return 0
+  timeout "$limit" "$engram_bin" --root "$root" "$@" 2>/dev/null || true
 }
 
 # Prints "ok", the envelope's error code, or "no_response".
@@ -72,8 +81,29 @@ status_of() {
   printf '%s' "${code:-no_response}"
 }
 
-# Prints the newest open checkpoint on branch `$1` whose notes start with marker `$2`, if any.
-# Hand-saved checkpoints carry no marker, so they are never returned.
+# Prints the status of a one-item list read on the ledger root.
+probe_root() {
+  status_of "$(call_engram "${LIST_ARGS[@]}" --limit 1 </dev/null)"
+}
+
+# Binds `root` to the session directory, or to its main worktree when the session directory is an
+# unregistered linked worktree. Skips when neither is registered; never runs `engram init`.
+bind_root() {
+  local code pair
+  root="$cwd"
+  code="$(probe_root)"
+  if [[ "$code" == unregistered_root ]] && command -v git >/dev/null 2>&1 \
+    && pair="$(main_worktree_of "$cwd")"; then
+    root="${pair%%$'\n'*}"
+    code="$(probe_root)"
+  fi
+  [[ "$code" != unregistered_root ]] || skip "not a registered engram root"
+  [[ "$code" == ok ]] || die "$code"
+}
+
+# Prints the newest open checkpoint this save replaces: on branch `$1`, notes starting with marker
+# `$2`, the same story link (or both none), and saved by this session or the one it continued
+# from. Hand-saved checkpoints and other sessions' checkpoints are never returned.
 superseded_id() {
   local env id cursor="" page args
   for ((page = 0; page < MAX_LIST_PAGES; page++)); do
@@ -81,9 +111,12 @@ superseded_id() {
     [[ -z "$cursor" ]] || args+=(--cursor "$cursor")
     env="$(call_engram "${args[@]}" </dev/null)"
     [[ "$(status_of "$env")" == ok ]] || return 0
-    id="$(jq -r --arg branch "$1" --arg marker "$2" 'first(.data.items[]
-      | select(.branch == $branch and ((.notes // "") | startswith($marker))) | .handoffId)
-      // empty' <<<"$env")"
+    id="$(jq -r --arg branch "$1" --arg marker "$2" --arg session "$session" \
+      --arg previous "$previous_session" --arg story "${ENGRAM_STORY:-}" 'first(.data.items[]
+      | select(.branch == $branch and ((.notes // "") | startswith($marker))
+        and (.session == $session or ($previous != "" and .session == $previous))
+        and (.story // "") == $story)
+      | .handoffId) // empty' <<<"$env")"
     if [[ -n "$id" ]]; then
       printf '%s' "$id"
       return 0
@@ -142,7 +175,7 @@ metadata() {
 }
 
 main() {
-  local probe code path marker branch content meta previous
+  local path marker branch content meta superseded=""
   parse_args "$@"
   command -v jq >/dev/null 2>&1 || skip "jq not found"
   command -v timeout >/dev/null 2>&1 || skip "timeout not found"
@@ -150,25 +183,23 @@ main() {
   [[ -f "$file" && -r "$file" ]] || die "cannot read the handoff file"
   [[ -d "$cwd" ]] || skip "session directory does not exist"
   cwd="$(cd -- "$cwd" && pwd)"
-
-  probe="$(call_engram "${LIST_ARGS[@]}" --limit 1 </dev/null)"
-  code="$(status_of "$probe")"
-  [[ "$code" != unregistered_root ]] || skip "not a registered engram root"
-  [[ "$code" == ok ]] || die "$code"
+  bind_root
 
   path="$(cd -- "$(dirname -- "$file")" && pwd)/$(basename -- "$file")"
   marker="engram-handoff v1 harness=$harness path="
   content="$(head -c "$MAX_FILE_BYTES" -- "$file" \
-    | jq -Rsc --arg marker "$marker$path" -f "$lib_dir/engram-handoff.jq" 2>/dev/null)" \
+    | jq -Rsc --arg marker "$marker$path" --arg path "$path" \
+      -f "$lib_dir/engram-handoff.jq" 2>/dev/null)" \
     || die "cannot parse the handoff file"
   jq -e '.summary != ""' <<<"$content" >/dev/null || skip "no 'Goal and current state' section"
 
   branch="$(timeout "$GIT_TIMEOUT_SECS" git -C "$cwd" symbolic-ref --quiet --short HEAD \
     2>/dev/null </dev/null)" || branch=""
   meta="$(metadata "$branch")"
-  previous=""
-  [[ -z "$branch" ]] || previous="$(superseded_id "$branch" "$marker")"
-  [[ -z "$previous" ]] || meta="$(jq -c --arg id "$previous" '. + {supersedesId: $id}' <<<"$meta")"
+  [[ -z "$branch" || -z "$session$previous_session" ]] \
+    || superseded="$(superseded_id "$branch" "$marker")"
+  [[ -z "$superseded" ]] \
+    || meta="$(jq -c --arg id "$superseded" '. + {supersedesId: $id}' <<<"$meta")"
 
   save_with_retry "$(jq -c --argjson meta "$meta" '. + $meta' <<<"$content")"
 }
