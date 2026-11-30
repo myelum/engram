@@ -226,6 +226,15 @@ fn verify_cache_tables_healthy(conn: &Connection) -> bool {
     sym_ok && call_ok && fts_ok
 }
 
+/// Why an open-and-check attempt stopped short of a ready handle.
+#[derive(Debug)]
+enum OpenCheckErr {
+    /// Valid SQLite file but wrong app/format/meta or an unusable handle: rebuild.
+    Rebuild,
+    /// A SQLite error to classify via [`open_failure`].
+    Sqlite(rusqlite::Error),
+}
+
 fn open_and_check_handle(
     db_path: &Path,
     project_id: &str,
@@ -238,23 +247,48 @@ fn open_and_check_handle(
     } else {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
     };
-    // Declared before `conn`, so a failed open also closes the connection first.
+    // Declared before the handle, so a failed attempt also closes the connection first.
     let sidecars = (!read_only).then(|| SidecarKeeper::new(db_path));
-    let conn = match Connection::open_with_flags(db_path, flags) {
-        Ok(c) => c,
-        Err(e) => return Ok(open_failure(&e, read_only)),
-    };
+    // A read-only open blocked by missing WAL sidecars retries once after 10 ms, giving a
+    // concurrent writable close time to restore them (`SidecarKeeper`). The block can surface
+    // at open or at the first read, so the whole attempt is retried.
+    let attempt = retry_sidecar_block_once(
+        db_path,
+        read_only,
+        || open_and_check_inner(db_path, project_id, root_id, flags),
+        || std::thread::sleep(Duration::from_millis(10)),
+    );
+    match attempt {
+        Ok(conn) => Ok(CacheOpenResult::Ready(WorktreeCache {
+            conn,
+            db_path: db_path.to_path_buf(),
+            _sidecars: sidecars,
+            _lifecycle_lock: lock_file,
+        })),
+        Err(OpenCheckErr::Rebuild) => Ok(CacheOpenResult::NeedsRebuild),
+        Err(OpenCheckErr::Sqlite(e)) => Ok(open_failure(&e, read_only)),
+    }
+}
+
+/// Opens the handle and runs the first identity reads; any of them can surface a missing-sidecar
+/// block for a read-only WAL connection.
+fn open_and_check_inner(
+    db_path: &Path,
+    project_id: &str,
+    root_id: &str,
+    flags: OpenFlags,
+) -> Result<Connection, OpenCheckErr> {
+    let conn = Connection::open_with_flags(db_path, flags).map_err(OpenCheckErr::Sqlite)?;
     if conn.busy_timeout(Duration::from_millis(0)).is_err() {
-        return Ok(CacheOpenResult::NeedsRebuild);
+        return Err(OpenCheckErr::Rebuild);
     }
-    if let Err(e) = conn.execute_batch("PRAGMA foreign_keys = ON;") {
-        return Ok(open_failure(&e, read_only));
-    }
+    conn.execute_batch("PRAGMA foreign_keys = ON;")
+        .map_err(OpenCheckErr::Sqlite)?;
     let app_id: Result<i32, _> = conn.pragma_query_value(None, "application_id", |r| r.get(0));
     match app_id {
         Ok(id) if id == CACHE_APPLICATION_ID => {}
-        Ok(_) => return Ok(CacheOpenResult::NeedsRebuild),
-        Err(e) => return Ok(open_failure(&e, read_only)),
+        Ok(_) => return Err(OpenCheckErr::Rebuild),
+        Err(e) => return Err(OpenCheckErr::Sqlite(e)),
     }
     let meta_ok: Result<(String, String, i32), _> = conn.query_row(
         "SELECT project_id, root_id, format_version FROM cache_meta WHERE singleton = 1",
@@ -265,16 +299,42 @@ fn open_and_check_handle(
         Ok((pid, rid, fmt))
             if pid == project_id && rid == root_id && fmt == CACHE_FORMAT_VERSION =>
         {
-            Ok(CacheOpenResult::Ready(WorktreeCache {
-                conn,
-                db_path: db_path.to_path_buf(),
-                _sidecars: sidecars,
-                _lifecycle_lock: lock_file,
-            }))
+            Ok(conn)
         }
-        Ok(_) => Ok(CacheOpenResult::NeedsRebuild),
-        Err(e) => Ok(open_failure(&e, read_only)),
+        Ok(_) => Err(OpenCheckErr::Rebuild),
+        Err(e) => Err(OpenCheckErr::Sqlite(e)),
     }
+}
+
+/// Runs `attempt` once; on a read-only missing-sidecar block, runs `wait` (production: a 10 ms
+/// sleep so a concurrent writable close can restore the sidecars) and retries exactly once.
+fn retry_sidecar_block_once<T>(
+    db_path: &Path,
+    read_only: bool,
+    mut attempt: impl FnMut() -> Result<T, OpenCheckErr>,
+    wait: impl FnOnce(),
+) -> Result<T, OpenCheckErr> {
+    let first = attempt();
+    if read_only
+        && let Err(OpenCheckErr::Sqlite(e)) = &first
+        && is_missing_sidecar_block(e, db_path)
+    {
+        wait();
+        return attempt();
+    }
+    first
+}
+
+/// True when the error is `SQLITE_CANTOPEN`/`SQLITE_READONLY_*` and a WAL sidecar is absent.
+fn is_missing_sidecar_block(err: &rusqlite::Error, db_path: &Path) -> bool {
+    use rusqlite::ErrorCode::{CannotOpen, ReadOnly};
+    if !matches!(err.sqlite_error_code(), Some(CannotOpen | ReadOnly)) {
+        return false;
+    }
+    ["-wal", "-shm"].iter().any(|suffix| {
+        let sidecar = PathBuf::from(format!("{}{}", db_path.to_string_lossy(), suffix));
+        !sidecar.exists()
+    })
 }
 
 /// Maps a failed open or first read: contention is `Busy`; a read-only open blocked by the
@@ -340,4 +400,163 @@ fn open_cache_lock_file(lock_path: &Path, read_only: bool) -> Result<File, Domai
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening cache.lock"))?;
     verify_private_path(lock_path, false)?;
     Ok(file)
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "unit test fixture setup"
+)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    /// A `SQLITE_CANTOPEN` failure wrapped as the open-check error (a missing-sidecar block).
+    fn cantopen() -> OpenCheckErr {
+        OpenCheckErr::Sqlite(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+            None,
+        ))
+    }
+
+    fn sidecar(db: &Path, suffix: &str) -> PathBuf {
+        PathBuf::from(format!("{}{}", db.to_string_lossy(), suffix))
+    }
+
+    fn temp_db() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = tmp.path().join("cache.db");
+        fs::write(&db, b"").unwrap();
+        (tmp, db)
+    }
+
+    #[test]
+    fn retry_restores_sidecars_then_succeeds_on_second_attempt() {
+        let (_tmp, db) = temp_db();
+        let attempts = Cell::new(0_u32);
+        let waits = Cell::new(0_u32);
+        let wait_db = db.clone();
+        let res = retry_sidecar_block_once(
+            &db,
+            true,
+            || {
+                attempts.set(attempts.get() + 1);
+                if attempts.get() == 1 {
+                    Err(cantopen())
+                } else {
+                    Ok(7_u32)
+                }
+            },
+            || {
+                waits.set(waits.get() + 1);
+                fs::write(sidecar(&wait_db, "-wal"), b"").unwrap();
+                fs::write(sidecar(&wait_db, "-shm"), b"").unwrap();
+            },
+        );
+        assert_eq!(res.unwrap(), 7);
+        assert_eq!(attempts.get(), 2, "must attempt exactly twice");
+        assert_eq!(waits.get(), 1, "wait must run once");
+        assert!(sidecar(&db, "-wal").exists() && sidecar(&db, "-shm").exists());
+    }
+
+    #[test]
+    fn no_retry_for_other_sqlite_error() {
+        let (_tmp, db) = temp_db();
+        let attempts = Cell::new(0_u32);
+        let waits = Cell::new(0_u32);
+        let res: Result<u32, OpenCheckErr> = retry_sidecar_block_once(
+            &db,
+            true,
+            || {
+                attempts.set(attempts.get() + 1);
+                Err(OpenCheckErr::Sqlite(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                    None,
+                )))
+            },
+            || waits.set(waits.get() + 1),
+        );
+        assert!(res.is_err());
+        assert_eq!(attempts.get(), 1);
+        assert_eq!(waits.get(), 0);
+    }
+
+    #[test]
+    fn no_retry_for_rebuild_error() {
+        let (_tmp, db) = temp_db();
+        let attempts = Cell::new(0_u32);
+        let waits = Cell::new(0_u32);
+        let res: Result<u32, OpenCheckErr> = retry_sidecar_block_once(
+            &db,
+            true,
+            || {
+                attempts.set(attempts.get() + 1);
+                Err(OpenCheckErr::Rebuild)
+            },
+            || waits.set(waits.get() + 1),
+        );
+        assert!(matches!(res, Err(OpenCheckErr::Rebuild)));
+        assert_eq!(attempts.get(), 1);
+        assert_eq!(waits.get(), 0);
+    }
+
+    #[test]
+    fn no_retry_when_sidecars_present() {
+        let (_tmp, db) = temp_db();
+        fs::write(sidecar(&db, "-wal"), b"").unwrap();
+        fs::write(sidecar(&db, "-shm"), b"").unwrap();
+        let attempts = Cell::new(0_u32);
+        let waits = Cell::new(0_u32);
+        let res: Result<u32, OpenCheckErr> = retry_sidecar_block_once(
+            &db,
+            true,
+            || {
+                attempts.set(attempts.get() + 1);
+                Err(cantopen())
+            },
+            || waits.set(waits.get() + 1),
+        );
+        assert!(res.is_err());
+        assert_eq!(attempts.get(), 1);
+        assert_eq!(waits.get(), 0);
+    }
+
+    #[test]
+    fn no_retry_for_read_write_open() {
+        let (_tmp, db) = temp_db();
+        let attempts = Cell::new(0_u32);
+        let waits = Cell::new(0_u32);
+        let res: Result<u32, OpenCheckErr> = retry_sidecar_block_once(
+            &db,
+            false,
+            || {
+                attempts.set(attempts.get() + 1);
+                Err(cantopen())
+            },
+            || waits.set(waits.get() + 1),
+        );
+        assert!(res.is_err());
+        assert_eq!(attempts.get(), 1);
+        assert_eq!(waits.get(), 0);
+    }
+
+    #[test]
+    fn never_retries_more_than_once() {
+        let (_tmp, db) = temp_db();
+        let attempts = Cell::new(0_u32);
+        let waits = Cell::new(0_u32);
+        let res: Result<u32, OpenCheckErr> = retry_sidecar_block_once(
+            &db,
+            true,
+            || {
+                attempts.set(attempts.get() + 1);
+                Err(cantopen())
+            },
+            || waits.set(waits.get() + 1), // restores nothing
+        );
+        assert!(res.is_err());
+        assert_eq!(attempts.get(), 2, "exactly one retry, never more");
+        assert_eq!(waits.get(), 1);
+    }
 }
