@@ -391,6 +391,7 @@ pub fn cmd_mcp(root_arg: Option<&Path>, allow_cache_refresh: bool, allow_write: 
     let caps = Capabilities {
         allow_cache_refresh,
         allow_write,
+        operator: false,
     };
     let opened = resolve_bound_paths(root_arg)
         .and_then(|paths| AppDispatcher::open(paths, caps, Arc::new(SystemClock)));

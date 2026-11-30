@@ -47,19 +47,9 @@ fn run_cli(root: &Path, data: &Path, args: &[&str], stdin_bytes: Option<&[u8]>) 
     (parsed, code)
 }
 
-fn v16_op_fixtures() -> [(&'static str, Value, bool); 9] {
+fn v16_op_fixtures() -> [(&'static str, Value, bool); 7] {
     let rev_hex = "a".repeat(64);
     [
-        ("settings", json!({}), false),
-        (
-            "settings_set",
-            json!({
-                "requestId": REQ_UUID,
-                "key": "agentWrites",
-                "value": "provisional"
-            }),
-            true,
-        ),
         ("review", json!({ "limit": 50 }), false),
         (
             "match",

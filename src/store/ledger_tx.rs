@@ -343,7 +343,9 @@ pub(crate) fn insert_snapshot_row(
     Ok(())
 }
 
-/// Checks `requests` table for an existing idempotency receipt.
+/// Checks `requests` table for an existing idempotency receipt. A `request_id` consumed by a
+/// `policy` change lives only in `activity_events` (no receipt), so it is also rejected here to
+/// keep one ID from naming two different mutations (`ARCHITECTURE.md:170`).
 pub fn lookup_request_receipt(
     conn: &Connection,
     request_id: &str,
@@ -358,6 +360,22 @@ pub fn lookup_request_receipt(
         .optional()
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed reading requests receipt"))?;
     let Some((stored_digest, receipt_json)) = existing else {
+        let policy_used: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM activity_events WHERE kind = 'policy' AND request_id = ?1",
+                params![request_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| {
+                DomainError::new(ErrorCode::IoError, "failed reading policy activity event")
+            })?;
+        if policy_used.is_some() {
+            return Err(DomainError::new(
+                ErrorCode::IdempotencyMismatch,
+                "requestId was already used with a different mutation payload",
+            ));
+        }
         return Ok(None);
     };
     if stored_digest.as_slice() != expected_digest.as_slice() {
