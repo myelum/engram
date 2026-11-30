@@ -124,6 +124,9 @@ pub struct ErrorDetails {
     pub holder: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
+    /// Short human recovery hint (v1.6; ≤ 200 UTF-8 bytes, errors only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 impl ErrorDetails {
@@ -135,6 +138,7 @@ impl ErrorDetails {
             && self.needed_bytes.is_none()
             && self.holder.is_none()
             && self.expires_at.is_none()
+            && self.hint.is_none()
     }
 }
 

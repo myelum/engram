@@ -10,6 +10,7 @@ use crate::contract::{
 use crate::transport::cli_args::{
     CliClaimState, CliInspectKind, CliInspectView, CliLeaseMode, CliMemStatus, Command,
 };
+use crate::transport::cli_hints::story_flag_error;
 use crate::transport::cli_ops::{
     new_uuid_v4, parse_cli_handoff_checks, read_bounded_notes_file, read_bounded_notes_stdin,
     read_commit_changes_stdin, read_handoff_save_stdin,
@@ -140,6 +141,7 @@ fn map_ledger_read_cmd(command: Command) -> Result<OperationV1, DomainError> {
 }
 
 /// `recall` searches code symbols, or with `--memories` the ledger (the `memory_search` op).
+/// Without a query, `recall --path P` is the outline of P (v1.6 FR1).
 fn map_recall_cmd(command: Command) -> Result<OperationV1, DomainError> {
     let Command::Recall {
         query_pos,
@@ -150,6 +152,7 @@ fn map_recall_cmd(command: Command) -> Result<OperationV1, DomainError> {
         cursor,
         memories,
         kind,
+        story,
     } = command
     else {
         return Err(DomainError::new(
@@ -157,7 +160,18 @@ fn map_recall_cmd(command: Command) -> Result<OperationV1, DomainError> {
             "unexpected command",
         ));
     };
-    let query = query_pos.or(query_flag).unwrap_or_default();
+    if let Some(id) = story.as_deref() {
+        return Err(story_flag_error(id));
+    }
+    let Some(query) = query_pos.or(query_flag) else {
+        // clap requires --path here: a query-less recall without it never reaches this point.
+        return Ok(OperationV1::Outline(OutlineArgs {
+            path: path.unwrap_or_default(),
+            include_calls,
+            limit,
+            cursor,
+        }));
+    };
     Ok(if memories {
         // clap rejects `--path` and `--include-calls` here, so neither can be dropped silently.
         OperationV1::MemorySearch(MemorySearchArgs {
@@ -189,12 +203,18 @@ fn map_source_and_write_cmd(command: Command) -> Result<OperationV1, DomainError
             include_calls,
             limit,
             cursor,
-        } => Ok(OperationV1::Outline(OutlineArgs {
-            path: path_pos.or(path_flag).unwrap_or_default(),
-            include_calls,
-            limit,
-            cursor,
-        })),
+            story,
+        } => {
+            if let Some(id) = story.as_deref() {
+                return Err(story_flag_error(id));
+            }
+            Ok(OperationV1::Outline(OutlineArgs {
+                path: path_pos.or(path_flag).unwrap_or_default(),
+                include_calls,
+                limit,
+                cursor,
+            }))
+        }
         Command::Index {
             path_pos,
             path_flag,
@@ -344,19 +364,24 @@ fn map_release_and_inspect_cmd(command: Command) -> Result<OperationV1, DomainEr
         })),
         Command::Inspect {
             kind,
-            id,
+            id_pos,
+            id_flag,
             snapshot,
             verify_evidence,
             view,
         } => Ok(OperationV1::Inspect(InspectArgs {
             snapshot,
-            kind: match kind {
+            // A ticket-only view must not fail validation on a memory attempt (FR1 fix).
+            kind: match kind.unwrap_or(match view {
+                CliInspectView::Story => CliInspectKind::Ticket,
+                CliInspectView::Default => CliInspectKind::Memory,
+            }) {
                 CliInspectKind::Memory => InspectKind::Memory,
                 CliInspectKind::Ticket | CliInspectKind::Story | CliInspectKind::Epic => {
                     InspectKind::Ticket
                 }
             },
-            id,
+            id: id_pos.or(id_flag).unwrap_or_default(),
             verify_evidence,
             view: match view {
                 CliInspectView::Default => InspectView::Default,

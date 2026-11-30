@@ -7,11 +7,12 @@ use clap::Parser;
 use clap::error::ErrorKind;
 
 use crate::contract::{
-    DomainError, ErrorCode, RequestBudget, RequestV1, WIRE_VERSION, decode_and_validate_request,
-    validate_request,
+    DomainError, ErrorCode, OperationV1, RequestBudget, RequestV1, WIRE_VERSION,
+    decode_and_validate_request, resolve_budget, validate_request,
 };
 use crate::transport::cli_admin::{admin_help, is_bare, rewrite_argv};
-use crate::transport::cli_args::{Cli, Command};
+use crate::transport::cli_args::{Cli, CliInspectView, Command};
+use crate::transport::cli_hints;
 use crate::transport::cli_map::command_to_operation;
 use crate::transport::cli_ops::{
     cmd_backup, cmd_check, cmd_init, cmd_mcp, cmd_migrate, cmd_restore, cmd_revoke, cmd_status,
@@ -23,11 +24,11 @@ use crate::transport::cli_remember::cmd_remember;
 pub fn run() -> ExitCode {
     let (argv, via_admin) = rewrite_argv(std::env::args_os().collect());
     let lists_admin = via_admin && is_bare(&argv);
-    match Cli::try_parse_from(argv) {
+    match Cli::try_parse_from(argv.iter().cloned()) {
         Ok(cli) => run_command(cli, via_admin),
         // Parsing first keeps bad global values an error for `engram admin` too.
         Err(err) if lists_admin && only_lacks_command(err.kind()) => print_admin_help(),
-        Err(err) => report_parse_outcome(&err),
+        Err(err) => report_parse_outcome(&err, &argv),
     }
 }
 
@@ -49,7 +50,7 @@ fn print_admin_help() -> ExitCode {
 }
 
 /// Prints `--help` / `--version` as clap renders them; every other failure is `invalid_input`.
-fn report_parse_outcome(err: &clap::Error) -> ExitCode {
+fn report_parse_outcome(err: &clap::Error, argv: &[std::ffi::OsString]) -> ExitCode {
     if matches!(
         err.kind(),
         ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
@@ -57,10 +58,11 @@ fn report_parse_outcome(err: &clap::Error) -> ExitCode {
         let _ = err.print();
         return ExitCode::SUCCESS;
     }
-    emit_domain_error(&DomainError::new(
-        ErrorCode::InvalidInput,
+    cli_hints::emit_parse_error(
         format_cli_parse_error(err),
-    ))
+        cli_hints::missing_arg_hint(err),
+        argv,
+    )
 }
 
 /// `_via_admin` records the `engram admin` prefix; no command depends on it yet.
@@ -128,22 +130,9 @@ fn run_command(cli: Cli, _via_admin: bool) -> ExitCode {
     }
 }
 
+/// Keeps the whole clap text, sanitized and capped (v1.6 FR1); secrets fall back to a fixed line.
 fn format_cli_parse_error(err: &clap::Error) -> String {
-    let raw = err.to_string();
-    let first = raw
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .map_or("invalid CLI arguments", str::trim);
-    let clean: String = first
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(160)
-        .collect();
-    if clean.is_empty() || crate::contract::detect_secret(&clean).is_some() {
-        "invalid CLI arguments".to_owned()
-    } else {
-        clean
-    }
+    cli_hints::shape_parse_text(&err.to_string())
 }
 
 fn reject_ro_or<F: FnOnce() -> ExitCode>(read_only: bool, f: F) -> ExitCode {
@@ -163,10 +152,26 @@ fn run_v1_request_command(
     read_only: bool,
     command: Command,
 ) -> ExitCode {
+    // Hints decorate named CLI verbs only; `request` stays a byte-exact wire passthrough.
+    let named = !matches!(command, Command::Request);
+    // Kind-less inspect falls back memory→ticket only when the first attempt is memory;
+    // a ticket-only view goes straight to the ticket attempt (mapped in cli_map).
+    let inspect_auto = named
+        && matches!(
+            command,
+            Command::Inspect {
+                kind: None,
+                view: CliInspectView::Default,
+                ..
+            }
+        );
     let req = match build_request_v1(command, budget_tokens, budget_bytes) {
         Ok(r) => r,
         Err(err) => return emit_domain_error(&err),
     };
+    let budget = resolve_budget(budget_tokens, budget_bytes, req.op.budget_profile()).ok();
+    let outline = named && matches!(req.op, OperationV1::Outline(_));
+    let inspect_retry = inspect_auto.then(|| cli_hints::ticket_retry(&req));
     let paths = match resolve_bound_paths(root) {
         Ok(p) => p,
         Err(err) => return emit_domain_error(&err),
@@ -175,7 +180,22 @@ fn run_v1_request_command(
         Ok(d) => d,
         Err(err) => return emit_domain_error(&err),
     };
-    let res = dispatcher.dispatch(req);
+    let mut res = dispatcher.dispatch(req);
+    if let Some(retry) = inspect_retry
+        && cli_hints::is_memory_not_found(&res.json_with_lf)
+    {
+        res = dispatcher.dispatch(retry);
+        if cli_hints::is_ticket_not_found(&res.json_with_lf) {
+            res.json_with_lf = cli_hints::with_hint(
+                res.json_with_lf,
+                cli_hints::NO_MEMORY_OR_TICKET_HINT,
+                budget,
+            );
+        }
+    }
+    if outline && !res.ok {
+        res.json_with_lf = cli_hints::outline_path_hint(res.json_with_lf, budget);
+    }
     if write_stdout(&res.json_with_lf).is_err() {
         return ExitCode::from(ErrorCode::IoError.exit_code());
     }
