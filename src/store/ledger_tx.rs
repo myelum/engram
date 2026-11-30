@@ -10,9 +10,8 @@ use crate::contract::{
 };
 use crate::core::activity::validate_fenced_release;
 use crate::core::ledger::{SnapshotPreimage, hash_changes, hash_snapshot};
-use crate::store::activity_store::{
-    delete_claim_head_tx, load_claim_head_tx, revoke_ineligible_claims_tx,
-};
+use crate::store::activity_store::{delete_claim_head_tx, load_claim_head_tx};
+use crate::store::claim_rules::{explain_lease_lost_tx, revoke_ineligible_claims_tx};
 /// Write channel passed to [`execute_commit_tx`]; re-exported for app-level commits (capture).
 pub(crate) use crate::store::commit_v16::CommitPolicy;
 use crate::store::commit_v16::enforce_rollback_pin_policy;
@@ -74,7 +73,8 @@ pub(crate) fn execute_commit_tx(
     if let Some(rc) = &args.release_claim {
         let claim_id: i64 = rc.claim_id.parse().unwrap_or(0);
         let live = load_claim_head_tx(tx, epoch, &rc.story)?;
-        validate_fenced_release(live.as_ref(), claim_id, &rc.run, now_secs)?;
+        validate_fenced_release(live.as_ref(), claim_id, &rc.run, now_secs)
+            .map_err(|e| explain_lease_lost_tx(tx, epoch, &rc.story, claim_id, &rc.run, e))?;
     }
 
     let mut applied = apply_commit_changes(tx, &head, &args.changes, now_secs, policy)?;

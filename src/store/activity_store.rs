@@ -1,25 +1,23 @@
 //! SQLite write transactions for fenced live leases (`claim`, `heartbeat`, `release`,
 //! and operator `revoke`).
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::contract::{
     CanonicalValue, ClaimArgs, ClaimData, DomainError, EffectiveBudget, ErrorCode, HeartbeatArgs,
-    HeartbeatData, LeaseMode, ReleaseArgs, ReleaseData, StoryStatus, TicketKind, canonical_obj,
-    format_utc_timestamp, parse_positive_decimal_id,
+    HeartbeatData, LeaseMode, ReleaseArgs, ReleaseData, canonical_obj, format_utc_timestamp,
+    parse_positive_decimal_id,
 };
 use crate::core::activity::{
     ClaimDecision, HeartbeatDecision, LiveClaimRow, evaluate_claim_acquisition, evaluate_heartbeat,
     validate_fenced_release,
 };
 use crate::core::ledger::hash_domain;
+use crate::store::claim_rules::{explain_lease_lost_tx, verify_story_claimable_at_head};
 use crate::store::ledger::{
     LedgerStore, enforce_storage_cap, load_current_epoch_tx, load_head_snapshot_tx,
     lookup_request_receipt, preflight_envelope, save_request_receipt, verify_receipt_fits,
 };
-use crate::store::ledger_sets::{IdSetKind, load_id_set_map, load_ticket_rev};
 
 /// Reads the live `claim_heads` row for `(epoch, story)` inside a transaction.
 pub fn load_claim_head_tx(
@@ -150,7 +148,8 @@ impl LedgerStore {
                 args.beat_seq,
                 args.model.as_deref(),
                 now_secs,
-            )?;
+            )
+            .map_err(|e| explain_lease_lost_tx(tx, epoch, &args.story, claim_id, &args.run, e))?;
             if !matches!(decision, HeartbeatDecision::ReplayWithoutExtend { .. }) {
                 enforce_storage_cap(tx, &ledger_path)?;
             }
@@ -161,7 +160,8 @@ impl LedgerStore {
                 args.beat_seq,
                 now_secs,
                 decision,
-            )?;
+            )
+            .map_err(|e| explain_lease_lost_tx(tx, epoch, &args.story, claim_id, &args.run, e))?;
             let data = HeartbeatData {
                 claim_id: args.claim_id.clone(),
                 beat_seq: args.beat_seq,
@@ -197,10 +197,18 @@ impl LedgerStore {
 
             let epoch = load_current_epoch_tx(tx)?;
             let existing = load_claim_head_tx(tx, epoch, &args.story)?;
-            validate_fenced_release(existing.as_ref(), claim_id, &args.run, now_secs)?;
+            validate_fenced_release(existing.as_ref(), claim_id, &args.run, now_secs)
+                .map_err(|e| explain_lease_lost_tx(tx, epoch, &args.story, claim_id, &args.run, e))?;
             let head = load_head_snapshot_tx(tx)?;
             let Some(row) = existing else {
-                return Err(DomainError::new(ErrorCode::LeaseLost, "claim missing"));
+                return Err(explain_lease_lost_tx(
+                    tx,
+                    epoch,
+                    &args.story,
+                    claim_id,
+                    &args.run,
+                    DomainError::new(ErrorCode::LeaseLost, "claim missing"),
+                ));
             };
 
             tx.execute(
@@ -472,49 +480,6 @@ fn apply_heartbeat_decision_tx(
     }
 }
 
-fn verify_story_claimable_at_head(
-    conn: &Connection,
-    head: &crate::store::ledger::SnapshotHeader,
-    story_id: &str,
-) -> Result<(), DomainError> {
-    let (ticket_map, _) = load_id_set_map(conn, IdSetKind::Ticket, &head.ticket_set)?;
-    let rev = ticket_map
-        .get(story_id)
-        .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "story does not exist at HEAD"))?;
-    let t = load_ticket_rev(conn, rev)?.record;
-    if t.kind != TicketKind::Story {
-        return Err(DomainError::new(
-            ErrorCode::InvalidTransition,
-            "target ticket is an epic, not a claimable story",
-        ));
-    }
-    if t.status == Some(StoryStatus::Done) {
-        return Err(DomainError::new(
-            ErrorCode::InvalidTransition,
-            "done story cannot be claimed",
-        ));
-    }
-    let blocked: Option<i64> = conn
-        .query_row(
-            "SELECT 1 FROM blocked_stories WHERE ticket_set = ?1 AND edge_set = ?2 AND story = ?3",
-            params![
-                head.ticket_set.as_slice(),
-                head.edge_set.as_slice(),
-                story_id
-            ],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|e| crate::store::map_sqlite_read_err(&e, "failed checking blocked status"))?;
-    if blocked.is_some() {
-        return Err(DomainError::new(
-            ErrorCode::InvalidTransition,
-            "story is blocked by unsatisfied prerequisites",
-        ));
-    }
-    Ok(())
-}
-
 /// Decodes one row from `claim_heads` into a `LiveClaimRow`.
 pub(crate) fn decode_claim_row(
     r: &rusqlite::Row<'_>,
@@ -551,80 +516,4 @@ pub(crate) fn decode_claim_row(
             last_beat_model,
         })
     })())
-}
-
-/// Revokes any remaining live claims whose stories became archived, done, or blocked after commit.
-pub fn revoke_ineligible_claims_tx(
-    tx: &Transaction<'_>,
-    epoch: i64,
-    snap_hash: &[u8; 32],
-    now_secs: i64,
-    tickets: &BTreeMap<String, crate::core::tickets::TicketRecord>,
-    blocked_stories: &BTreeSet<String>,
-) -> Result<u32, DomainError> {
-    let mut to_revoke = Vec::new();
-    {
-        let mut stmt = tx
-            .prepare(
-                "SELECT story, claim_id, run, turn, session, harness, model, worktree, last_heartbeat_at, beat_seq
-                 FROM claim_heads WHERE epoch = ?1",
-            )
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed scanning claims"))?;
-        let rows = stmt
-            .query_map(params![epoch], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, String>(7)?,
-                    r.get::<_, i64>(8)?,
-                    r.get::<_, i64>(9)?,
-                ))
-            })
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed querying claims"))?;
-        for row in rows {
-            let item =
-                row.map_err(|_| DomainError::new(ErrorCode::IoError, "claim decode failed"))?;
-            let eligible = tickets.get(&item.0).is_some_and(|t| {
-                t.kind == TicketKind::Story
-                    && t.status != Some(StoryStatus::Done)
-                    && !blocked_stories.contains(&item.0)
-            });
-            if !eligible {
-                to_revoke.push(item);
-            }
-        }
-    }
-    let revoked_count = u32::try_from(to_revoke.len()).unwrap_or(u32::MAX);
-    for (story, claim_id, run, turn, session, harness, model, worktree, last_hb, beat_seq) in
-        to_revoke
-    {
-        tx.execute(
-            "INSERT INTO activity_events (
-                kind, at, snapshot, story, epoch, claim_id, run, turn, session, harness, model, worktree, last_heartbeat_at, beat_count
-             ) VALUES ('revoked', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-            params![
-                now_secs,
-                snap_hash.as_slice(),
-                story,
-                epoch,
-                claim_id,
-                run,
-                turn,
-                session,
-                harness,
-                model,
-                worktree,
-                last_hb,
-                beat_seq,
-            ],
-        )
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed recording revoked event"))?;
-        delete_claim_head_tx(tx, epoch, &story)?;
-    }
-    Ok(revoked_count)
 }
