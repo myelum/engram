@@ -6,7 +6,7 @@
 
 One Rust binary. One auditable SQLite Merkle ledger (`engram.db`) and one disposable per-worktree code index (`cache.db`). No embeddings, no vector DB, no account, no cloud service, and no background daemon.
 
-**v1.4.0 shipped** · [Live showcase & benchmarks](https://engram.erzago.duckdns.org/) · [Benchmark report](docs/BENCHMARK-REPORT.md) · [Architecture](docs/ARCHITECTURE.md)
+**v1.5.0 shipped** · [Live showcase & benchmarks](https://engram.erzago.duckdns.org/) · [Benchmark report](docs/BENCHMARK-REPORT.md) · [Architecture](docs/ARCHITECTURE.md)
 
 ---
 
@@ -169,15 +169,15 @@ codex mcp add engram -- engram mcp --allow-cache-refresh
 
 What started as a weekend experiment to stop agents from forgetting yesterday’s decisions is now our daily memory layer:
 
-- **Shipped (`v1.0` → `v1.4`):** Merkle-verified SQLite ledger, cooling boot packets, fenced multi-agent leases, `gix` + `tree-sitter` live symbol index, `engram resume` drift & check staleness, path-scoped invariants (`scopePaths`), `engram brief` subagent packets, and a live telemetry showcase.
-- **Next (`v1.5+`):**
+- **Shipped (`v1.0` → `v1.5`):** Merkle-verified SQLite ledger, cooling boot packets, fenced multi-agent leases, `gix` + `tree-sitter` live symbol index, `engram resume` drift & check staleness, path-scoped invariants (`scopePaths`), `engram brief` subagent packets, MCP that works with current clients, a session-start context hook, sub-word symbol search, and a live telemetry showcase.
+- **Next (`v1.6+`):**
   - **Explicit cross-repo links** — declare concrete contracts between repositories (*"this client depends on that API schema"*) while keeping each repo’s ledger and permissions independent.
   - **Executable proof hooks** — tie verification records directly to commands, exit codes, and platform matrices (`Linux pass, Windows untested`) so stale checks surface automatically.
   - **Native Windows & macOS runtime verification** — close the remaining untested platform edge cases on real hardware.
   - **Richer multi-harness orchestration** — tighter adapters for parallel workers sharing one ledger across branches and models.
 
 <details>
-<summary><code>HEAD -> ?</code> · <em>After v1.5…</em></summary>
+<summary><code>HEAD -> ?</code> · <em>After v1.6…</em></summary>
 
 > First we taught coding agents how to remember. Then we taught them how to notice when reality drifted behind their back.  
 > **Who knows what we will do after.** *(Probably still in Rust, still local-first, and still allergic to unnecessary daemons.)*
