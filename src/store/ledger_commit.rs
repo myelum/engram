@@ -287,8 +287,8 @@ fn apply_single_change(
         | ChangeOp::MemoryArchive { .. }
         | ChangeOp::MemoryRestore { .. } => apply_memory_lifecycle(tx, op, now_secs, st),
         ChangeOp::MemoryPin { .. } => apply_memory_pin(tx, op, now_secs, st),
-        ChangeOp::MemoryOutcomeOp { .. } => apply_memory_outcome(),
-        ChangeOp::MemoryPromote { .. } => apply_memory_promote(),
+        ChangeOp::MemoryOutcomeOp { .. } => apply_memory_outcome(tx, op, st),
+        ChangeOp::MemoryPromote { .. } => apply_memory_promote(tx, op, st),
         ChangeOp::TicketPut { .. } => {
             let mut view = TicketMutView {
                 ticket_rev_map: st.ticket_rev_map,
