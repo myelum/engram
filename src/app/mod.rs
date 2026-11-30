@@ -14,8 +14,8 @@ use std::sync::Arc;
 use jiff::Timestamp;
 
 use crate::contract::{
-    CanonicalValue, DomainError, EffectiveBudget, ErrorCode, OperationV1, RequestV1, canonical_obj,
-    fixed_budget_floor_error, format_error_envelope, resolve_budget,
+    CanonicalValue, DomainError, EffectiveBudget, ErrorCode, EvidenceRef, OperationV1, RequestV1,
+    canonical_obj, fixed_budget_floor_error, format_error_envelope, resolve_budget,
 };
 use crate::core::ledger::{
     hash_commit_request, hash_domain, hash_handoff_save_request, hash_rollback_request,
@@ -155,6 +155,22 @@ impl AppDispatcher {
         &self.source
     }
 
+    /// Resolves `remember --anchor PATH#SYMBOL[@LINE]` parts to verified span evidence (RM1).
+    pub fn resolve_anchor(
+        &self,
+        path: &str,
+        symbol: &str,
+        line: Option<u32>,
+    ) -> Result<EvidenceRef, DomainError> {
+        self.source.span_for(
+            path,
+            symbol,
+            line,
+            self.caps.allow_cache_refresh,
+            self.clock.now_utc_secs(),
+        )
+    }
+
     /// Reads the live HEAD snapshot lowercase SHA-256 hex digest from the ledger.
     pub fn head_hash(&self) -> Result<String, DomainError> {
         self.ledger()?.head_hash()
@@ -282,7 +298,7 @@ impl AppDispatcher {
                     &a,
                     now_fn(),
                     budget,
-                    |ev| source.verify_evidence(&ev.path, &ev.blob).into(),
+                    |ev| source.probe_evidence(ev),
                     |p| crate::core::predicate::evaluate(p, &facts),
                 )
             }
