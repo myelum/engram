@@ -58,7 +58,8 @@ the ground and ramp as hex.
 
 ## Data
 
-- Every number comes from `lib/benchmark-data.ts`, `lib/coding-benchmark-data.ts` or `/api/overview`.
+- Every number comes from `lib/benchmark-data.ts`, `lib/coding-benchmark-data.ts`,
+  `lib/release-benchmark-data.ts` (checked against the report by its test) or `/api/overview`.
 - Token comparisons use tiles (1 dot = 1 token), zero-based, equal widths.
 - Tokens against time is a scatter with the Pareto frontier. Engram versions are an ordinal
   orange ramp; baselines are neutral, with their own shapes and direct labels.
