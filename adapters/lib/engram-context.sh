@@ -16,85 +16,118 @@ lib_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 engram_bin="${ENGRAM_BIN:-engram}"
 deadline=$((SECONDS + TOTAL_DEADLINE_SECS))
 story=""
+engram_log_payload=""
+log_harness="${ENGRAM_HARNESS:-unknown}"
+boot_env=""
+boot_reason=""
+
+# Optional hook logger (OP5); missing logger must never alter hook output.
+# shellcheck source-path=SCRIPTDIR source=engram-log.sh
+source "$lib_dir/engram-log.sh" 2>/dev/null || true
+
+log_hook_run() {
+  declare -F engram_log_hook >/dev/null 2>&1 \
+    && engram_log_hook "$log_harness" "SessionStart:context" "$1" "$2" "$3" "$4" || true
+}
 
 emit_empty() {
+  log_hook_run 0 "${1:-error:unknown}" "none" ""
   printf '{}\n'
   exit 0
 }
 
 # step_limit and main_worktree_of.
 # shellcheck source-path=SCRIPTDIR source=engram-git.sh
-source "$lib_dir/engram-git.sh" 2>/dev/null || emit_empty
+source "$lib_dir/engram-git.sh" 2>/dev/null || emit_empty "error:missing_helper"
 
-# Runs one read-only boot at `$1` with token budget `$2`; prints the envelope (may be ok:false)
-# or nothing once the deadline has passed.
+# Runs one read-only boot at `$1` with token budget `$2`; populates `boot_env` and `boot_reason`.
 run_boot() {
-  local limit args
-  limit="$(step_limit "$BOOT_TIMEOUT_SECS")" || return 0
+  local limit args rc=0
+  boot_env=""
+  boot_reason=""
+  if ! limit="$(step_limit "$BOOT_TIMEOUT_SECS")"; then boot_reason="timeout"; return 1; fi
   args=(--root "$1" --read-only boot --budget "$2")
   [[ -z "$story" ]] || args+=(--story "$story")
-  timeout "$limit" "$engram_bin" "${args[@]}" 2>/dev/null </dev/null || true
+  boot_env="$(timeout "$limit" "$engram_bin" "${args[@]}" 2>/dev/null </dev/null)" || rc=$?
+  if ((rc == 124 || rc == 137)); then boot_env=""; boot_reason="timeout"; return 1; fi
+  if [[ -z "$boot_env" ]]; then boot_reason="error:exit_${rc}"; return 1; fi
 }
 
 # Boots `$1`, retrying once with neededTokens (<= MAX_RETRY_TOKENS) when pins do not fit.
 boot_with_retry() {
-  local root="$1" env code needed
-  env="$(run_boot "$root" "$BUDGET_TOKENS")"
-  code="$(jq -r 'if .ok == false then .error.code // "" else "" end' <<<"$env" 2>/dev/null)" \
-    || return 1
+  local root="$1" code needed
+  run_boot "$root" "$BUDGET_TOKENS" || return 1
+  code="$(jq -r 'if .ok == false then .error.code // "" else "" end' <<<"$boot_env" 2>/dev/null)" \
+    || { boot_reason="error:invalid_json"; return 1; }
   if [[ "$code" == "pins_over_budget" || "$code" == "budget_too_small" ]]; then
-    needed="$(jq -r '.error.details.neededTokens // 0' <<<"$env" 2>/dev/null)" || return 1
-    [[ "$needed" =~ ^[0-9]{1,9}$ ]] || return 1
-    if ((needed <= BUDGET_TOKENS)); then return 1; fi
+    needed="$(jq -r '.error.details.neededTokens // 0' <<<"$boot_env" 2>/dev/null)" \
+      || { boot_reason="error:$code"; return 1; }
+    if [[ ! "$needed" =~ ^[0-9]{1,9}$ ]] || ((needed <= BUDGET_TOKENS)); then
+      boot_reason="error:$code"
+      return 1
+    fi
     if ((needed > MAX_RETRY_TOKENS)); then needed="$MAX_RETRY_TOKENS"; fi
-    env="$(run_boot "$root" "$needed")"
+    run_boot "$root" "$needed" || return 1
   fi
-  printf '%s' "$env"
+}
+
+# Logs a non-empty rendered context packet (only invoked when `ENGRAM_CMDLOG=on`).
+log_rendered_context() {
+  local meta bytes truncation ids
+  meta="$(printf '%s\n%s\n' "$1" "$2" | jq -sr '
+    .[0] as $env | .[1] as $out | ($out.hookSpecificOutput.additionalContext // "") as $ctx
+    | (if ($ctx | test("(^|\n)\\[context adapter cut this block at [0-9]+ bytes\\](\n|$)")) then "block_cap"
+       elif $env.truncated == true then "boot_budget" else "none" end) as $trunc
+    | ([$env.data.hot // [] | .[] | .id | select(type == "string" and length > 0)
+        | select($trunc != "block_cap" or ($ctx | contains("- " + (gsub("[\r\n]+"; " ")) + " [")))][:64]
+       | join(",")) as $ids
+    | [($ctx | utf8bytelength | tostring), $trunc, $ids] | join("\n")' 2>/dev/null || true)"
+  { IFS= read -r bytes || true; IFS= read -r truncation || true; IFS= read -r ids || true; } <<<"$meta"
+  log_hook_run "${bytes:-0}" "" "${truncation:-none}" "${ids:-}"
 }
 
 main() {
-  local payload cwd env code note="" pair main_root top harness="" handoff_start=""
+  local payload cwd code note="" pair main_root top harness="" handoff_start="" out reason
   while (($# > 0)); do
     case "$1" in
-      --harness)
-        (($# > 1)) || break
-        harness="$2"
-        shift 2
-        ;;
+      --harness) (($# > 1)) || break; harness="$2"; shift 2 ;;
       *) shift ;;
     esac
   done
+  log_harness="${harness:-${ENGRAM_HARNESS:-unknown}}"
   payload="$(head -c "$MAX_STDIN_BYTES" || true)"
-  [[ "${ENGRAM_CONTEXT:-}" != "off" ]] || emit_empty
-  command -v jq >/dev/null 2>&1 || emit_empty
-  command -v timeout >/dev/null 2>&1 || emit_empty
-  command -v "$engram_bin" >/dev/null 2>&1 || emit_empty
+  engram_log_payload="$payload"
+  [[ "${ENGRAM_CONTEXT:-}" != "off" ]] || emit_empty "off"
+  command -v jq >/dev/null 2>&1 || emit_empty "no_jq"
+  command -v timeout >/dev/null 2>&1 || emit_empty "no_binary"
+  command -v "$engram_bin" >/dev/null 2>&1 || emit_empty "no_binary"
 
-  cwd="$(jq -r '.cwd // "" | strings' <<<"$payload" 2>/dev/null)" || emit_empty
+  cwd="$(jq -r '.cwd // "" | strings' <<<"$payload" 2>/dev/null)" || emit_empty "error:bad_stdin"
   [[ -n "$cwd" ]] || cwd="$PWD"
-  [[ -d "$cwd" ]] || emit_empty
+  [[ -d "$cwd" ]] || emit_empty "error:bad_cwd"
+  [[ ! "${ENGRAM_STORY:-}" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || story="$ENGRAM_STORY"
+  if [[ "$harness" == "claude-code" && "${ENGRAM_HANDOFF_START:-}" == "on" ]]; then handoff_start="on"; fi
 
-  if [[ "${ENGRAM_STORY:-}" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
-    story="$ENGRAM_STORY"
-  fi
-  if [[ "$harness" == "claude-code" && "${ENGRAM_HANDOFF_START:-}" == "on" ]]; then
-    handoff_start="on"
-  fi
-
-  env="$(boot_with_retry "$cwd")" || emit_empty
-  code="$(jq -r '.error.code // ""' <<<"$env" 2>/dev/null)" || emit_empty
-  if [[ "$code" == "unregistered_root" ]] && command -v git >/dev/null 2>&1; then
-    pair="$(main_worktree_of "$cwd")" || emit_empty
+  boot_with_retry "$cwd" || emit_empty "$boot_reason"
+  code="$(jq -r '.error.code // ""' <<<"$boot_env" 2>/dev/null)" || emit_empty "error:invalid_json"
+  if [[ "$code" == "unregistered_root" ]]; then
+    command -v git >/dev/null 2>&1 || emit_empty "unregistered"
+    pair="$(main_worktree_of "$cwd")" || { ((SECONDS >= deadline)) && emit_empty "timeout"; emit_empty "unregistered"; }
     main_root="${pair%%$'\n'*}"
     top="${pair#*$'\n'}"
-    env="$(boot_with_retry "$main_root")" || emit_empty
+    boot_with_retry "$main_root" || emit_empty "$boot_reason"
     note="This worktree is not registered; run \`engram init --root $top\` before using recall/outline/remember here. Notes below come from the shared ledger of $main_root."
   fi
 
-  jq -ce 'select(.ok == true and (.data | type) == "object")' <<<"$env" >/dev/null 2>&1 || emit_empty
-  jq -c --arg note "$note" --arg handoff_start "$handoff_start" \
-    --argjson max_bytes "$MAX_BLOCK_BYTES" \
-    -f "$lib_dir/engram-context.jq" <<<"$env" 2>/dev/null || emit_empty
+  if ! jq -ce 'select(.ok == true and (.data | type) == "object")' <<<"$boot_env" >/dev/null 2>&1; then
+    reason="$(declare -F engram_log_classify_error >/dev/null 2>&1 && engram_log_classify_error "$boot_env" || printf 'error:unknown')"
+    emit_empty "$reason"
+  fi
+  out="$(jq -c --arg note "$note" --arg handoff_start "$handoff_start" --argjson max_bytes "$MAX_BLOCK_BYTES" \
+    -f "$lib_dir/engram-context.jq" <<<"$boot_env" 2>/dev/null)" || emit_empty "error:render"
+  [[ "$out" != "{}" ]] || emit_empty "no_data"
+  [[ "${ENGRAM_CMDLOG:-}" != "on" ]] || log_rendered_context "$boot_env" "$out"
+  printf '%s\n' "$out"
 }
 
 main "$@"
