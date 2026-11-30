@@ -108,6 +108,7 @@ fn generate_memory_id(kind: MemoryKind) -> String {
         MemoryKind::Invariant => "INV",
         MemoryKind::Blocker => "BLK",
         MemoryKind::File => "FILE",
+        MemoryKind::DeadEnd => "DE",
     };
     let raw = Uuid::new_v4().simple().to_string();
     format!("{prefix}-{}", &raw[..8])

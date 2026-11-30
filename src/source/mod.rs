@@ -156,6 +156,9 @@ impl SourceEngine {
             path: read.path_key,
             symbol: Some(format!("L{start_line}-L{end_line}")),
             blob,
+            first_line: None,
+            last_line: None,
+            span_hash: None,
         })
     }
 

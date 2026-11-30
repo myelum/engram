@@ -262,3 +262,44 @@ pub fn validate_limit_with_default(
     }
     Ok(val)
 }
+
+/// Maximum allowed 1-based line number in an evidence span (`v1.6`).
+pub const MAX_EVIDENCE_LINE: u32 = 1_000_000;
+
+/// Validates optional evidence line-span bounds (`1 <= first <= last <= 1_000_000`) and `spanHash`.
+pub fn validate_evidence_span(
+    first_line: Option<u32>,
+    last_line: Option<u32>,
+    span_hash: Option<&str>,
+) -> Result<(), DomainError> {
+    match (first_line, last_line) {
+        (None, None) => {
+            if span_hash.is_some() {
+                return Err(DomainError::new(
+                    ErrorCode::InvalidInput,
+                    "evidence.spanHash requires firstLine and lastLine",
+                ));
+            }
+        }
+        (Some(first), Some(last)) => {
+            if first == 0 || first > last || last > MAX_EVIDENCE_LINE {
+                return Err(DomainError::new(
+                    ErrorCode::InvalidInput,
+                    format!(
+                        "evidence line span must satisfy 1 <= firstLine <= lastLine <= {MAX_EVIDENCE_LINE}"
+                    ),
+                ));
+            }
+            if let Some(hash) = span_hash {
+                validate_sha256_hex(hash, "evidence.spanHash")?;
+            }
+        }
+        _ => {
+            return Err(DomainError::new(
+                ErrorCode::InvalidInput,
+                "evidence.firstLine and evidence.lastLine must both be set or both omitted",
+            ));
+        }
+    }
+    Ok(())
+}
