@@ -21,13 +21,9 @@ emit_empty() {
   exit 0
 }
 
-# Prints the smaller of step limit `$1` and the whole seconds left before the hook deadline;
-# fails when no time is left, so the hook never runs past about TOTAL_DEADLINE_SECS.
-step_limit() {
-  local left=$((deadline - SECONDS))
-  ((left > 0)) || return 1
-  printf '%s' "$((left < $1 ? left : $1))"
-}
+# step_limit and main_worktree_of.
+# shellcheck source-path=SCRIPTDIR source=engram-git.sh
+source "$lib_dir/engram-git.sh" 2>/dev/null || emit_empty
 
 # Runs one read-only boot at `$1` with token budget `$2`; prints the envelope (may be ok:false)
 # or nothing once the deadline has passed.
@@ -52,28 +48,6 @@ boot_with_retry() {
     env="$(run_boot "$root" "$needed")"
   fi
   printf '%s' "$env"
-}
-
-# Absolute git path query (`--git-dir`, `--git-common-dir`, `--show-toplevel`) for `$1`.
-git_path() {
-  local limit
-  limit="$(step_limit "$GIT_TIMEOUT_SECS")" || return 1
-  timeout "$limit" git -C "$1" rev-parse --path-format=absolute "$2" 2>/dev/null </dev/null
-}
-
-# Prints the main worktree of `$1` when `$1` is a linked worktree of the same repository.
-main_worktree_of() {
-  local dir="$1" git_dir common top main limit
-  git_dir="$(git_path "$dir" --git-dir)" || return 1
-  common="$(git_path "$dir" --git-common-dir)" || return 1
-  top="$(git_path "$dir" --show-toplevel)" || return 1
-  [[ -n "$common" && "$git_dir" != "$common" ]] || return 1
-  limit="$(step_limit "$GIT_TIMEOUT_SECS")" || return 1
-  main="$(timeout "$limit" git -C "$dir" worktree list --porcelain 2>/dev/null </dev/null \
-    | sed -n '1s/^worktree //p')" || return 1
-  [[ -n "$main" && -d "$main" && "$main" != "$top" ]] || return 1
-  [[ "$(git_path "$main" --git-common-dir)" == "$common" ]] || return 1
-  printf '%s\n%s\n' "$main" "$top"
 }
 
 main() {

@@ -13,15 +13,15 @@ use uuid::Uuid;
 use crate::app::{AppDispatcher, Capabilities, Clock, SystemClock};
 use crate::contract::{
     ChangeOp, CheckOutcome, DomainError, EnvelopeOk, ErrorCode, HandoffCheck, HandoffSaveArgs,
-    MAX_INPUT_BYTES, WIRE_VERSION, canonical_to_serde_value, encode_envelope_with_lf,
+    MAX_INPUT_BYTES, OperationV1, WIRE_VERSION, canonical_to_serde_value, encode_envelope_with_lf,
     format_error_envelope, limits, parse_positive_decimal_id, parse_strict_json,
 };
 use crate::source::git::inspect_git_worktree;
 use crate::store::ledger::LedgerStore;
 use crate::store::migrations::{run_operator_migrate, run_operator_restore};
 use crate::store::{
-    ProjectPaths, build_project_paths, compute_project_key, compute_root_id, resolve_data_dir,
-    resolve_registered_root,
+    ProjectPaths, build_project_paths, compute_project_key, compute_root_id, is_data_dir_read_only,
+    resolve_data_dir, resolve_registered_root,
 };
 use crate::transport::mcp::{McpBinding, run_stdio_loop};
 
@@ -208,6 +208,28 @@ pub fn resolve_bound_paths(explicit_root: Option<&Path>) -> Result<ProjectPaths,
     resolve_registered_root(&data_dir, &target)
 }
 
+/// Opens the dispatcher. A read op on a read-only data directory falls back to read-only
+/// capabilities, as if `--read-only` were passed; writes and cache refresh keep failing.
+pub fn open_dispatcher(
+    paths: ProjectPaths,
+    read_only: bool,
+    op: &OperationV1,
+) -> Result<AppDispatcher, DomainError> {
+    if read_only {
+        return AppDispatcher::open(paths, Capabilities::read_only(), Arc::new(SystemClock));
+    }
+    match AppDispatcher::open(paths.clone(), Capabilities::full(), Arc::new(SystemClock)) {
+        Err(err)
+            if is_data_dir_read_only(&err)
+                && !op.requires_write()
+                && !op.requires_cache_refresh() =>
+        {
+            AppDispatcher::open(paths, Capabilities::read_only(), Arc::new(SystemClock))
+        }
+        other => other,
+    }
+}
+
 /// Operator `engram init [--root DIR]`.
 pub fn cmd_init(root_arg: Option<PathBuf>) -> ExitCode {
     let res = (|| -> Result<serde_json::Value, DomainError> {
@@ -250,7 +272,13 @@ pub fn cmd_init(root_arg: Option<PathBuf>) -> ExitCode {
 pub fn cmd_status(root_arg: Option<&Path>, read_only: bool) -> ExitCode {
     let res = (|| -> Result<serde_json::Value, DomainError> {
         let paths = resolve_bound_paths(root_arg)?;
-        let store = LedgerStore::open_with_mode(paths, read_only)?;
+        // A read-only data directory implies --read-only for this read command.
+        let store = match LedgerStore::open_with_mode(paths.clone(), read_only) {
+            Err(err) if !read_only && is_data_dir_read_only(&err) => {
+                LedgerStore::open_with_mode(paths, true)?
+            }
+            other => other?,
+        };
         let st = store.status(SystemClock.now_utc_secs())?;
         serde_json::to_value(st)
             .map_err(|_| DomainError::new(ErrorCode::InternalError, "status serialize failed"))
