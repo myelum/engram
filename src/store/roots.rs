@@ -70,7 +70,7 @@ where
 {
     ensure_private_dir(data_dir)?;
     let lock_path = data_dir.join("roots.lock");
-    let lock_file = open_lock_file(&lock_path)?;
+    let lock_file = open_lock_file(&lock_path, false)?;
     lock_file
         .lock()
         .map_err(|_| DomainError::new(ErrorCode::Busy, "failed acquiring root registry lock"))?;
