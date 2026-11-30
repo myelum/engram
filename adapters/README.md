@@ -83,6 +83,25 @@ The timeout covers the worst case with room to spare: the hook has one overall d
 time that is left, and the hook prints `{}` once the deadline passes.
 Codex may require you to trust the new hook before it runs.
 
+Enable it in Pi by symlinking the extension (`pi/engram-context.ts`) into Pi's extension
+directory; it resolves the shared script through the symlink:
+
+```sh
+ln -s /path/to/engram/adapters/pi/engram-context.ts ~/.pi/agent/extensions/engram-context.ts
+```
+
+On the first prompt of a session it adds the same text as a hidden custom message
+(`customType: "engram-context"`), once per session; a resumed session that already holds it gets
+no second copy. Unregistered directories, `ENGRAM_CONTEXT=off`, script failure and timeout leave
+the session unchanged. It works in interactive and print (`-p`) mode.
+
+## CLI First, MCP Optional
+
+The CLI plus these adapters is the recommended integration for any harness with a shell. MCP is
+optional, for clients without one. Over MCP, Pi used several times more prompt tokens for the same
+work, and a long-running MCP server keeps serving the old binary after an upgrade until it
+restarts. The repository therefore ships no `.mcp.json`; opt in as shown below.
+
 ## MCP Setup
 
 `engram mcp` binds the registered root that contains its working directory (or `--root DIR`). In an
@@ -95,7 +114,7 @@ codex mcp add engram -- engram mcp --allow-cache-refresh
 pi mcp add engram -- engram mcp --allow-cache-refresh
 ```
 
-Or commit a per-project `.mcp.json`:
+Or add a per-project `.mcp.json`:
 
 ```json
 {
