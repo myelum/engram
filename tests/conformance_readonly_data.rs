@@ -314,6 +314,141 @@ fn read_only_boot_works_right_after_each_writable_command() {
     assert_sandboxed_boot(&fx.root, &fresh, "first init");
 }
 
+fn worktree_cache_db(data: &Path) -> PathBuf {
+    let worktrees = project_dir(data).join("worktrees");
+    fs::read_dir(worktrees)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join("cache.db")
+}
+
+fn remove_cache_sidecars(data: &Path) {
+    let db = worktree_cache_db(data);
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar = db.clone().into_os_string();
+        sidecar.push(suffix);
+        if Path::new(&sidecar).exists() {
+            fs::remove_file(sidecar).unwrap();
+        }
+    }
+}
+
+/// Freezes the data dir and runs `--read-only recall`, as a sandboxed agent does after a write.
+fn assert_sandboxed_recall(fx: &Fixture, after: &str) {
+    let _frozen = Frozen::new(&fx.data);
+    let (v, rc) = run_cli(
+        &fx.root,
+        &fx.data,
+        &["--read-only", "recall", "lantern_probe"],
+    );
+    assert_eq!(rc, 0, "read-only recall failed after `{after}`: {v}");
+    assert_eq!(
+        v["data"]["items"][0]["name"], "lantern_probe",
+        "read-only recall found nothing after `{after}`: {v}"
+    );
+}
+
+#[test]
+fn read_only_recall_works_right_after_each_writable_cache_command() {
+    let fx = fixture();
+    // The fixture ends with a writable `index`. No read-only open on the writable directory
+    // happens between a writable command and the sandboxed recall.
+    assert_sandboxed_recall(&fx, "index");
+    let writes: [&[&str]; 5] = [
+        &["index", "--all"],
+        &["index", "--path", "src/lib.rs"],
+        &["recall", "lantern_probe"],
+        &["recall", "lantern_probe", "--path", "src/lib.rs"],
+        &["outline", "src/lib.rs"],
+    ];
+    for args in writes {
+        let (v, rc) = run_cli(&fx.root, &fx.data, args);
+        assert_eq!(rc, 0, "{args:?}: {v}");
+        assert_sandboxed_recall(&fx, &args.join(" "));
+    }
+
+    // A writable command that has to create the cache from nothing.
+    for first in [&["recall", "lantern_probe"][..], &["index"][..]] {
+        fs::remove_dir_all(worktree_cache_db(&fx.data).parent().unwrap()).unwrap();
+        let (v, rc) = run_cli(&fx.root, &fx.data, first);
+        assert_eq!(rc, 0, "{first:?}: {v}");
+        assert_sandboxed_recall(&fx, &format!("cache created by {first:?}"));
+    }
+
+    // A writable command that has to replace a damaged cache.
+    fs::write(worktree_cache_db(&fx.data), b"not a database").unwrap();
+    let (v, rc) = run_cli(&fx.root, &fx.data, &["index"]);
+    assert_eq!(rc, 0, "{v}");
+    // Check before `Frozen`, which resets modes when it drops.
+    for name in ["cache.db-wal", "cache.db-shm"] {
+        let path = worktree_cache_db(&fx.data).with_file_name(name);
+        let mode = fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{name}");
+    }
+    assert_sandboxed_recall(&fx, "rebuild of a damaged cache");
+}
+
+#[test]
+fn read_only_recall_reports_an_unreadable_cache_instead_of_an_empty_success() {
+    let fx = fixture();
+    // As a writer killed between closing the cache and restoring the sidecars would leave it.
+    remove_cache_sidecars(&fx.data);
+    let before = tree(&fx.data);
+    {
+        let _frozen = Frozen::new(&fx.data);
+        // Without --read-only the CLI falls back to read-only and must say the same.
+        for args in [
+            &["--read-only", "recall", "lantern_probe"][..],
+            &["recall", "lantern_probe"][..],
+        ] {
+            let (v, rc) = run_cli(&fx.root, &fx.data, args);
+            assert_ne!(rc, 0, "unreadable cache returned success: {v}");
+            assert_eq!(v["error"]["code"], "io_error", "{v}");
+            let msg = v["error"]["message"].as_str().unwrap();
+            assert!(
+                msg.contains("cache.db") && msg.contains("engram index"),
+                "{v}"
+            );
+        }
+        // Path-scoped reads need no cache: they still answer from the live file.
+        for args in [
+            &["--read-only", "outline", "src/lib.rs"][..],
+            &[
+                "--read-only",
+                "recall",
+                "lantern_probe",
+                "--path",
+                "src/lib.rs",
+            ][..],
+        ] {
+            let (v, rc) = run_cli(&fx.root, &fx.data, args);
+            assert_eq!(rc, 0, "{args:?}: {v}");
+            assert_eq!(v["data"]["items"][0]["name"], "lantern_probe", "{v}");
+        }
+    }
+    assert_eq!(before, tree(&fx.data), "read-only runs created files");
+
+    // The advised command repairs it.
+    let (v, rc) = run_cli(&fx.root, &fx.data, &["index"]);
+    assert_eq!(rc, 0, "{v}");
+    assert_sandboxed_recall(&fx, "index after missing sidecars");
+
+    // Read-only mode never bypasses a missing lifecycle lock, and says so.
+    fs::remove_file(worktree_cache_db(&fx.data).with_file_name("cache.lock")).unwrap();
+    let _frozen = Frozen::new(&fx.data);
+    let (v, rc) = run_cli(
+        &fx.root,
+        &fx.data,
+        &["--read-only", "recall", "lantern_probe"],
+    );
+    assert_ne!(rc, 0, "unreadable cache returned success: {v}");
+    let msg = v["error"]["message"].as_str().unwrap();
+    assert!(msg.contains("cache.lock"), "{v}");
+}
+
 #[test]
 fn restore_leaves_private_wal_sidecars_beside_the_restored_ledger() {
     let fx = fixture();

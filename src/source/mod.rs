@@ -359,7 +359,7 @@ impl SourceEngine {
                 skipped.busy += 1;
                 return Ok(None);
             }
-            CacheOpenResult::NeedsRebuild => return Ok(None),
+            CacheOpenResult::NeedsRebuild | CacheOpenResult::Unreadable(_) => return Ok(None),
         };
         if let Ok(Some(rows)) = cache.list_verified_file_symbols(
             &read.path_key,
@@ -436,6 +436,7 @@ impl SourceEngine {
                 ErrorCode::Busy,
                 "worktree cache is busy; retry index shortly",
             )),
+            CacheOpenResult::Unreadable(err) => Err(err),
         }
     }
 
@@ -447,6 +448,7 @@ impl SourceEngine {
             false,
         )? {
             CacheOpenResult::Ready(c) => Ok(c),
+            CacheOpenResult::Unreadable(err) => Err(err),
             CacheOpenResult::Busy => Err(DomainError::new(
                 ErrorCode::Busy,
                 "worktree cache is busy with another operation",
@@ -457,6 +459,7 @@ impl SourceEngine {
                 &self.root_id,
             )? {
                 CacheOpenResult::Ready(c) => Ok(c),
+                CacheOpenResult::Unreadable(err) => Err(err),
                 CacheOpenResult::Busy | CacheOpenResult::NeedsRebuild => Err(DomainError::new(
                     ErrorCode::Busy,
                     "worktree cache is busy; retry index shortly",
@@ -476,8 +479,6 @@ impl SourceEngine {
             &self.root_id,
             !allow_cache_refresh,
         )? {
-            CacheOpenResult::Ready(c) => Ok(CacheOpenResult::Ready(c)),
-            CacheOpenResult::Busy => Ok(CacheOpenResult::Busy),
             CacheOpenResult::NeedsRebuild if allow_cache_refresh => {
                 WorktreeCache::open_or_rebuild_quiesced(
                     &self.cache_db_path,
@@ -485,7 +486,7 @@ impl SourceEngine {
                     &self.root_id,
                 )
             }
-            CacheOpenResult::NeedsRebuild => Ok(CacheOpenResult::NeedsRebuild),
+            other => Ok(other),
         }
     }
 }
