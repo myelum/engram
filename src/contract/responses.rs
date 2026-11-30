@@ -102,6 +102,12 @@ pub struct MemorySearchData {
     pub snapshot: String,
     pub items: Vec<MemorySearchItem>,
     pub next_cursor: Option<String>,
+    /// True when a zero-hit literal page was answered by the labeled relaxed retry (FR2b).
+    #[serde(skip_serializing_if = "is_false")]
+    pub relaxed: bool,
+    /// Space-joined relaxed retry terms; present only on relaxed pages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relaxed_query: Option<String>,
 }
 
 /// Item in `decay` response.
