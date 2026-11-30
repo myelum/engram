@@ -7,6 +7,7 @@ use std::path::Path;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use crate::contract::{DomainError, ErrorCode};
+use crate::core::ident::identifier_parts_text;
 use crate::store::cache::{
     CachedFileRow, CachedSymbolRow, MAX_CACHE_DISK_BYTES, MAX_CACHE_PAYLOAD_BYTES, WorktreeCache,
     is_sqlite_busy,
@@ -289,8 +290,8 @@ fn insert_file_symbols_tx(
 ) -> Result<(), DomainError> {
     let mut ins_decl = tx
         .prepare_cached(
-            "INSERT INTO symbols (file_id, kind, name, enclosing_symbol, signature, first_line, last_line, ordinal)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO symbols (file_id, kind, name, parts, enclosing_symbol, signature, first_line, last_line, ordinal)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed preparing symbol insert"))?;
     let mut ins_call = tx
@@ -320,6 +321,7 @@ fn insert_file_symbols_tx(
                     file_id,
                     sym.kind,
                     sym.name,
+                    identifier_parts_text(&sym.name),
                     sym.enclosing_symbol,
                     sym.signature,
                     sym.first_line,

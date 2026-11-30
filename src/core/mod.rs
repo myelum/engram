@@ -4,6 +4,7 @@ pub mod activity;
 pub mod boot;
 pub mod brief;
 pub mod heat;
+pub mod ident;
 pub mod ledger;
 pub mod resume;
 pub mod tickets;
