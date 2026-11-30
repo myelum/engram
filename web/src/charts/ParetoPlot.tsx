@@ -55,14 +55,14 @@ function QuadrantName({ box, narrow }: { readonly box: Box; readonly narrow: boo
   const x = box.x + (narrow ? 6 : 8);
   return narrow ? (
     <text className="quadrant-name" x={x} y={box.y + 14}>
-      Below median
+      At or below
       <tspan x={x} dy={15}>
-        on both
+        median on both
       </tspan>
     </text>
   ) : (
     <text className="quadrant-name" x={x} y={box.y + 14}>
-      Below median on both
+      At or below median on both
     </text>
   );
 }

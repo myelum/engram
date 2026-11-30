@@ -234,7 +234,7 @@ function captionSpot(
   markers: readonly Box[],
   lines: readonly Box[],
 ): Box {
-  const [width, height] = frame.width < 560 ? [90, 36] : [144, 22];
+  const [width, height] = frame.width < 560 ? [94, 36] : [162, 22];
   const right = Math.max(quadrant.x, quadrant.x + quadrant.width - width);
   const bottom = quadrant.y + quadrant.height - height;
   const spots = [bottom, quadrant.y]

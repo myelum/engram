@@ -399,6 +399,23 @@ Three suites, three repeats each: `resume` (3 tasks, strict grader, 120 s), `dis
 | coding · DeepSeek | 314,590 (6/6) | 220,413 (6/6) | 150,578 (6/6) | 152,534 (5/6) |
 | coding · Qwen | 385,441 (5/6) | 252,349 (4/6) | 256,310 (6/6) | 215,694 (5/6) |
 
+Coding medians over passing runs only, because a timed-out run shipped no fix. Arms that passed every run keep the all-runs figures.
+
+| Models | Arm | Pass | Prompt tokens | Wall |
+| --- | --- | ---: | ---: | ---: |
+| both | scratch | 11/12 | 340,282 | 160.6 s |
+| both | handoff | 10/12 | 225,025 | 116.8 s |
+| both | engram 1.4.0 | 12/12 | 200,681 | 131.4 s |
+| both | engram 1.5.0 | 10/12 | 194,737 | 104.2 s |
+| DeepSeek | scratch | 6/6 | 314,590 | 108.0 s |
+| DeepSeek | handoff | 6/6 | 220,413 | 85.2 s |
+| DeepSeek | engram 1.4.0 | 6/6 | 150,578 | 69.8 s |
+| DeepSeek | engram 1.5.0 | 5/6 | 191,734 | 74.0 s |
+| Qwen | scratch | 5/6 | 340,282 | 211.3 s |
+| Qwen | handoff | 4/6 | 225,025 | 149.7 s |
+| Qwen | engram 1.4.0 | 6/6 | 256,310 | 209.9 s |
+| Qwen | engram 1.5.0 | 5/6 | 197,740 | 139.0 s |
+
 ### 11.3 What the numbers show
 
 - **Resume:** 1.5.0 passed 18/18 and used about half the prompt tokens of both the written handoff and a fresh start.

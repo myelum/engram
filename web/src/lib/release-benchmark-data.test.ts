@@ -134,13 +134,46 @@ describe("per-model release data", () => {
 });
 
 describe("readings", () => {
-  // Raw medians are 16.68 s and 16.45 s; rounding each first would give 0.3 s.
-  it("derives the resume time gap from the raw medians", () => {
-    expect(RELEASE_READINGS.resume).toContain("written handoff finished 0.2 s sooner");
+  // Quoting the rounded rows avoids a second rounding that a reader cannot reproduce.
+  it("quotes the resume times exactly as the rows under it show them", () => {
+    const shown = (arm: ReleaseArm) =>
+      releaseModelResults("resume")
+        .find((row) => row.model === "deepseek" && row.arm === arm)
+        ?.wallSeconds.toFixed(1);
+    expect(RELEASE_READINGS.resume).toContain(
+      `written handoff finished sooner: ${shown("handoff")} s against ${shown("engram")} s.`,
+    );
   });
 });
 
+/** "qwen scratch 5/6 340282 211.3" for every row of the passing-run table in section 11.2. */
+async function reportPassingRows(): Promise<string[]> {
+  const text = await Bun.file(REPORT).text();
+  const section = text.split("### 11.2")[1]?.split("### 11.3")[0] ?? "";
+  return section
+    .split("\n")
+    .filter((line) => /^\| (both|DeepSeek|Qwen) \|/.test(line))
+    .map((line) => {
+      const [view = "", arm = "", pass = "", tokens = "", wall = ""] = line
+        .split("|")
+        .slice(1, -1)
+        .map((cell) => cell.trim());
+      const key = REPORT_ARMS[arm];
+      return `${view.toLowerCase()} ${key} ${pass} ${tokens.replaceAll(",", "")} ${Number.parseFloat(wall)}`;
+    })
+    .sort();
+}
+
 describe("passing-run coding data", () => {
+  it("matches the passing-run table of report section 11.2", async () => {
+    const rows = (["both", "deepseek", "qwen"] as const).flatMap((view) =>
+      passingCodingResults(view).map(
+        (r) => `${view} ${r.arm} ${r.passed}/${r.runs} ${r.tokens} ${r.wallSeconds}`,
+      ),
+    );
+    expect(await reportPassingRows()).toEqual(rows.sort());
+  });
+
   // Medians of the passing runs in the isolated runs.jsonl (2026-11-30).
   it("pins tokens and wall time for each view and arm", () => {
     const rows = (["both", "deepseek", "qwen"] as const).flatMap((view) =>
