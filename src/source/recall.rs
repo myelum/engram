@@ -78,6 +78,8 @@ impl SourceEngine {
                 skipped.needs_index += 1;
                 return empty_partial_recall(skipped, budget);
             }
+            // An empty success would read as "no such symbol".
+            CacheOpenResult::Unreadable(err) => return Err(err),
         };
 
         let mut discovery_exhausted = false;
