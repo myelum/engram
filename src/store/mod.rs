@@ -34,6 +34,9 @@ pub use self::roots::{
 };
 use crate::contract::{DomainError, ErrorCode};
 
+/// Message prefix of [`data_dir_read_only_error`].
+const DATA_DIR_READ_ONLY: &str = "engram data directory is read-only";
+
 /// Default local ledger storage cap (512 MiB, with 32 MiB reserved WAL headroom).
 pub const DEFAULT_LEDGER_STORAGE_CAP_BYTES: u64 = 512 * 1024 * 1024;
 /// Reserved headroom inside the storage cap for WAL/checkpoint writes.
@@ -394,8 +397,9 @@ pub struct MaintenanceLockGuard {
 
 impl MaintenanceLockGuard {
     /// Acquires a non-blocking shared lock; returns `Busy` if an exclusive maintenance op is active.
-    pub fn acquire_shared(lock_path: &Path) -> Result<Self, DomainError> {
-        let file = open_lock_file(lock_path)?;
+    /// `read_only` opens an existing lock file without write access and never creates it.
+    pub fn acquire_shared(lock_path: &Path, read_only: bool) -> Result<Self, DomainError> {
+        let file = open_lock_file(lock_path, read_only)?;
         file.try_lock_shared().map_err(|_| {
             DomainError::new(
                 ErrorCode::Busy,
@@ -407,7 +411,7 @@ impl MaintenanceLockGuard {
 
     /// Acquires a non-blocking exclusive lock for `migrate`; fails with `Busy` if clients are open.
     pub fn acquire_exclusive(lock_path: &Path) -> Result<Self, DomainError> {
-        let file = open_lock_file(lock_path)?;
+        let file = open_lock_file(lock_path, false)?;
         file.try_lock().map_err(|_| {
             DomainError::new(
                 ErrorCode::Busy,
@@ -418,19 +422,55 @@ impl MaintenanceLockGuard {
     }
 }
 
-pub(crate) fn open_lock_file(lock_path: &Path) -> Result<File, DomainError> {
+/// Opens a lock file; read-write mode creates it (`0600`), read-only mode needs it to exist.
+pub(crate) fn open_lock_file(lock_path: &Path, read_only: bool) -> Result<File, DomainError> {
     let mut opts = OpenOptions::new();
-    opts.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+    opts.read(true);
+    if !read_only {
+        opts.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
     }
     let file = opts
         .open(lock_path)
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed to open maintenance lock"))?;
+        .map_err(|e| lock_open_error(&e, read_only))?;
     verify_private_path(lock_path, false)?;
     Ok(file)
+}
+
+fn lock_open_error(err: &std::io::Error, read_only: bool) -> DomainError {
+    use std::io::ErrorKind;
+    match err.kind() {
+        ErrorKind::NotFound if read_only => DomainError::new(
+            ErrorCode::IoError,
+            "maintenance.lock is missing and --read-only never creates it; \
+             run one engram command with a writable data directory first",
+        ),
+        ErrorKind::ReadOnlyFilesystem | ErrorKind::PermissionDenied if !read_only => {
+            data_dir_read_only_error()
+        }
+        _ => DomainError::new(ErrorCode::IoError, "failed to open maintenance lock"),
+    }
+}
+
+/// Error for a write-mode open on an unwritable data directory (read-only mount or modes).
+fn data_dir_read_only_error() -> DomainError {
+    DomainError::new(
+        ErrorCode::PermissionDenied,
+        format!(
+            "{DATA_DIR_READ_ONLY}; pass --read-only for read commands, \
+             writes need a writable data directory"
+        ),
+    )
+}
+
+/// True when `err` came from [`data_dir_read_only_error`]; read commands may then reopen read-only.
+#[must_use]
+pub fn is_data_dir_read_only(err: &DomainError) -> bool {
+    err.code == ErrorCode::PermissionDenied && err.message.starts_with(DATA_DIR_READ_ONLY)
 }
 
 /// Fsyncs a directory for POSIX crash atomicity after renames, propagating errors on Unix.

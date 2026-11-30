@@ -15,6 +15,7 @@ use crate::contract::{
     RequestV1, ResumeArgs, RollbackArgs, WIRE_VERSION, decode_and_validate_request,
     validate_request,
 };
+use crate::store::{ProjectPaths, is_data_dir_read_only};
 use crate::transport::cli_args::{
     Cli, CliClaimState, CliInspectKind, CliInspectView, CliLeaseMode, CliMemStatus, Command,
 };
@@ -146,12 +147,7 @@ fn run_v1_request_command(
         Ok(p) => p,
         Err(err) => return emit_domain_error(&err),
     };
-    let caps = if read_only {
-        Capabilities::read_only()
-    } else {
-        Capabilities::full()
-    };
-    let mut dispatcher = match AppDispatcher::open(paths, caps, Arc::new(SystemClock)) {
+    let mut dispatcher = match open_dispatcher(paths, read_only, &req.op) {
         Ok(d) => d,
         Err(err) => return emit_domain_error(&err),
     };
@@ -160,6 +156,28 @@ fn run_v1_request_command(
         return ExitCode::from(ErrorCode::IoError.exit_code());
     }
     ExitCode::from(res.exit_code)
+}
+
+/// Opens the dispatcher. A read op on a read-only data directory falls back to read-only
+/// capabilities, as if `--read-only` were passed; writes and cache refresh keep failing.
+fn open_dispatcher(
+    paths: ProjectPaths,
+    read_only: bool,
+    op: &OperationV1,
+) -> Result<AppDispatcher, DomainError> {
+    if read_only {
+        return AppDispatcher::open(paths, Capabilities::read_only(), Arc::new(SystemClock));
+    }
+    match AppDispatcher::open(paths.clone(), Capabilities::full(), Arc::new(SystemClock)) {
+        Err(err)
+            if is_data_dir_read_only(&err)
+                && !op.requires_write()
+                && !op.requires_cache_refresh() =>
+        {
+            AppDispatcher::open(paths, Capabilities::read_only(), Arc::new(SystemClock))
+        }
+        other => other,
+    }
 }
 
 fn build_request_v1(

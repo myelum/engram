@@ -38,7 +38,7 @@ impl LedgerStore {
         ensure_private_dir(&paths.data_dir)?;
         ensure_private_dir(&paths.data_dir.join("projects"))?;
         ensure_private_dir(&paths.project_dir)?;
-        let _lock = MaintenanceLockGuard::acquire_shared(&paths.maintenance_lock)?;
+        let _lock = MaintenanceLockGuard::acquire_shared(&paths.maintenance_lock, false)?;
 
         let mut created = false;
         if !paths.ledger_db.exists() {
