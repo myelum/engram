@@ -15,6 +15,7 @@ readonly MAX_STDIN_BYTES=65536
 lib_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 engram_bin="${ENGRAM_BIN:-engram}"
 deadline=$((SECONDS + TOTAL_DEADLINE_SECS))
+story=""
 
 emit_empty() {
   printf '{}\n'
@@ -28,10 +29,11 @@ source "$lib_dir/engram-git.sh" 2>/dev/null || emit_empty
 # Runs one read-only boot at `$1` with token budget `$2`; prints the envelope (may be ok:false)
 # or nothing once the deadline has passed.
 run_boot() {
-  local limit
+  local limit args
   limit="$(step_limit "$BOOT_TIMEOUT_SECS")" || return 0
-  timeout "$limit" "$engram_bin" --root "$1" --read-only boot --budget "$2" \
-    2>/dev/null </dev/null || true
+  args=(--root "$1" --read-only boot --budget "$2")
+  [[ -z "$story" ]] || args+=(--story "$story")
+  timeout "$limit" "$engram_bin" "${args[@]}" 2>/dev/null </dev/null || true
 }
 
 # Boots `$1`, retrying once with neededTokens (<= MAX_RETRY_TOKENS) when pins do not fit.
@@ -51,7 +53,17 @@ boot_with_retry() {
 }
 
 main() {
-  local payload cwd env code note="" pair main_root top
+  local payload cwd env code note="" pair main_root top harness="" handoff_start=""
+  while (($# > 0)); do
+    case "$1" in
+      --harness)
+        (($# > 1)) || break
+        harness="$2"
+        shift 2
+        ;;
+      *) shift ;;
+    esac
+  done
   payload="$(head -c "$MAX_STDIN_BYTES" || true)"
   [[ "${ENGRAM_CONTEXT:-}" != "off" ]] || emit_empty
   command -v jq >/dev/null 2>&1 || emit_empty
@@ -61,6 +73,13 @@ main() {
   cwd="$(jq -r '.cwd // "" | strings' <<<"$payload" 2>/dev/null)" || emit_empty
   [[ -n "$cwd" ]] || cwd="$PWD"
   [[ -d "$cwd" ]] || emit_empty
+
+  if [[ "${ENGRAM_STORY:-}" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
+    story="$ENGRAM_STORY"
+  fi
+  if [[ "$harness" == "claude-code" && "${ENGRAM_HANDOFF_START:-}" == "on" ]]; then
+    handoff_start="on"
+  fi
 
   env="$(boot_with_retry "$cwd")" || emit_empty
   code="$(jq -r '.error.code // ""' <<<"$env" 2>/dev/null)" || emit_empty
@@ -73,7 +92,8 @@ main() {
   fi
 
   jq -ce 'select(.ok == true and (.data | type) == "object")' <<<"$env" >/dev/null 2>&1 || emit_empty
-  jq -c --arg note "$note" --argjson max_bytes "$MAX_BLOCK_BYTES" \
+  jq -c --arg note "$note" --arg handoff_start "$handoff_start" \
+    --argjson max_bytes "$MAX_BLOCK_BYTES" \
     -f "$lib_dir/engram-context.jq" <<<"$env" 2>/dev/null || emit_empty
 }
 
