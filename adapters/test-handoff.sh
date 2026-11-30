@@ -1,0 +1,271 @@
+#!/usr/bin/env bash
+# End-to-end tests for the handoff checkpoint saver (`adapters/lib/engram-handoff.sh`) against a
+# real `engram` binary, with an isolated ENGRAM_DATA_DIR and temp repositories.
+set -euo pipefail
+
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+readonly SAVE="$script_dir/lib/engram-handoff.sh"
+readonly CLAUDE_HOOK="$script_dir/claude-code/engram-context.sh"
+readonly MARKER='engram-handoff v1 harness=claude-code path='
+ENGRAM_BIN="${ENGRAM_BIN:-engram}"
+export ENGRAM_BIN
+tmp="$(mktemp -d)"
+trap 'rm -rf -- "$tmp"' EXIT
+export ENGRAM_DATA_DIR="$tmp/data"
+unset ENGRAM_CONTEXT ENGRAM_STORY ENGRAM_ROOT || true
+
+fail() {
+  printf 'FAIL: %s\n' "$1" >&2
+  exit 1
+}
+
+git_q() {
+  git -c user.name=admin -c user.email=admin@example.invalid -c init.defaultBranch=main "$@" \
+    >/dev/null 2>&1
+}
+
+# Creates a registered Git repository at `$1`.
+new_repo() {
+  mkdir -p "$1"
+  git_q init "$1" && git_q -C "$1" commit --allow-empty -m init
+  "$ENGRAM_BIN" --root "$1" init >/dev/null
+}
+
+# Runs the saver on file `$1` for repository `$2` as harness claude-code.
+save() {
+  "$SAVE" "$1" --cwd "$2" --harness claude-code --session sess-1 --token-count 250000 2>&1
+}
+
+# Applies jq filter `$2` to all handoffs of repository `$1`, resolved ones included, newest first.
+handoffs() {
+  "$ENGRAM_BIN" --root "$1" --read-only handoff --include-resolved --limit 100 \
+    --budget 32768 --budget-bytes 262144 | jq -r ".data.items | $2"
+}
+
+# Writes handoff file `$1` with goal `$2`, next-step lines `$3` and gotcha `$4`.
+write_handoff() {
+  cat >"$1" <<EOF
+# Handoff · 2026-01-01 1200
+
+Context at 40% · working directory /x
+
+## Goal and current state
+$2
+
+## Done this session (with file paths and what was verified)
+- Am scris adaptorul în \`adapters/lib\`.
+  A trecut testul.
+- Second done bullet
+
+## In progress (include subagents and background tasks still running)
+- Background job j1, output /x/j1.log
+
+## Next steps (numbered, most important first)
+$3
+
+## Decisions and standing user preferences
+- Răspunde în română.
+
+## Open questions for the user
+- Ștergem worktree-ul vechi?
+
+## Key files, services and commands
+- not-saved-key-file
+
+## Gotchas and traps found
+${4:-- none}
+EOF
+}
+
+test_skips() {
+  local out
+  mkdir -p "$tmp/unreg"
+  write_handoff "$tmp/basic.md" "Goal." "1. Do it [safe]"
+  out="$(save "$tmp/basic.md" "$tmp/unreg")" || fail "unregistered dir: exit $?"
+  [[ "$out" == "skipped: not a registered engram root" ]] || fail "unregistered dir: $out"
+  out="$(ENGRAM_BIN="$tmp/missing-engram" save "$tmp/basic.md" "$tmp/unreg")" \
+    || fail "missing engram: exit $?"
+  [[ "$out" == "skipped: engram not found" ]] || fail "missing engram: $out"
+  [[ "$(save "$tmp/basic.md" "$tmp/nowhere")" == "skipped: "* ]] || fail "missing directory"
+  new_repo "$tmp/nogoal"
+  printf '# Notes\n\nJust text.\n' >"$tmp/nogoal.md"
+  [[ "$(save "$tmp/nogoal.md" "$tmp/nogoal")" == "skipped: no 'Goal"* ]] || fail "no goal section"
+  [[ "$(handoffs "$tmp/nogoal" length)" == 0 ]] || fail "skip wrote a handoff"
+}
+
+test_usage() {
+  local code=0
+  "$SAVE" >/dev/null 2>&1 || code=$?
+  [[ "$code" == 2 ]] || fail "no file: exit $code"
+  code=0
+  "$SAVE" x.md --bogus >/dev/null 2>&1 || code=$?
+  [[ "$code" == 2 ]] || fail "unknown flag: exit $code"
+  code=0
+  "$SAVE" "$tmp/absent.md" --cwd "$tmp" >/dev/null 2>&1 || code=$?
+  [[ "$code" == 1 ]] || fail "unreadable file: exit $code"
+}
+
+test_mapping() {
+  local repo="$tmp/map" out item
+  new_repo "$repo"
+  mkdir -p "$repo/sub"
+  write_handoff "$tmp/map.md" $'Adaptorul e pe jumătate.\n\nSecond paragraph.' \
+    $'1. Rulează testele [safe]\n2. Publică site-ul [owner]\n   - după backup'
+  out="$(save "$tmp/map.md" "$repo/sub")" || fail "save: $out"
+  [[ "$out" == "saved: handoff 1" ]] || fail "save line: $out"
+  item="$(handoffs "$repo" '.[0] | tojson')"
+  jq -e --arg marker "$MARKER$tmp/map.md" '
+    .summary == "Adaptorul e pe jumătate.\n\nSecond paragraph."
+    and .completed == ["Am scris adaptorul în `adapters/lib`. A trecut testul.", "Second done bullet"]
+    and .nextSteps == ["Rulează testele [safe]", "Publică site-ul [owner] - după backup"]
+    and .openQuestions == ["Ștergem worktree-ul vechi?"]
+    and .branch == "main" and .harness == "claude-code" and .session == "sess-1"
+    and .tokenCount == 250000 and (has("story") | not)
+    and (.notes | split("\n")[0]) == $marker
+    and (.notes | contains("## In progress\n- Background job j1"))
+    and (.notes | contains("## Decisions and standing user preferences\n- Răspunde în română."))
+    and (.notes | contains("Gotchas") | not)
+    and (tojson | contains("not-saved-key-file") | not)' <<<"$item" >/dev/null \
+    || fail "mapping: $item"
+}
+
+# Prints the handoff part of the injected SessionStart context for repository `$1`.
+injected_handoff() {
+  jq -cn --arg cwd "$1" '{hook_event_name:"SessionStart",cwd:$cwd,source:"clear"}' \
+    | "$CLAUDE_HOOK" | jq -r '.hookSpecificOutput.additionalContext' \
+    | sed -n '/^Latest handoff /,/^Engram CLI:/{/^Engram CLI:/!p}'
+}
+
+test_caps_keep_tags_and_utf8() {
+  local repo="$tmp/caps" long hostile steps injected i
+  new_repo "$repo"
+  long="$(printf 'șțăîâ cuvânt %.0s' {1..200})"
+  hostile="$(printf '<user> %.0s' {1..120})"
+  steps="1. ${long}[owner] apoi ${long}[safe]"$'\n'"2. $hostile [safe]"$'\n'"3. ${long}\`[safe]\`"
+  for i in 4 5 6 7 8 9 10 11 12; do steps+=$'\n'"$i. pas $i [safe]"; done
+  write_handoff "$tmp/caps.md" "$long$long" "$steps"
+  save "$tmp/caps.md" "$repo" >/dev/null || fail "capped save"
+  handoffs "$repo" '.[0] | tojson' | jq -e '
+    (.summary | utf8bytelength) <= 1200 and (.summary | endswith(" [...]"))
+    and (.nextSteps | length) == 10
+    and all(.nextSteps[]; utf8bytelength <= 390 and (contains("�") | not))
+    and (.nextSteps[0] | endswith("[...] [owner]") and (contains("[safe]") | not))
+    and (.nextSteps[1] | endswith("[safe]")) and (.nextSteps[2] | endswith("[...] [safe]"))' \
+    >/dev/null || fail "caps"
+  injected="$(injected_handoff "$repo")"
+  [[ "$injected" == *"[...] [owner]"*$'\n'"    - "*"[safe]"*$'\n'"    - "*"[...] [safe]"* ]] \
+    || fail "injected steps lost a tag"
+  [[ "$injected" != *"[...cut]"* ]] || fail "renderer cut a capped field"
+  (($(printf '%s' "$injected" | wc -c) <= 2700)) || fail "injected handoff too large"
+}
+
+# A secret that straddles a cap must not be stored as a piece too short to be recognised.
+test_cut_never_splits_a_word() {
+  local repo="$tmp/split" pad fake
+  new_repo "$repo"
+  fake="gh""p_$(printf 'A%.0s' {1..36})"
+  pad="$(printf 'x%.0s' {1..220})"
+  write_handoff "$tmp/split.md" "Goal." "1. ok [safe]" ""
+  sed -i "s/^- Second done bullet\$/- $pad $fake/" "$tmp/split.md"
+  save "$tmp/split.md" "$repo" >/dev/null || fail "straddling save"
+  [[ "$(handoffs "$repo" '.[0] | tojson')" != *"gh""p_"* ]] || fail "partial secret stored"
+}
+
+test_supersedes_only_marked_same_branch() {
+  local repo="$tmp/sup" out
+  new_repo "$repo"
+  write_handoff "$tmp/sup.md" "Goal." "1. a [safe]"
+  "$ENGRAM_BIN" --root "$repo" handoff-save --summary "by hand" --branch main >/dev/null
+  [[ "$(save "$tmp/sup.md" "$repo")" == "saved: handoff 2" ]] || fail "superseded a hand save"
+  "$SAVE" "$tmp/sup.md" --cwd "$repo" --harness pi >/dev/null || fail "pi save"
+  git_q -C "$repo" switch -c side
+  [[ "$(save "$tmp/sup.md" "$repo")" == "saved: handoff 4" ]] || fail "superseded across branches"
+  git_q -C "$repo" switch main
+  "$ENGRAM_BIN" --root "$repo" handoff-save --summary "newer by hand" --branch main >/dev/null
+  out="$(save "$tmp/sup.md" "$repo")"
+  [[ "$out" == "saved: handoff 6, superseded 2" ]] || fail "supersede: $out"
+  [[ "$(handoffs "$repo" '[.[] | select(.resolvedAt) | .handoffId] | join(",")')" == 2 ]] \
+    || fail "wrong handoffs resolved"
+  git_q -C "$repo" switch --detach
+  [[ "$(save "$tmp/sup.md" "$repo")" == "saved: handoff 7" ]] || fail "detached save"
+  [[ "$(save "$tmp/sup.md" "$repo")" == "saved: handoff 8" ]] || fail "detached superseded"
+}
+
+# Large newer hand saves push the marked checkpoint past the first list page.
+test_supersede_beyond_first_page() {
+  local repo="$tmp/pages" big out i
+  new_repo "$repo"
+  write_handoff "$tmp/pages.md" "Goal." "1. a [safe]"
+  save "$tmp/pages.md" "$repo" >/dev/null || fail "first paged save"
+  big="$(printf 'lorem %.0s' {1..2600})"
+  for i in {1..12}; do
+    "$ENGRAM_BIN" --root "$repo" handoff-save --summary "big $i" --branch main --notes "$big" \
+      >/dev/null || fail "seeding big handoff $i"
+  done
+  "$ENGRAM_BIN" --root "$repo" --read-only handoff --limit 100 --budget 32768 \
+    --budget-bytes 262144 | jq -e '.data.nextCursor != null' >/dev/null || fail "only one page"
+  out="$(save "$tmp/pages.md" "$repo")"
+  [[ "$out" == "saved: handoff 14, superseded 1" ]] || fail "paged supersede: $out"
+}
+
+test_rejection_retries_reduced_then_fails() {
+  local repo="$tmp/reject" fake out code=0
+  new_repo "$repo"
+  fake="gh""p_$(printf 'B%.0s' {1..36})"
+  write_handoff "$tmp/soft.md" "Goal." "1. a [safe]" "- token $fake"
+  out="$(save "$tmp/soft.md" "$repo")" || fail "reduced save: $out"
+  [[ "$out" == "saved: handoff 1, summary and next steps only after secret_blocked" ]] \
+    || fail "reduced line: $out"
+  handoffs "$repo" '.[0] | tojson' | jq -e --arg marker "$MARKER$tmp/soft.md" '
+    .summary == "Goal." and .nextSteps == ["a [safe]"] and .notes == $marker
+    and (has("completed") or has("openQuestions") | not) and .branch == "main"' >/dev/null \
+    || fail "reduced content"
+  write_handoff "$tmp/hard.md" "Leaked $fake here." "1. a [safe]"
+  out="$(save "$tmp/hard.md" "$repo")" || code=$?
+  [[ "$code" == 1 && "$out" == "error: secret_blocked" ]] || fail "hard reject: $code $out"
+  [[ "$(handoffs "$repo" length)" == 1 ]] || fail "rejected save wrote a handoff"
+}
+
+test_story() {
+  local repo="$tmp/story" out
+  new_repo "$repo"
+  write_handoff "$tmp/story.md" "Goal." "1. a [safe]"
+  out="$(ENGRAM_STORY=NOPE save "$tmp/story.md" "$repo")" || fail "unknown story: $out"
+  [[ "$out" == *"only after not_found" ]] || fail "unknown story line: $out"
+  "$ENGRAM_BIN" --root "$repo" commit --message story \
+    --expect-head "$("$ENGRAM_BIN" --root "$repo" boot | jq -r .data.snapshot)" >/dev/null <<'EOF'
+[{"type":"ticket.put","id":"E1","kind":"epic","title":"Work"},
+ {"type":"ticket.put","id":"S1","kind":"story","epic":"E1","title":"One","status":"todo","priority":1}]
+EOF
+  ENGRAM_STORY=S1 save "$tmp/story.md" "$repo" >/dev/null || fail "story save"
+  [[ "$(handoffs "$repo" '.[0].story')" == S1 ]] || fail "story not linked"
+}
+
+# The file is data: shell syntax in it is stored as text, and a leading dash is not an option.
+test_file_is_data() {
+  local repo="$tmp/data-only"
+  new_repo "$repo"
+  write_handoff "$tmp/-dash name.md" "\$(touch $tmp/pwned) \`touch $tmp/pwned\`" "1. --root / [safe]"
+  # shellcheck disable=SC2016 # the heredoc must receive literal shell syntax
+  (cd "$tmp" && "$SAVE" "-dash name.md" --cwd "$repo" >/dev/null 2>&1) && fail "dash file parsed"
+  (cd "$tmp" && "$SAVE" "./-dash name.md" --cwd "$repo" >/dev/null) || fail "data save"
+  [[ ! -e "$tmp/pwned" ]] || fail "file content was executed"
+  [[ "$(handoffs "$repo" '.[0].nextSteps[0]')" == "--root / [safe]" ]] || fail "dash next step"
+}
+
+main() {
+  command -v jq >/dev/null || fail "jq missing"
+  test_usage
+  test_skips
+  test_mapping
+  test_caps_keep_tags_and_utf8
+  test_cut_never_splits_a_word
+  test_supersedes_only_marked_same_branch
+  test_supersede_beyond_first_page
+  test_rejection_retries_reduced_then_fails
+  test_story
+  test_file_is_data
+  printf 'PASS: handoff checkpoint checks passed\n'
+}
+
+main "$@"
