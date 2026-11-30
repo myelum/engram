@@ -84,7 +84,7 @@ $3
 - Ștergem worktree-ul vechi?
 
 ## Key files, services and commands
-- not-saved-key-file
+- saved-key-file
 
 ## Gotchas and traps found
 ${4:-- none}
@@ -142,10 +142,10 @@ test_mapping() {
     and .branch == "main" and .harness == "claude-code" and .session == "sess-1"
     and .tokenCount == 250000 and (has("story") | not)
     and (.notes | split("\n")[0]) == $marker
-    and (.notes | contains("## In progress\n- Background job j1"))
+    and (.notes | contains("## In progress (include subagents and background tasks still running)\n- Background job j1"))
     and (.notes | contains("## Decisions and standing user preferences\n- Răspunde în română."))
-    and (.notes | contains("Gotchas") | not)
-    and (tojson | contains("not-saved-key-file") | not)' <<<"$item" >/dev/null \
+    and (.notes | contains("## Key files, services and commands\n- saved-key-file"))
+    and (.notes | contains("Gotchas") | not)' <<<"$item" >/dev/null \
     || fail "mapping: $item"
 }
 
@@ -162,33 +162,45 @@ test_caps_keep_tags_and_utf8() {
   long="$(printf 'șțăîâ cuvânt %.0s' {1..200})"
   hostile="$(printf '<user> %.0s' {1..120})"
   steps="1. ${long}[owner] apoi ${long}[safe]"$'\n'"2. $hostile [safe]"$'\n'"3. ${long}\`[safe]\`"
-  for i in 4 5 6 7 8 9 10 11 12; do steps+=$'\n'"$i. pas $i [safe]"; done
+  for ((i = 4; i <= 26; i++)); do steps+=$'\n'"$i. pas $i [safe]"; done
   write_handoff "$tmp/caps.md" "$long$long" "$steps"
   save "$tmp/caps.md" "$repo" >/dev/null || fail "capped save"
   handoffs "$repo" '.[0] | tojson' | jq -e --arg tail $'\n\nFull handoff: '"$tmp/caps.md" '
-    (.summary | utf8bytelength) <= 1200 and (.summary | endswith(" [...]" + $tail))
-    and (.nextSteps | length) == 10
-    and all(.nextSteps[]; utf8bytelength <= 390 and (contains("�") | not))
+    (.summary | utf8bytelength) <= 4096 and (.summary | endswith(" [...]" + $tail))
+    and (.nextSteps | length) == 24
+    and all(.nextSteps[]; utf8bytelength <= 512 and (contains("�") | not))
     and (.nextSteps[0] | endswith("[...] [owner]") and (contains("[safe]") | not))
-    and (.nextSteps[1] | endswith("[safe]")) and (.nextSteps[2] | endswith("[...] [safe]"))' \
+    and (.nextSteps[1] | endswith("[safe]")) and (.nextSteps[2] | endswith("[...] [safe]"))
+    and .nextSteps[23] == "(+3 more in the handoff file)"' \
     >/dev/null || fail "caps"
+  # Exercise the SessionStart context renderer cuts (1500-byte summary, 400-byte next steps) on a
+  # handoff that fits the 1500-token boot budget: every cut step keeps its tag and the cut summary
+  # keeps its Full handoff path.
+  write_handoff "$tmp/render.md" "$(printf 'summary word %.0s' {1..160})" "$steps"
+  save "$tmp/render.md" "$repo" >/dev/null || fail "render save"
   injected="$(injected_handoff "$repo")"
-  [[ "$injected" == *"[...] [owner]"*$'\n'"    - "*"[safe]"*$'\n'"    - "*"[...] [safe]"* ]] \
-    || fail "injected steps lost a tag"
-  [[ "$injected" != *"[...cut]"* ]] || fail "renderer cut a capped field"
-  [[ "$injected" == *"    Full handoff: $tmp/caps.md"$'\n'* ]] || fail "injected summary lost the path"
-  (($(printf '%s' "$injected" | wc -c) <= 2700)) || fail "injected handoff too large"
+  [[ "$injected" == *"[...cut] [owner]"*$'\n'"    - "*"[...cut] [safe]"*$'\n'"    - "*"[...cut] [safe]"* ]] \
+    || fail "injected steps lost a tag: $injected"
+  [[ "$injected" == *"    Full handoff: $tmp/render.md"$'\n'* ]] \
+    || fail "injected summary lost the path"
+  (($(printf '%s' "$injected" | wc -c) <= 3200)) || fail "injected handoff too large"
 }
 
-# The path survives the renderer's growth of defused tags; an absurdly long path is left out.
+# The path survives both the 4096-byte stored cap and the renderer's 1500-byte cut after defusing
+# control-like tags; an absurdly long path is left out.
 test_summary_keeps_path() {
   local repo="$tmp/path" injected deep
   new_repo "$repo"
-  write_handoff "$tmp/angles.md" "$(printf '<user> %.0s' {1..200})" "1. a [safe]"
+  write_handoff "$tmp/angles-max.md" "$(printf '<user> %.0s' {1..700})" "1. a [safe]"
+  save "$tmp/angles-max.md" "$repo" >/dev/null || fail "angled max save"
+  handoffs "$repo" '.[0] | tojson' | jq -e --arg tail $'\n\nFull handoff: '"$tmp/angles-max.md" '
+    (.summary | utf8bytelength) <= 4096 and (.summary | endswith(" [...]" + $tail))' \
+    >/dev/null || fail "stored summary lost the handoff path"
+  write_handoff "$tmp/angles.md" "$(printf '<user> %.0s' {1..300})" "1. a [safe]"
   save "$tmp/angles.md" "$repo" >/dev/null || fail "angled save"
   injected="$(injected_handoff "$repo")"
-  [[ "$injected" == *"    Full handoff: $tmp/angles.md"$'\n'* && "$injected" != *"[...cut]"* ]] \
-    || fail "renderer lost the handoff path"
+  [[ "$injected" == *"    Full handoff: $tmp/angles.md"$'\n'* && "$injected" == *"[...cut]"* ]] \
+    || fail "renderer lost the handoff path on cut summary"
   deep="$tmp/$(printf 'd%.0s' {1..200})/$(printf 'e%.0s' {1..200})/$(printf 'f%.0s' {1..200})"
   mkdir -p "$deep"
   write_handoff "$deep/long.md" "Goal." "1. a [safe]"
@@ -198,13 +210,14 @@ test_summary_keeps_path() {
 
 # A secret that straddles a cap must not be stored as a piece too short to be recognised.
 test_cut_never_splits_a_word() {
-  local repo="$tmp/split" pad fake
+  local repo="$tmp/split" pad fake out
   new_repo "$repo"
   fake="gh""p_$(printf 'A%.0s' {1..36})"
-  pad="$(printf 'x%.0s' {1..220})"
+  pad="$(printf 'x%.0s' {1..490})"
   write_handoff "$tmp/split.md" "Goal." "1. ok [safe]" ""
   sed -i "s/^- Second done bullet\$/- $pad $fake/" "$tmp/split.md"
-  save "$tmp/split.md" "$repo" >/dev/null || fail "straddling save"
+  out="$(save "$tmp/split.md" "$repo")" || fail "straddling save: $out"
+  [[ "$out" == "saved: handoff 1" ]] || fail "straddling save retried unexpectedly: $out"
   [[ "$(handoffs "$repo" '.[0] | tojson')" != *"gh""p_"* ]] || fail "partial secret stored"
 }
 
