@@ -1,10 +1,14 @@
 //! Domain-tagged request digests and canonical JSON encodings for ledger write operations.
 
+use std::collections::BTreeMap;
+
 use crate::contract::{
     CanonicalValue, ChangeOp, CommitArgs, HandoffSaveArgs, ReleaseClaimSpec, RollbackArgs,
     canonical_obj,
 };
-use crate::core::ledger::{evidence_canonical, hash_domain, normalize_scope_paths};
+use crate::core::ledger::{
+    evidence_canonical, hash_domain, normalize_scope_paths, predicate_canonical,
+};
 
 /// Computes canonical ordered changes digest for `commit.changes[]`.
 #[must_use]
@@ -174,6 +178,23 @@ fn change_to_canonical(c: &ChangeOp) -> CanonicalValue {
             ("id", CanonicalValue::String(id.clone())),
             ("type", CanonicalValue::String("memory.restore".to_owned())),
         ]),
+        ChangeOp::MemoryPin { id, pinned } => canonical_obj([
+            ("id", CanonicalValue::String(id.clone())),
+            ("pinned", CanonicalValue::Bool(*pinned)),
+            ("type", CanonicalValue::String("memory.pin".to_owned())),
+        ]),
+        ChangeOp::MemoryOutcomeOp { id, outcome } => canonical_obj([
+            ("id", CanonicalValue::String(id.clone())),
+            (
+                "outcome",
+                CanonicalValue::String(outcome.as_str().to_owned()),
+            ),
+            ("type", CanonicalValue::String("memory.outcome".to_owned())),
+        ]),
+        ChangeOp::MemoryPromote { id } => canonical_obj([
+            ("id", CanonicalValue::String(id.clone())),
+            ("type", CanonicalValue::String("memory.promote".to_owned())),
+        ]),
         ChangeOp::TicketPut { .. } => ticket_put_canonical(c),
         ChangeOp::TicketPatch { .. } => ticket_patch_canonical(c),
         ChangeOp::TicketArchive { id } => canonical_obj([
@@ -206,6 +227,7 @@ fn memory_put_canonical(c: &ChangeOp) -> CanonicalValue {
         supersedes,
         contradicts,
         scope_paths,
+        ..
     } = c
     else {
         return CanonicalValue::Null;
@@ -260,7 +282,45 @@ fn memory_put_canonical(c: &ChangeOp) -> CanonicalValue {
             CanonicalValue::Array(scopes.into_iter().map(CanonicalValue::String).collect()),
         );
     }
+    if let CanonicalValue::Object(map) = &mut obj {
+        insert_put_v16_keys(map, c);
+    }
     obj
+}
+
+/// Inserts the v1.6 put keys only when non-default, so 1.5 digests stay byte-identical (D2).
+fn insert_put_v16_keys(map: &mut BTreeMap<String, CanonicalValue>, c: &ChangeOp) {
+    let ChangeOp::MemoryPut {
+        title,
+        extra_evidence,
+        draft,
+        expires_at,
+        session,
+        predicate,
+        ..
+    } = c
+    else {
+        return;
+    };
+    if let Some(title) = title {
+        map.insert("title".to_owned(), CanonicalValue::String(title.clone()));
+    }
+    if !extra_evidence.is_empty() {
+        let extra = extra_evidence.iter().map(evidence_canonical).collect();
+        map.insert("extraEvidence".to_owned(), CanonicalValue::Array(extra));
+    }
+    if *draft {
+        map.insert("draft".to_owned(), CanonicalValue::Bool(true));
+    }
+    if let Some(exp) = expires_at {
+        map.insert("expiresAt".to_owned(), CanonicalValue::String(exp.clone()));
+    }
+    if let Some(sess) = session {
+        map.insert("session".to_owned(), CanonicalValue::String(sess.clone()));
+    }
+    if let Some(pred) = predicate {
+        map.insert("predicate".to_owned(), predicate_canonical(pred));
+    }
 }
 
 fn ticket_put_canonical(c: &ChangeOp) -> CanonicalValue {

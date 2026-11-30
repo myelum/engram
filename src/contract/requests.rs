@@ -12,6 +12,7 @@ use crate::contract::types::{
     ClaimState, EvidenceRef, InspectKind, InspectView, LeaseMode, MemoryKind, MemorySetStatus,
     StoryStatus, TicketKind, VerificationStatus,
 };
+use crate::contract::types_v16::{MemoryOutcome, Predicate};
 
 /// Caller-supplied budget limits.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -234,6 +235,10 @@ pub struct ReleaseClaimSpec {
 /// One atomic change inside `commit.changes[]`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "heterogeneous wire ops, bounded at 256 short-lived changes per commit; boxing payloads would leak indirection into every handler"
+)]
 pub enum ChangeOp {
     #[serde(rename = "memory.put")]
     MemoryPut {
@@ -256,6 +261,18 @@ pub enum ChangeOp {
         contradicts: Vec<String>,
         #[serde(default, rename = "scopePaths")]
         scope_paths: Vec<String>,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default, rename = "extraEvidence")]
+        extra_evidence: Vec<EvidenceRef>,
+        #[serde(default)]
+        draft: bool,
+        #[serde(default, rename = "expiresAt")]
+        expires_at: Option<String>,
+        #[serde(default)]
+        session: Option<String>,
+        #[serde(default)]
+        predicate: Option<Predicate>,
     },
     #[serde(rename = "memory.touch")]
     MemoryTouch { id: String },
@@ -263,6 +280,12 @@ pub enum ChangeOp {
     MemoryArchive { id: String },
     #[serde(rename = "memory.restore")]
     MemoryRestore { id: String },
+    #[serde(rename = "memory.pin")]
+    MemoryPin { id: String, pinned: bool },
+    #[serde(rename = "memory.outcome")]
+    MemoryOutcomeOp { id: String, outcome: MemoryOutcome },
+    #[serde(rename = "memory.promote")]
+    MemoryPromote { id: String },
     #[serde(rename = "ticket.put")]
     TicketPut {
         id: String,

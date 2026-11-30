@@ -7,7 +7,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::contract::{
     BootHotItem, ChangeOp, DomainError, ErrorCode, ErrorDetails, MemoryKind, OutcomeCounts,
-    PIN_ADMISSION_MAX_BYTES, PIN_ADMISSION_MAX_TOKENS, check_pin_admission,
+    PIN_ADMISSION_MAX_BYTES, PIN_ADMISSION_MAX_TOKENS, check_pin_admission, parse_utc_timestamp,
 };
 use crate::core::heat::PIN_HEAT;
 use crate::core::ledger::{MemoryRevPreimage, bucket_index};
@@ -104,6 +104,12 @@ pub(crate) fn apply_memory_put(
         supersedes,
         contradicts,
         scope_paths,
+        title,
+        extra_evidence,
+        draft,
+        expires_at,
+        session,
+        predicate,
     } = op
     else {
         return Ok(());
@@ -114,6 +120,19 @@ pub(crate) fn apply_memory_put(
             "memory is archived; use memory.restore explicitly",
         ));
     }
+    let expires_at_secs = match expires_at {
+        Some(exp) => {
+            let secs = parse_utc_timestamp(exp, "memory.expiresAt")?;
+            if secs <= now_secs {
+                return Err(DomainError::new(
+                    ErrorCode::InvalidInput,
+                    "expiresAt is in the past",
+                ));
+            }
+            Some(secs)
+        }
+        None => None,
+    };
     verify_revision_links_exist(tx, supersedes, contradicts)?;
     let (text_id, text_hash) = intern_memory_text(tx, text)?;
     let rev = insert_memory_rev(
@@ -132,13 +151,13 @@ pub(crate) fn apply_memory_put(
             supersedes: supersedes.clone(),
             contradicts: contradicts.clone(),
             scope_paths: crate::core::ledger::normalize_scope_paths(scope_paths),
-            title: None,
-            extra_evidence: Vec::new(),
-            draft: false,
-            expires_at: None,
-            session: None,
+            title: title.clone(),
+            extra_evidence: extra_evidence.clone(),
+            draft: *draft,
+            expires_at: expires_at_secs,
+            session: session.clone(),
             outcomes: OutcomeCounts::default(),
-            predicate: None,
+            predicate: predicate.clone(),
         },
         text_id,
     )?;
@@ -146,6 +165,30 @@ pub(crate) fn apply_memory_put(
     st.touched_active.insert(bucket_index(id));
     st.applied.memories_put = st.applied.memories_put.saturating_add(1);
     Ok(())
+}
+
+/// Rejects `memory.pin` until the pin-policy slice implements it.
+pub(crate) fn apply_memory_pin() -> Result<(), DomainError> {
+    Err(DomainError::new(
+        ErrorCode::InvalidInput,
+        "memory.pin is not available yet",
+    ))
+}
+
+/// Rejects `memory.outcome` until the outcome-tracking slice implements it.
+pub(crate) fn apply_memory_outcome() -> Result<(), DomainError> {
+    Err(DomainError::new(
+        ErrorCode::InvalidInput,
+        "memory.outcome is not available yet",
+    ))
+}
+
+/// Rejects `memory.promote` until the promotion slice implements it.
+pub(crate) fn apply_memory_promote() -> Result<(), DomainError> {
+    Err(DomainError::new(
+        ErrorCode::InvalidInput,
+        "memory.promote is not available yet",
+    ))
 }
 
 /// Converts a hydrated `StoredMemoryRev` back into its canonical hash preimage.

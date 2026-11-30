@@ -12,7 +12,8 @@ use crate::core::ledger::{MAX_ACTIVE_MEMORIES, MAX_EDGES, MAX_TICKETS, bucket_in
 use crate::core::tickets::{TicketRecord, validate_ticket_archive, validate_ticket_graph};
 pub use crate::store::commit_memory::preimage_from_stored;
 use crate::store::commit_memory::{
-    apply_memory_lifecycle, apply_memory_put, validate_pins_on_commit,
+    apply_memory_lifecycle, apply_memory_outcome, apply_memory_pin, apply_memory_promote,
+    apply_memory_put, validate_pins_on_commit,
 };
 use crate::store::ledger::SnapshotHeader;
 use crate::store::ledger_sets::{
@@ -281,6 +282,9 @@ fn apply_single_change(
         ChangeOp::MemoryTouch { .. }
         | ChangeOp::MemoryArchive { .. }
         | ChangeOp::MemoryRestore { .. } => apply_memory_lifecycle(tx, op, now_secs, st),
+        ChangeOp::MemoryPin { .. } => apply_memory_pin(),
+        ChangeOp::MemoryOutcomeOp { .. } => apply_memory_outcome(),
+        ChangeOp::MemoryPromote { .. } => apply_memory_promote(),
         ChangeOp::TicketPut { .. } => {
             let mut view = TicketMutView {
                 ticket_rev_map: st.ticket_rev_map,
