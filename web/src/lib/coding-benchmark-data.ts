@@ -4,13 +4,7 @@
  * Gemini 4 Neon Medium). Pure data & helpers; zero React or DOM imports.
  */
 
-import type {
-  BenchmarkScenario,
-  LabelAnchor,
-  ParetoArm,
-  ParetoPoint,
-  ResumeSessionBar,
-} from "./benchmark-data.ts";
+import type { BenchmarkScenario, ResumeSessionBar } from "./benchmark-data.ts";
 
 export type CodingModelId = "deepseek" | "qwen4" | "neon";
 
@@ -22,7 +16,6 @@ export type CodingModelDataset = {
   readonly subtitle: string;
   readonly runsCount: number;
   readonly bars: readonly ResumeSessionBar[];
-  readonly medianTimeSummary: string;
   readonly engramTokens: number;
   readonly engramPassText: string;
   readonly engramWallSeconds: number;
@@ -31,8 +24,6 @@ export type CodingModelDataset = {
   readonly scratchTokens: number;
   readonly scratchTokensNote?: string;
   readonly scratchPassText: string;
-  readonly paretoPoints: readonly ParetoPoint[];
-  readonly paretoCaption: string;
   readonly methodologyBullets: readonly string[];
 };
 
@@ -49,29 +40,6 @@ function codingBar(
     tokens,
     medianSeconds,
     kind: isEngram ? "engram-latest" : "baseline",
-  };
-}
-
-function codingPt(
-  id: string,
-  arm: ParetoArm,
-  label: string,
-  shortLabel: string,
-  tokens: number,
-  wallSeconds: number,
-  passText: string,
-  labelPos: LabelAnchor,
-): ParetoPoint {
-  return {
-    id,
-    arm,
-    label,
-    shortLabel,
-    scenarioName: "2 real Rust coding fixes (cargo test + clippy + hidden spec)",
-    tokens,
-    wallSeconds,
-    passText,
-    labelPos,
   };
 }
 
@@ -113,42 +81,6 @@ const DEEPSEEK_CODING: CodingModelDataset = {
     codingBar("scratch", "Start from scratch", 370_566, 94.3),
     codingBar("handoff", "Written handoff", 381_315, 114.23),
   ],
-  medianTimeSummary:
-    "Median time to verified fix: 68.7 s with Engram (16.5 calls, 4/4 pass), 94.3 s from scratch (23.5 calls, 4/4 pass), 114.2 s written handoff (25.5 calls, 4/4 pass).",
-  paretoPoints: [
-    codingPt(
-      "cds-engram",
-      "engram-v14",
-      "DeepSeek · Engram v1.4",
-      "Engram v1.4",
-      171_395,
-      68.66,
-      "4/4 pass · 16.5 calls",
-      "tr",
-    ),
-    codingPt(
-      "cds-scr",
-      "scratch",
-      "DeepSeek · Start from scratch",
-      "Scratch",
-      370_566,
-      94.3,
-      "4/4 pass · 23.5 calls",
-      "br",
-    ),
-    codingPt(
-      "cds-hand",
-      "handoff",
-      "DeepSeek · Written handoff",
-      "Handoff",
-      381_315,
-      114.23,
-      "4/4 pass · 25.5 calls",
-      "tl",
-    ),
-  ],
-  paretoCaption:
-    "End-to-end Rust coding on DeepSeek v4.1 Flash. Engram v1.4 cut median prompt tokens by 54% vs scratch and 55% vs handoff while cutting wall time by 27%–40% with 4/4 passing every independent check.",
   methodologyBullets: [
     "Real code edits in an isolated 40-crate Rust monorepo (pre-warmed isolated CARGO_TARGET_DIR, 240 s limit, deepseek-v4.1-flash-1017 --thinking max via pi).",
     "2 real bugs × 3 methods × 2 repeats = 12 coding runs. Every run was independently graded after the agent exited.",
@@ -177,42 +109,6 @@ const QWEN4_CODING: CodingModelDataset = {
     codingBar("handoff", "Written handoff", 237_265, 160.33),
     codingBar("scratch", "Start from scratch", 421_073, 197.52),
   ],
-  medianTimeSummary:
-    "Median time to finish: 136.5 s with Engram (3/4 pass, 1 timeout), 160.3 s written handoff (4/4 pass), 197.5 s from scratch (2/4 pass, 2 timeouts).",
-  paretoPoints: [
-    codingPt(
-      "cq4-engram",
-      "engram-v14",
-      "Qwen 4 · Engram v1.4",
-      "Engram v1.4",
-      212_141,
-      136.5,
-      "3/4 pass (1 timeout)",
-      "tl",
-    ),
-    codingPt(
-      "cq4-hand",
-      "handoff",
-      "Qwen 4 · Written handoff",
-      "Handoff",
-      237_265,
-      160.33,
-      "4/4 pass · 22.5 calls",
-      "tr",
-    ),
-    codingPt(
-      "cq4-scr",
-      "scratch",
-      "Qwen 4 · Start from scratch",
-      "Scratch",
-      421_073,
-      197.52,
-      "2/4 pass (2 timeouts)",
-      "tl",
-    ),
-  ],
-  paretoCaption:
-    "End-to-end Rust coding on Qwen 4 Max. Engram used 50% fewer tokens than scratch and 11% fewer than handoff, though one UTF-8 truncation run hit the 240 s ceiling (3/4 pass vs 4/4 handoff and 2/4 scratch).",
   methodologyBullets: [
     "Real code edits on qwen4-max (--thinking max via pi) with pre-warmed isolated CARGO_TARGET_DIR and 240 s wall timeout.",
     "2 real bugs × 3 methods × 2 repeats = 12 coding runs with identical post-run verification (`cargo test`, `clippy -D warnings`, hidden spec test, regression test in diff).",
@@ -243,42 +139,6 @@ const NEON_CODING: CodingModelDataset = {
     codingBar("scratch", "Start from scratch (1/2 pass*)", 310_921, 140.81),
     codingBar("handoff", "Written handoff", 404_913, 133.78),
   ],
-  medianTimeSummary:
-    "Median time to verified fix: 104.0 s with Engram (15.5 calls, 2/2 pass), 133.8 s written handoff (20 calls, 2/2 pass), 140.8 s from scratch (24.5 calls, 1/2 pass — 1 timeout).",
-  paretoPoints: [
-    codingPt(
-      "cn-engram",
-      "engram-v14",
-      "Neon · Engram v1.4",
-      "Engram v1.4",
-      294_481,
-      104.0,
-      "2/2 pass · 15.5 calls",
-      "br",
-    ),
-    codingPt(
-      "cn-scr",
-      "scratch",
-      "Neon · Start from scratch*",
-      "Scratch (1/2*)",
-      310_921,
-      140.81,
-      "1/2 pass (1 timeout)",
-      "tl",
-    ),
-    codingPt(
-      "cn-hand",
-      "handoff",
-      "Neon · Written handoff",
-      "Handoff",
-      404_913,
-      133.78,
-      "2/2 pass · 20 calls",
-      "tl",
-    ),
-  ],
-  paretoCaption:
-    "End-to-end Rust coding on Gemini 4 Neon Medium via agy. Engram passed 2/2 with 27% fewer tokens and 22% faster wall time than written handoff; starting from scratch timed out on the UTF-8 truncation bug.",
   methodologyBullets: [
     "Real code edits on gemini-4-neon-medium via the Antigravity CLI (agy, no --agent flag, pre-warmed isolated CARGO_TARGET_DIR).",
     "2 real bugs × 3 methods × 1 paired repeat = 6 runs with identical independent verification (`cargo test`, `clippy -D warnings`, hidden spec test, new `#[test]`).",

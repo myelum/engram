@@ -11,6 +11,7 @@ import "./styles/chapters.css";
 import "./styles/stories.css";
 import "./styles/closing.css";
 import "./styles/charts.css";
+import "./styles/pareto.css";
 
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";

@@ -187,14 +187,11 @@
   stroke: var(--surface);
   stroke-width: 2px;
 }
-.glyph[data-arm="engram-v14"] {
+.glyph[data-arm="engram"] {
   fill: var(--series-v14);
 }
-.glyph[data-arm="engram-v13"] {
+.glyph[data-arm="previous"] {
   fill: var(--series-v13);
-}
-.glyph[data-arm="engram-v10"] {
-  fill: var(--series-v10);
 }
 .glyph[data-arm="handoff"] {
   fill: var(--surface);
@@ -204,36 +201,18 @@
 .glyph[data-arm="scratch"] {
   fill: var(--series-scratch);
 }
-.plot .hit {
-  fill: transparent;
-  stroke: transparent;
-  cursor: pointer;
-  /* Browsers ring a tapped SVG element, which may not be the point shown. */
-  outline: none;
-}
-.plot .hit:focus-visible {
-  stroke: var(--focus);
-  stroke-width: 2px;
-}
+/* One frontier per model, told apart by pattern: long dashes for DeepSeek, dots for Qwen. */
 .plot .frontier {
   fill: none;
-  stroke: var(--series-v14);
+  stroke: var(--text-soft);
   stroke-width: 1.5px;
-  stroke-dasharray: 5 5;
+  stroke-dasharray: 10 6;
   opacity: 0.85;
 }
-.plot .path {
-  fill: none;
-  stroke: var(--line-strong);
-  stroke-width: 2px;
-  stroke-dasharray: 1;
-  stroke-dashoffset: 1;
-  animation: draw 1400ms var(--ease) 500ms forwards;
-}
-@keyframes draw {
-  to {
-    stroke-dashoffset: 0;
-  }
+.plot .frontier[data-model="qwen"] {
+  stroke-width: 3px;
+  stroke-dasharray: 0.1 7;
+  stroke-linecap: round;
 }
 .plot-legend {
   display: flex;
@@ -251,8 +230,11 @@
   stroke-width: 2px;
 }
 .frontier-key {
-  width: 1.5rem;
-  border-top: 2px dashed var(--series-v14);
+  width: 1.75rem;
+  border-top: 2px dashed var(--text-soft);
+}
+.frontier-key[data-model="qwen"] {
+  border-top: 3px dotted var(--text-soft);
 }
 .tooltip {
   position: absolute;
@@ -523,19 +505,16 @@ td.best {
   .arms {
     column-gap: var(--space-3);
   }
-  .arms[data-count="4"] {
+  .arms[data-count] {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .arms[data-count="4"] li:nth-child(n + 3) {
+  .arms li:nth-child(n + 3) {
     margin-block-start: var(--space-5);
   }
   .stack {
     gap: 2px;
   }
   .square {
-    width: calc((100% - 3 * 2px) / 4);
-  }
-  .arms[data-count="4"] .square {
     width: calc((100% - 7 * 2px) / 8);
   }
   .arm-name {
@@ -543,8 +522,5 @@ td.best {
   }
   .passes {
     font-size: var(--fs-xs);
-  }
-  .plot[data-view="path"] .mark-point text {
-    display: none;
   }
 }
