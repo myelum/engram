@@ -47,7 +47,7 @@ fn run_cli(root: &Path, data: &Path, args: &[&str], stdin_bytes: Option<&[u8]>) 
     (parsed, code)
 }
 
-fn v16_op_fixtures() -> [(&'static str, Value, bool); 7] {
+fn v16_op_fixtures() -> [(&'static str, Value, bool); 4] {
     let rev_hex = "a".repeat(64);
     [
         ("review", json!({ "limit": 50 }), false),
@@ -68,21 +68,6 @@ fn v16_op_fixtures() -> [(&'static str, Value, bool); 7] {
                     "path": "src/lib.rs"
                 }
             }),
-            true,
-        ),
-        ("quirk_list", json!({}), false),
-        (
-            "quirk_add",
-            json!({
-                "requestId": REQ_UUID,
-                "text": "Always quote globs in zsh.",
-                "tags": ["zsh", "shell"]
-            }),
-            true,
-        ),
-        (
-            "quirk_remove",
-            json!({ "requestId": REQ_UUID, "id": "Q-0123abcd" }),
             true,
         ),
     ]

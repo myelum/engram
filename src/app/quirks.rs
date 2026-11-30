@@ -1,44 +1,98 @@
-//! Application dispatch stubs for `quirk_list`, `quirk_add`, and `quirk_remove` (v1.6).
+//! Application handlers for machine quirks (v1.6 B5): `quirk_list` reads and operator-only
+//! `quirk_add` / `quirk_remove`. They touch the data directory only, never the ledger.
 
 use crate::app::AppDispatcher;
 use crate::contract::{
-    DomainError, EffectiveBudget, ErrorCode, QuirkAddArgs, QuirkListArgs, QuirkRemoveArgs,
+    DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ErrorDetails, QuirkAddArgs, QuirkItem,
+    QuirkListArgs, QuirkListData, QuirkRemoveArgs, WIRE_VERSION, encode_envelope_with_lf, fits,
+    format_utc_timestamp,
 };
+use crate::store::ledger::preflight_envelope;
+use crate::store::quirks::{delete_quirk, insert_quirk, load_quirks, update_quirks};
 
 impl AppDispatcher {
-    /// Handles `quirk_list` (stub until RT10a implements machine quirks).
+    /// Handles `quirk_list`: the machine-wide list, oldest first, without side effects.
     pub(super) fn quirk_list_op(
         &mut self,
         _args: QuirkListArgs,
-        _budget: EffectiveBudget,
+        budget: EffectiveBudget,
     ) -> Result<String, DomainError> {
-        Err(DomainError::new(
-            ErrorCode::InvalidInput,
-            "quirk_list is not available in this build",
-        ))
+        pack_quirk_list(load_quirks(&self.paths.data_dir)?, budget)
     }
 
-    /// Handles `quirk_add` (stub until RT10a implements machine quirks).
+    /// Handles `quirk_add`: operator-only, idempotent by value with no receipt replay. The receipt
+    /// is preflighted before the file is written.
     pub(super) fn quirk_add_op(
         &mut self,
-        _args: QuirkAddArgs,
-        _budget: EffectiveBudget,
+        args: QuirkAddArgs,
+        budget: EffectiveBudget,
     ) -> Result<String, DomainError> {
-        Err(DomainError::new(
-            ErrorCode::InvalidInput,
-            "quirk_add is not available in this build",
-        ))
+        self.require_operator("quirk_add", "add TEXT")?;
+        let added_at = format_utc_timestamp(self.clock.now_utc_secs());
+        update_quirks(&self.paths.data_dir, |items| {
+            let item = insert_quirk(items, &args.text, &args.tags, added_at)?;
+            preflight_envelope(&item, budget)
+        })
     }
 
-    /// Handles `quirk_remove` (stub until RT10a implements machine quirks).
+    /// Handles `quirk_remove`: operator-only. The receipt is the removed record, so its text can
+    /// be added back.
     pub(super) fn quirk_remove_op(
         &mut self,
-        _args: QuirkRemoveArgs,
-        _budget: EffectiveBudget,
+        args: QuirkRemoveArgs,
+        budget: EffectiveBudget,
     ) -> Result<String, DomainError> {
+        self.require_operator("quirk_remove", &format!("remove {}", args.id))?;
+        update_quirks(&self.paths.data_dir, |items| {
+            preflight_envelope(&delete_quirk(items, &args.id)?, budget)
+        })
+    }
+
+    fn require_operator(&self, op: &str, admin_args: &str) -> Result<(), DomainError> {
+        if self.caps.operator {
+            return Ok(());
+        }
         Err(DomainError::new(
-            ErrorCode::InvalidInput,
-            "quirk_remove is not available in this build",
+            ErrorCode::PermissionDenied,
+            format!(
+                "{op} requires the operator channel; run engram admin quirk {admin_args} in a terminal"
+            ),
         ))
+    }
+}
+
+/// Drops the newest items until the envelope fits and marks it `truncated`. Fails when not even
+/// the oldest item fits.
+fn pack_quirk_list(
+    mut items: Vec<QuirkItem>,
+    budget: EffectiveBudget,
+) -> Result<String, DomainError> {
+    let total = items.len();
+    loop {
+        let shown = items.len();
+        let env = EnvelopeOk {
+            v: WIRE_VERSION,
+            ok: true,
+            data: QuirkListData { items },
+            truncated: shown < total,
+        };
+        let (encoded, meas) = encode_envelope_with_lf(&env)
+            .map_err(|_| DomainError::new(ErrorCode::InternalError, "quirk_list encode failed"))?;
+        if fits(meas, budget) {
+            return Ok(encoded);
+        }
+        items = env.data.items;
+        if shown <= 1 {
+            return Err(DomainError::new(
+                ErrorCode::BudgetTooSmall,
+                "quirk_list envelope exceeds budget",
+            )
+            .with_details(ErrorDetails {
+                needed_tokens: Some(meas.tokens),
+                needed_bytes: Some(meas.bytes),
+                ..ErrorDetails::default()
+            }));
+        }
+        items.pop();
     }
 }

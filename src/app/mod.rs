@@ -206,6 +206,9 @@ impl AppDispatcher {
         let touches_ledger = !matches!(
             req.op,
             OperationV1::Recall(_) | OperationV1::Outline(_) | OperationV1::Index(_)
+        ) && !matches!(
+            req.op,
+            OperationV1::QuirkList(_) | OperationV1::QuirkAdd(_) | OperationV1::QuirkRemove(_)
         );
         let receipt_probe = durable_mutation_probe(&req.op, &self.paths.root_id);
         let outcome = self.execute_op(req.op, budget);
