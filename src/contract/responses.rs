@@ -17,8 +17,9 @@ use crate::contract::types::{
     EvidenceRef, MemoryKind, StoryStatus, TicketKind, VerificationStatus,
 };
 
-/// One entry in `boot.data.hot`.
+/// One entry in `boot.data.hot`; v1.6 labels are skipped at their 1.5 defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BootHotItem {
     pub id: String,
     pub kind: MemoryKind,
@@ -26,6 +27,42 @@ pub struct BootHotItem {
     pub heat: u16,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub pinned: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification_status: Option<VerificationStatus>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contradicted_by: Vec<String>,
+    /// Pre-strip text, kept only to rebuild the exact 1.5 fallback row; never serialized.
+    #[serde(skip)]
+    pub legacy_text: Option<String>,
+}
+
+impl BootHotItem {
+    /// Copies this row into the exact v1.5 wire shape, restoring any stripped title line.
+    #[must_use]
+    pub fn to_v15_shape(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            kind: self.kind,
+            text: self
+                .legacy_text
+                .clone()
+                .unwrap_or_else(|| self.text.clone()),
+            heat: self.heat,
+            path: self.path.clone(),
+            title: None,
+            pinned: false,
+            origin: None,
+            verification_status: None,
+            contradicted_by: Vec::new(),
+            legacy_text: None,
+        }
+    }
 }
 
 /// Ready candidate included in `boot.data.ready`.
@@ -74,6 +111,10 @@ pub struct BootData {
     pub focus: Option<BootFocus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latest_handoff: Option<BootHandoffHint>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub scoped_omitted: u32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub agent_rows_omitted: u32,
 }
 
 /// Item in `memory_search` response.

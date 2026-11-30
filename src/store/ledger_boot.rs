@@ -21,7 +21,7 @@ use crate::store::ledger_read::{
     digest_filter, pack_paged_list, resolve_snapshot_tx, validate_cursor_if_present,
 };
 use crate::store::ledger_sets::{
-    IdSetKind, load_edge_set, load_id_set_map, load_memory_rev, load_ticket_rev,
+    IdSetKind, StoredMemoryRev, load_edge_set, load_id_set_map, load_memory_rev, load_ticket_rev,
 };
 
 impl LedgerStore {
@@ -88,16 +88,7 @@ impl LedgerStore {
 
         let mut active_memories = Vec::with_capacity(active_map.len());
         for rev in active_map.values() {
-            let m = load_memory_rev(&tx, rev)?;
-            active_memories.push(BootCandidate {
-                id: m.id,
-                kind: m.kind,
-                text: m.text,
-                pinned: m.pinned && m.scope_paths.is_empty(),
-                last_touch: m.last_touch,
-                story: m.story,
-                evidence_path: m.evidence.map(|e| e.path),
-            });
+            active_memories.push(boot_candidate(load_memory_rev(&tx, rev)?));
         }
 
         let latest_handoff = if args.snapshot.is_none() {
@@ -199,6 +190,28 @@ impl LedgerStore {
                 next_cursor,
             },
         )
+    }
+}
+
+/// Projects one stored memory revision into the pure boot candidate shape.
+fn boot_candidate(m: StoredMemoryRev) -> BootCandidate {
+    BootCandidate {
+        id: m.id,
+        kind: m.kind,
+        text: m.text,
+        pinned: m.pinned,
+        last_touch: m.last_touch,
+        story: m.story,
+        evidence_path: m.evidence.map(|e| e.path),
+        title: m.title,
+        origin: m.origin,
+        verification: m.verification_status,
+        scoped: !m.scope_paths.is_empty(),
+        draft: m.draft,
+        expires_at: m.expires_at,
+        outcomes: m.outcomes,
+        // AW5b fills reverse contradicts links.
+        contradicted_by: Vec::new(),
     }
 }
 

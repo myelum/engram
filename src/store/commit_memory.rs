@@ -267,6 +267,12 @@ pub(crate) fn validate_pins_on_commit(
             text: m.text,
             heat: PIN_HEAT,
             path,
+            title: None,
+            pinned: false,
+            origin: None,
+            verification_status: None,
+            contradicted_by: Vec::new(),
+            legacy_text: None,
         });
     }
     pins.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));

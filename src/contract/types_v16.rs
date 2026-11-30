@@ -489,7 +489,9 @@ fn parse_setting_u16(raw: &str, field: &str, min: u16, max: u16) -> Result<u16, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contract::types::{EvidenceRef, MemoryKind, validate_evidence_span};
+    use crate::contract::types::{
+        EvidenceRef, MemoryKind, VerificationStatus, validate_evidence_span,
+    };
     use crate::contract::validate::decode_and_validate_request;
     use crate::core::boot::{BootCandidate, BootScope, pack_boot_envelope};
     use crate::core::heat::kind_decay_params;
@@ -625,6 +627,14 @@ mod tests {
                 pinned: false,
                 last_touch: now,
                 evidence_path: None,
+                title: None,
+                origin: "agent".to_owned(),
+                verification: VerificationStatus::Unverified,
+                scoped: false,
+                draft: false,
+                expires_at: None,
+                outcomes: OutcomeCounts::default(),
+                contradicted_by: Vec::new(),
             }],
             budget: crate::contract::EffectiveBudget {
                 tokens: 2048,
@@ -653,6 +663,14 @@ mod tests {
                 pinned: false,
                 last_touch: now,
                 evidence_path: None,
+                title: None,
+                origin: "agent".to_owned(),
+                verification: VerificationStatus::Unverified,
+                scoped: false,
+                draft: false,
+                expires_at: None,
+                outcomes: OutcomeCounts::default(),
+                contradicted_by: Vec::new(),
             }],
             budget: crate::contract::EffectiveBudget {
                 tokens: 2048,

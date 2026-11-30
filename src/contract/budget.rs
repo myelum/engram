@@ -225,6 +225,12 @@ mod tests {
                 text: "Quote \"\\\" and emoji 🚀 and 日本語 and newline\ntab\t".to_owned(),
                 heat: 1000,
                 path: None,
+                title: None,
+                pinned: false,
+                origin: None,
+                verification_status: None,
+                contradicted_by: Vec::new(),
+                legacy_text: None,
             },
             BootHotItem {
                 id: "INV-2".to_owned(),
@@ -232,6 +238,12 @@ mod tests {
                 text: "Never drop user data; fsync file + parent dir.".to_owned(),
                 heat: 1000,
                 path: None,
+                title: None,
+                pinned: false,
+                origin: None,
+                verification_status: None,
+                contradicted_by: Vec::new(),
+                legacy_text: None,
             },
         ];
         let bound = check_pin_admission(&pins).expect("two pins must fit 1,536 tokens");
@@ -252,6 +264,8 @@ mod tests {
                         ready: Vec::new(),
                         focus: None,
                         latest_handoff: None,
+                        scoped_omitted: 0,
+                        agent_rows_omitted: 0,
                     },
                     truncated,
                 };
@@ -289,6 +303,12 @@ mod tests {
                 text,
                 heat: 1000,
                 path: None,
+                title: None,
+                pinned: false,
+                origin: None,
+                verification_status: None,
+                contradicted_by: Vec::new(),
+                legacy_text: None,
             }];
             if let Ok(bound) = check_pin_admission(&pins) {
                 let env = EnvelopeOk {
@@ -301,6 +321,8 @@ mod tests {
                         ready: Vec::new(),
                         focus: None,
                         latest_handoff: None,
+                        scoped_omitted: 0,
+                        agent_rows_omitted: 0,
                     },
                     truncated,
                 };
