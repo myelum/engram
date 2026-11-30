@@ -3,7 +3,7 @@
   min-height: 100svh;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: center;
   gap: var(--space-5);
   padding-block: 7rem var(--space-7);
   overflow: clip;
@@ -17,23 +17,25 @@
 }
 .release-row {
   display: grid;
-  /* Seven places: six releases and the next one; `releaseCenters` uses the same width. */
-  grid-template-columns: repeat(7, 13.8vw);
+  /* One column per entry of the column model, which uses the same width on the stage. */
+  grid-auto-flow: column;
+  grid-auto-columns: 13.8vw;
   justify-content: center;
 }
 @media (min-width: 900px) and (max-width: 1280px) {
-  .release-row li {
+  .release-row > li {
     padding-inline: var(--space-2);
   }
 }
 .release-slot {
-  flex: 1;
-  min-height: 15vw;
+  flex: none;
+  /* A figure is about 12vw across: 13.8vw columns, `discRadius` 0.43 of one. */
+  height: 14vw;
 }
 :root[data-stage="off"] .release-slot {
   display: none;
 }
-.release-row li {
+.release-row > li {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -57,8 +59,76 @@
   color: var(--text-muted);
 }
 .release-next li {
-  border: 0;
   padding: var(--space-1) 0;
+}
+/* A range is longer than a version: smaller type in the same line box. */
+.release-row .release-range {
+  font-size: min(3rem, 3.2vw);
+  line-height: 2.94rem;
+  white-space: nowrap;
+}
+.release-older {
+  container-type: inline-size;
+}
+/* A long range takes two lines of the same line box, sized to fit the column. */
+.release-row p.release-range[data-long] {
+  /* A character of the display face is at most 0.55em wide here. */
+  font-size: min(1.47rem, 100cqi / (var(--line-chars) * 0.55));
+  line-height: 1.47rem;
+}
+.release-range[data-long] span {
+  display: block;
+}
+.release-discs {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-content: center;
+}
+/* With the stage drawing, the discs are on the canvas and the box takes no room. */
+.release-discs:empty {
+  display: none;
+}
+:root[data-stage="off"] .release-discs {
+  align-self: center;
+  width: min(100%, 12rem);
+  aspect-ratio: 1;
+  flex: none;
+}
+.release-lines li {
+  padding-block: var(--space-1);
+  line-height: 1.4;
+}
+.release-lines .num {
+  color: var(--text);
+  margin-inline-end: var(--space-1);
+}
+.release-older summary {
+  cursor: pointer;
+  min-height: 2.75rem;
+  font-weight: 560;
+  font-size: var(--fs-s);
+}
+/* Takes the height the other columns leave, so opening the list never grows the row. */
+.release-fold {
+  position: relative;
+  flex: 1;
+  min-height: 9rem;
+}
+.release-fold summary {
+  height: 2.75rem;
+  /* The label wraps to two lines in the narrowest columns. */
+  line-height: 1.25;
+  align-content: center;
+}
+.release-scroll {
+  position: absolute;
+  inset: 2.75rem 0 0;
+  overflow-y: auto;
+}
+/* Closed content must not stay laid out over the page. */
+.release-fold details:not([open]) .release-scroll {
+  display: none;
 }
 .releases .static-figure,
 :root[data-stage="off"] .releases .static-figure {
@@ -136,12 +206,24 @@
     display: none;
   }
   .release-row {
+    grid-auto-flow: row;
+    grid-auto-columns: auto;
     grid-template-columns: 1fr;
     gap: var(--space-5);
     padding-inline: var(--gutter);
   }
-  .release-row li {
+  .release-row > li,
+  .release-next li {
     padding-inline-start: var(--space-4);
+  }
+  .release-older summary {
+    padding-block: var(--space-2);
+    font-size: var(--fs-m);
+  }
+  .release-row .release-older summary .release-range {
+    font-size: 2rem;
+    margin-inline-end: var(--space-3);
+    color: var(--text);
   }
   .releases .static-figure,
   :root[data-stage="off"] .releases .static-figure {
@@ -160,5 +242,19 @@
     aspect-ratio: 1;
     border: 1px dashed var(--line-strong);
     border-radius: 50%;
+  }
+}
+
+/* Last, so it outranks the release figure sizes above at both layouts. */
+:root .releases .release-discs .static-figure {
+  display: block;
+  width: var(--disc-size);
+  margin: 0;
+}
+@media (max-width: 899px) {
+  .releases .release-discs {
+    width: 8rem;
+    aspect-ratio: 1;
+    flex: none;
   }
 }
