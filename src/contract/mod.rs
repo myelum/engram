@@ -2,6 +2,7 @@
 
 pub mod budget;
 pub mod cursor;
+pub mod fields;
 pub mod json;
 pub mod requests;
 pub mod responses;
@@ -10,6 +11,7 @@ mod responses_resume;
 pub mod secrets;
 pub mod types;
 pub mod validate;
+mod validate_ops;
 mod validate_v11;
 
 pub use budget::{
