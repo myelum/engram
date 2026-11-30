@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 
 use crate::contract::{
     BootData, BootFocus, BootHandoffHint, BootHotItem, BootReadyItem, DomainError, EffectiveBudget,
-    EnvelopeMeasurement, EnvelopeOk, ErrorCode, ErrorDetails, MIN_BUDGET_BYTES, MIN_BUDGET_TOKENS,
-    MemoryKind, OutcomeCounts, VerificationStatus, WIRE_VERSION, count_tokens,
+    EnvelopeMeasurement, EnvelopeOk, ErrorCode, ErrorDetails, HandoffTier, MIN_BUDGET_BYTES,
+    MIN_BUDGET_TOKENS, MemoryKind, OutcomeCounts, VerificationStatus, WIRE_VERSION, count_tokens,
     encode_envelope_with_lf, fits, format_utc_timestamp,
 };
 use crate::core::boot_rank::partition_and_rank;
@@ -69,6 +69,7 @@ pub struct BootHandoffCandidate {
     pub summary: String,
     pub next_steps: Vec<String>,
     pub verification: Option<String>,
+    pub tier: HandoffTier,
 }
 
 /// Pure inputs required to pack a deterministic boot packet.
@@ -320,6 +321,7 @@ fn build_handoff_tiers(c: &BootHandoffCandidate) -> (BootHandoffHint, Vec<BootHa
             .verification
             .as_deref()
             .map(|v| truncate_utf8_bytes(v, BOOT_HANDOFF_VERIFICATION_MAX_BYTES)),
+        tier: c.tier,
     };
     let mut fallbacks = Vec::with_capacity(2);
     for max_bytes in [
@@ -334,6 +336,7 @@ fn build_handoff_tiers(c: &BootHandoffCandidate) -> (BootHandoffHint, Vec<BootHa
             summary: truncate_utf8_bytes(&c.summary, max_bytes),
             next_steps: Vec::new(),
             verification: None,
+            tier: c.tier,
         };
         if fb != rich && fallbacks.last() != Some(&fb) {
             fallbacks.push(fb);
@@ -694,6 +697,7 @@ mod tests {
             summary: "Boundary handoff summary".to_owned(),
             next_steps: vec!["next".to_owned()],
             verification: Some("ok".to_owned()),
+            tier: HandoffTier::Rich,
         };
         let (rich, _) = build_handoff_tiers(&cand);
         let with_hint = BootData {
@@ -855,6 +859,7 @@ mod tests {
                 summary: dense_summary.clone(),
                 next_steps: vec!["step 1".to_owned()],
                 verification: Some("ok".to_owned()),
+                tier: HandoffTier::Rich,
             }),
             ready_stories: Vec::new(),
             active_memories: Vec::new(),

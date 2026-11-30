@@ -488,6 +488,7 @@ fn worst_case_handoff_item(args: &HandoffSaveArgs, max_id: &str, drifted: bool) 
         checks: args.checks.clone(),
         supersedes_id: args.supersedes_id.clone(),
         resolved_at: Some("2099-12-31T23:59:59Z".to_owned()),
+        tier: args.tier.unwrap_or_default(),
     }
 }
 

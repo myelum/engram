@@ -3,7 +3,7 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::contract::{DomainError, HandoffItem, format_utc_timestamp};
+use crate::contract::{DomainError, HandoffItem, HandoffTier, format_utc_timestamp};
 use crate::core::heat::{BootHandoffCandidate, BootScope};
 use crate::store::handoff_store::{SELECT_HANDOFF_COLS, decode_handoff_row, decode_json_vec};
 use crate::store::ledger::load_current_epoch_tx;
@@ -19,9 +19,11 @@ pub fn load_latest_open_handoff_candidate_tx(
     let Some(winning_id) = select_latest_open_handoff_id_tx(conn, epoch, scope)? else {
         return Ok(None);
     };
+    let winning_id = prefer_open_rich_over_auto_tx(conn, epoch, winning_id)?;
     let row = conn
         .query_row(
-            "SELECT handoff_id, created_at, story, branch, summary, next_steps_json, verification
+            "SELECT handoff_id, created_at, story, branch, summary, next_steps_json, verification,
+                    tier
              FROM handoffs
              WHERE handoff_id = ?1",
             params![winning_id],
@@ -34,12 +36,14 @@ pub fn load_latest_open_handoff_candidate_tx(
                     r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
                     r.get::<_, Option<String>>(6)?,
+                    r.get::<_, String>(7)?,
                 ))
             },
         )
         .optional()
         .map_err(|e| map_sqlite_read_err(&e, "failed loading winning boot handoff row"))?;
-    let Some((id, created_at, story, branch, summary, next_steps_s, verification)) = row else {
+    let Some((id, created_at, story, branch, summary, next_steps_s, verification, tier_s)) = row
+    else {
         return Ok(None);
     };
     Ok(Some(BootHandoffCandidate {
@@ -50,7 +54,43 @@ pub fn load_latest_open_handoff_candidate_tx(
         summary,
         next_steps: decode_json_vec(&next_steps_s)?,
         verification,
+        tier: HandoffTier::parse_str(&tier_s)?,
     }))
+}
+
+/// W7: an auto checkpoint never outranks an open rich handoff of the same story and branch
+/// (NULL = NULL). Returns the newest such rich row, or the original winner when none exists.
+fn prefer_open_rich_over_auto_tx(
+    conn: &Connection,
+    epoch: i64,
+    winning_id: i64,
+) -> Result<i64, DomainError> {
+    let winner: Option<(String, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT tier, story, branch FROM handoffs WHERE handoff_id = ?1",
+            params![winning_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| map_sqlite_read_err(&e, "failed reading winning handoff tier"))?;
+    let Some((tier, story, branch)) = winner else {
+        return Ok(winning_id);
+    };
+    if tier != HandoffTier::Auto.as_str() {
+        return Ok(winning_id);
+    }
+    let rich: Option<i64> = conn
+        .query_row(
+            "SELECT handoff_id FROM handoffs
+             WHERE epoch = ?1 AND resolved_at IS NULL AND tier = 'rich'
+               AND story IS ?2 AND branch IS ?3
+             ORDER BY handoff_id DESC LIMIT 1",
+            params![epoch, story, branch],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| map_sqlite_read_err(&e, "failed selecting open rich handoff"))?;
+    Ok(rich.unwrap_or(winning_id))
 }
 
 fn select_latest_open_handoff_id_tx(
@@ -108,24 +148,36 @@ fn select_latest_open_handoff_id_tx(
 
 /// Picks the newest open current-epoch handoff whose story and branch match exactly (NULL = NULL)
 /// and whose session equals `session` or, when present, `continues`; `None` means nothing matches.
+/// Tier preference (W7): an auto save only targets auto rows; a rich (default) save prefers the
+/// newest open rich row and falls back to the newest open row of any tier when none exists.
 pub fn select_supersede_target_tx(
     conn: &Connection,
     story: Option<&str>,
     branch: Option<&str>,
     session: Option<&str>,
     continues: Option<&str>,
+    tier: Option<HandoffTier>,
 ) -> Result<Option<i64>, DomainError> {
     let epoch = load_current_epoch_tx(conn)?;
-    conn.query_row(
-        "SELECT handoff_id FROM handoffs
-         WHERE epoch = ?1 AND resolved_at IS NULL AND story IS ?2 AND branch IS ?3
-           AND (session IS ?4 OR (?5 IS NOT NULL AND session IS ?5))
-         ORDER BY handoff_id DESC LIMIT 1",
-        params![epoch, story, branch, session, continues],
-        |r| r.get(0),
-    )
-    .optional()
-    .map_err(|e| map_sqlite_read_err(&e, "failed selecting supersede-latest handoff id"))
+    let params = params![epoch, story, branch, session, continues];
+    let pick = |tier_clause: &str| -> Result<Option<i64>, DomainError> {
+        let sql = format!(
+            "SELECT handoff_id FROM handoffs
+             WHERE epoch = ?1 AND resolved_at IS NULL AND story IS ?2 AND branch IS ?3
+               AND (session IS ?4 OR (?5 IS NOT NULL AND session IS ?5)){tier_clause}
+             ORDER BY handoff_id DESC LIMIT 1"
+        );
+        conn.query_row(&sql, params, |r| r.get(0))
+            .optional()
+            .map_err(|e| map_sqlite_read_err(&e, "failed selecting supersede-latest handoff id"))
+    };
+    match tier {
+        Some(HandoffTier::Auto) => pick(" AND tier = 'auto'"),
+        _ => match pick(" AND tier = 'rich'")? {
+            Some(id) => Ok(Some(id)),
+            None => pick(""),
+        },
+    }
 }
 
 /// Counts open (unresolved) handoffs in the active epoch for `engram status`.
@@ -146,20 +198,31 @@ pub fn latest_handoff_at_tx(conn: &Connection) -> Result<Option<i64>, DomainErro
         .map_err(|e| map_sqlite_read_err(&e, "failed querying latest handoff timestamp"))
 }
 
-/// Loads the newest handoff for `story` in `epoch`, preferring unresolved checkpoints.
+/// Loads the newest handoff for `story` in `epoch`, preferring unresolved checkpoints and then
+/// an open rich handoff over a newer auto of the same branch (W7, same rule as boot latest-open).
 pub(crate) fn load_latest_story_handoff_tx(
     conn: &Connection,
     epoch: i64,
     story: &str,
     head_hash: &[u8; 32],
 ) -> Result<Option<HandoffItem>, DomainError> {
-    let sql = format!(
-        "{SELECT_HANDOFF_COLS}
-         WHERE epoch = ?1 AND story = ?2
-         ORDER BY (resolved_at IS NOT NULL) ASC, handoff_id DESC
-         LIMIT 1"
-    );
-    conn.query_row(&sql, params![epoch, story], |r| {
+    let winning_id: Option<i64> = conn
+        .query_row(
+            "SELECT handoff_id FROM handoffs
+             WHERE epoch = ?1 AND story = ?2
+             ORDER BY (resolved_at IS NOT NULL) ASC, handoff_id DESC
+             LIMIT 1",
+            params![epoch, story],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| map_sqlite_read_err(&e, "failed selecting latest story handoff id"))?;
+    let Some(winning_id) = winning_id else {
+        return Ok(None);
+    };
+    let winning_id = prefer_open_rich_over_auto_tx(conn, epoch, winning_id)?;
+    let sql = format!("{SELECT_HANDOFF_COLS} WHERE handoff_id = ?1");
+    conn.query_row(&sql, params![winning_id], |r| {
         decode_handoff_row(r, head_hash)
     })
     .optional()
