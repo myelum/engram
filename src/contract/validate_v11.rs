@@ -174,21 +174,7 @@ pub(super) fn validate_handoff_save(a: &mut HandoffSaveArgs) -> Result<(), Domai
             "handoff.tokenCount exceeds the wire-safe integer range (i64::MAX)",
         ));
     }
-    if let Some(st) = &a.story {
-        validate_logical_id(st, "handoff.story")?;
-    }
-    if let Some(br) = &a.branch {
-        validate_text(br, "handoff.branch", limits::SESSION_FIELD, false, true)?;
-    }
-    if let Some(sess) = &a.session {
-        validate_text(sess, "handoff.session", limits::SESSION_FIELD, false, true)?;
-    }
-    if let Some(h) = &a.harness {
-        validate_text(h, "handoff.harness", limits::SHORT_LABEL, false, true)?;
-    }
-    if let Some(m) = &a.model {
-        validate_text(m, "handoff.model", limits::SESSION_FIELD, false, true)?;
-    }
+    validate_handoff_identity(a)?;
     validate_text(
         &a.summary,
         "handoff.summary",
@@ -242,6 +228,42 @@ pub(super) fn validate_handoff_save(a: &mut HandoffSaveArgs) -> Result<(), Domai
     validate_handoff_checks(&a.checks)?;
     if let Some(sup) = &a.supersedes_id {
         parse_positive_decimal_id(sup, "handoff.supersedesId")?;
+    }
+    if a.supersede_latest && a.supersedes_id.is_some() {
+        return Err(DomainError::new(
+            ErrorCode::InvalidInput,
+            "handoff.supersedeLatest cannot combine with handoff.supersedesId",
+        ));
+    }
+    Ok(())
+}
+
+/// Validates the optional scope and identity labels (`story`, `branch`, `session`,
+/// `continuesSession`, `harness`, `model`) used for handoff scoping and supersede matching.
+fn validate_handoff_identity(a: &HandoffSaveArgs) -> Result<(), DomainError> {
+    if let Some(st) = &a.story {
+        validate_logical_id(st, "handoff.story")?;
+    }
+    if let Some(br) = &a.branch {
+        validate_text(br, "handoff.branch", limits::SESSION_FIELD, false, true)?;
+    }
+    if let Some(sess) = &a.session {
+        validate_text(sess, "handoff.session", limits::SESSION_FIELD, false, true)?;
+    }
+    if let Some(cont) = &a.continues_session {
+        validate_text(
+            cont,
+            "handoff.continuesSession",
+            limits::SESSION_FIELD,
+            false,
+            true,
+        )?;
+    }
+    if let Some(h) = &a.harness {
+        validate_text(h, "handoff.harness", limits::SHORT_LABEL, false, true)?;
+    }
+    if let Some(m) = &a.model {
+        validate_text(m, "handoff.model", limits::SESSION_FIELD, false, true)?;
     }
     Ok(())
 }
@@ -484,6 +506,9 @@ mod tests {
             tracked_files: Vec::new(),
             checks: Vec::new(),
             supersedes_id: None,
+            supersede_latest: false,
+            continues_session: None,
+            tier: None,
         }
     }
 
@@ -570,6 +595,39 @@ mod tests {
         assert_eq!(
             validate_handoff_save(&mut a).unwrap_err().code,
             ErrorCode::InvalidInput
+        );
+    }
+
+    #[test]
+    fn handoff_save_rejects_supersede_latest_combined_with_supersedes_id() {
+        let mut a = dense_args(0);
+        a.summary = "ok".to_owned();
+        a.touched_files = Vec::new();
+        a.supersede_latest = true;
+        assert!(validate_handoff_save(&mut a).is_ok());
+        a.supersedes_id = Some("1".to_owned());
+        assert_eq!(
+            validate_handoff_save(&mut a).unwrap_err().code,
+            ErrorCode::InvalidInput
+        );
+    }
+
+    #[test]
+    fn handoff_save_continues_session_follows_session_field_rules() {
+        let mut a = dense_args(0);
+        a.summary = "ok".to_owned();
+        a.touched_files = Vec::new();
+        a.continues_session = Some("sess-0".to_owned());
+        assert!(validate_handoff_save(&mut a).is_ok());
+        a.continues_session = Some("x".repeat(limits::SESSION_FIELD + 1));
+        assert_eq!(
+            validate_handoff_save(&mut a).unwrap_err().code,
+            ErrorCode::InvalidInput
+        );
+        a.continues_session = Some("ghp_0123456789abcdef0123456789abcdef0123".to_owned());
+        assert_eq!(
+            validate_handoff_save(&mut a).unwrap_err().code,
+            ErrorCode::SecretBlocked
         );
     }
 }

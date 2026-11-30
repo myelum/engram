@@ -416,6 +416,9 @@ fn map_handoff_cmd(command: Command) -> Result<OperationV1, DomainError> {
                 tracked_files: Vec::new(),
                 checks,
                 supersedes_id: args.supersedes_id,
+                supersede_latest: false,
+                continues_session: None,
+                tier: None,
             })))
         }
         _ => Err(DomainError::new(

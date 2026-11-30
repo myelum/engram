@@ -6,6 +6,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::contract::{DomainError, HandoffItem, format_utc_timestamp};
 use crate::core::heat::{BootHandoffCandidate, BootScope};
 use crate::store::handoff_store::{SELECT_HANDOFF_COLS, decode_handoff_row, decode_json_vec};
+use crate::store::ledger::load_current_epoch_tx;
 use crate::store::map_sqlite_read_err;
 
 /// Selects the newest unresolved current-epoch scope-matching handoff ID first, then fetches
@@ -103,6 +104,28 @@ fn select_latest_open_handoff_id_tx(
             Ok(None)
         }
     }
+}
+
+/// Picks the newest open current-epoch handoff whose story and branch match exactly (NULL = NULL)
+/// and whose session equals `session` or, when present, `continues`; `None` means nothing matches.
+pub fn select_supersede_target_tx(
+    conn: &Connection,
+    story: Option<&str>,
+    branch: Option<&str>,
+    session: Option<&str>,
+    continues: Option<&str>,
+) -> Result<Option<i64>, DomainError> {
+    let epoch = load_current_epoch_tx(conn)?;
+    conn.query_row(
+        "SELECT handoff_id FROM handoffs
+         WHERE epoch = ?1 AND resolved_at IS NULL AND story IS ?2 AND branch IS ?3
+           AND (session IS ?4 OR (?5 IS NOT NULL AND session IS ?5))
+         ORDER BY handoff_id DESC LIMIT 1",
+        params![epoch, story, branch, session, continues],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(|e| map_sqlite_read_err(&e, "failed selecting supersede-latest handoff id"))
 }
 
 /// Counts open (unresolved) handoffs in the active epoch for `engram status`.

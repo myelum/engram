@@ -526,6 +526,9 @@ mod tests {
             tracked_files: vec![],
             checks: vec![],
             supersedes_id: None,
+            supersede_latest: false,
+            continues_session: None,
+            tier: None,
         };
         let d_none = hash_handoff_save_request(&base);
         let expected_v11_preimage = "engram.v1.request.handoff_save\0{\"branch\":\"main\",\"completed\":[\"a\"],\"harness\":null,\"model\":null,\"nextSteps\":[\"b\"],\"op\":\"handoff_save\",\"openQuestions\":[],\"session\":null,\"story\":\"S1\",\"summary\":\"checkpoint\",\"supersedesId\":null,\"tokenCount\":250000,\"touchedFiles\":[\"src/lib.rs\"],\"verification\":\"ok\"}";
