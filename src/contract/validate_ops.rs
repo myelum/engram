@@ -7,8 +7,8 @@ use crate::contract::requests::{
 use crate::contract::types::{
     DomainError, ErrorCode, EvidenceRef, InspectKind, InspectView, MAX_CHANGES_PER_COMMIT,
     MAX_MEMORY_LINKS, MemoryKind, limits, parse_nonneg_decimal_id, parse_positive_decimal_id,
-    validate_limit, validate_logical_id, validate_relative_path, validate_sha256_hex,
-    validate_tagged_blob, validate_text, validate_uuid,
+    validate_evidence_span, validate_limit, validate_logical_id, validate_relative_path,
+    validate_sha256_hex, validate_tagged_blob, validate_text, validate_uuid,
 };
 use crate::contract::validate_v11::{validate_ticket_patch, validate_ticket_put};
 
@@ -132,6 +132,7 @@ fn validate_evidence(ev: &EvidenceRef) -> Result<(), DomainError> {
         validate_text(sym, "evidence.symbol", limits::SYMBOL_NAME, false, true)?;
     }
     validate_tagged_blob(&ev.blob, "evidence.blob")?;
+    validate_evidence_span(ev.first_line, ev.last_line, ev.span_hash.as_deref())?;
     Ok(())
 }
 

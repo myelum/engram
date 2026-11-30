@@ -5,11 +5,13 @@ pub mod cursor;
 pub mod fields;
 pub mod json;
 pub mod requests;
+pub mod requests_v16;
 pub mod responses;
 mod responses_activity;
 mod responses_resume;
 pub mod secrets;
 pub mod types;
+pub mod types_v16;
 pub mod validate;
 mod validate_ops;
 mod validate_v11;
@@ -27,9 +29,11 @@ pub use json::{
     canonical_to_serde_value, parse_strict_json, to_canonical_json,
 };
 pub use requests::*;
+pub use requests_v16::*;
 pub use responses::*;
 pub use secrets::{SecretMatch, detect_secret};
 pub use types::*;
+pub use types_v16::*;
 pub use validate::{decode_and_validate_request, decode_mcp_tool_call, validate_request};
 pub use validate_v11::{MAX_HANDOFF_FILES, validate_handoff_readable_within_server_max};
 

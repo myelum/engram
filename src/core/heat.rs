@@ -284,6 +284,7 @@ pub const fn kind_decay_params(kind: MemoryKind) -> (u64, u16) {
         MemoryKind::Blocker => (7 * 1_440, 1_000),
         MemoryKind::Finding => (14 * 1_440, 800),
         MemoryKind::File => (2 * 1_440, 750),
+        MemoryKind::DeadEnd => (14 * 1_440, 800),
     }
 }
 
@@ -336,6 +337,12 @@ mod tests {
         );
         // Clock reversal clamps negative age to 0.
         assert_eq!(compute_heat(MemoryKind::Finding, false, t0 + 3600, t0), 800);
+        // DeadEnd matches Finding decay (14-day half-life, 800 initial).
+        assert_eq!(compute_heat(MemoryKind::DeadEnd, false, t0, t0), 800);
+        assert_eq!(
+            compute_heat(MemoryKind::DeadEnd, false, t0, t0 + 14 * 86_400),
+            400
+        );
         // Beyond 16 half-lives returns 0.
         assert_eq!(
             compute_heat(MemoryKind::File, false, t0, t0 + 33 * 86_400),

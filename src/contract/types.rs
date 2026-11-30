@@ -3,9 +3,10 @@
 use serde::{Deserialize, Serialize};
 
 pub use crate::contract::fields::{
-    format_utc_timestamp, parse_nonneg_decimal_id, parse_positive_decimal_id, parse_utc_timestamp,
-    validate_limit, validate_limit_with_default, validate_logical_id, validate_relative_path,
-    validate_sha256_hex, validate_tagged_blob, validate_text, validate_uuid,
+    MAX_EVIDENCE_LINE, format_utc_timestamp, parse_nonneg_decimal_id, parse_positive_decimal_id,
+    parse_utc_timestamp, validate_evidence_span, validate_limit, validate_limit_with_default,
+    validate_logical_id, validate_relative_path, validate_sha256_hex, validate_tagged_blob,
+    validate_text, validate_uuid,
 };
 
 /// Wire major version supported by this binary.
@@ -222,6 +223,7 @@ pub enum MemoryKind {
     Blocker,
     Finding,
     File,
+    DeadEnd,
 }
 
 impl MemoryKind {
@@ -234,6 +236,7 @@ impl MemoryKind {
             Self::Blocker => "blocker",
             Self::Finding => "finding",
             Self::File => "file",
+            Self::DeadEnd => "dead_end",
         }
     }
 
@@ -245,6 +248,7 @@ impl MemoryKind {
             "blocker" => Ok(Self::Blocker),
             "finding" => Ok(Self::Finding),
             "file" => Ok(Self::File),
+            "dead_end" => Ok(Self::DeadEnd),
             _ => Err(DomainError::new(
                 ErrorCode::InvalidInput,
                 "invalid memory kind",
@@ -430,10 +434,16 @@ pub enum InspectView {
 
 /// Historical evidence pointer attached to a memory revision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EvidenceRef {
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub symbol: Option<String>,
     pub blob: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_line: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_line: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub span_hash: Option<String>,
 }

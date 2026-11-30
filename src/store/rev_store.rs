@@ -206,6 +206,9 @@ pub fn load_memory_rev(conn: &Connection, rev: &[u8; 32]) -> Result<StoredMemory
                 path,
                 symbol: row.13,
                 blob,
+                first_line: None,
+                last_line: None,
+                span_hash: None,
             }),
             _ => None,
         };
