@@ -1,7 +1,6 @@
 /**
- * Engram's exact deterministic 256-step integer half-life cooling model (`src/core/heat.rs`),
- * continuous sub-day float curve for 60–120fps visual interpolation, live `cl100k_base`
- * 4,096-token boot packet ranker, and monochromatic thermal color/typography curves.
+ * Engram's 256-step integer half-life cooling (`src/core/heat.rs`), a smooth float curve for
+ * drawing, the 4,096-token boot packet ranking and the heat colour ramp.
  */
 
 import type { MemoryKind } from "../../server/types.ts";
@@ -22,15 +21,6 @@ export const MEMORY_KINDS: Readonly<Record<MemoryKind, KindSpec>> = {
 
 /** Unpinned memories cooling below 32 drop out of `engram boot` (still found by `memory-search`). */
 export const HEAT_FLOOR = 32;
-
-/** Maximum simulated cooling horizon in days. */
-export const MAX_SIM_DAY = 60;
-
-/** High-resolution normalized slider track resolution (`0..1000` -> `q in [0, 1]`). */
-export const SLIDER_RESOLUTION = 1000;
-
-/** Early-day pacing exponent so rapid half-life drops (Days 0..14) glide smoothly. */
-export const COOLING_CURVE_EXP = 1.5;
 
 /** Engram v1.2 default `engram boot` token budget (`cl100k_base`). */
 export const BOOT_BUDGET_TOKENS = 4096;
@@ -141,19 +131,7 @@ const DECAY_TABLE: readonly number[] = Array.from({ length: 256 }, (_, r) =>
   Math.round(1_000_000 * 2 ** (-r / 256)),
 );
 
-/** Maps normalized slider position `q in [0, 1]` onto continuous day `0..60` (`q ** 1.5`). */
-export function dayOfSliderQ(q: number): number {
-  const clamped = Math.max(0, Math.min(1, q));
-  return MAX_SIM_DAY * clamped ** COOLING_CURVE_EXP;
-}
-
-/** Inverse mapping from day `0..60` back to normalized slider position `q in [0, 1]`. */
-export function sliderQOfDay(day: number): number {
-  const clamped = Math.max(0, Math.min(MAX_SIM_DAY, day));
-  return (clamped / MAX_SIM_DAY) ** (1 / COOLING_CURVE_EXP);
-}
-
-/** Computes deterministic integer heat (`0..=1000`) for `memory` at simulated `day` (`0..60`). */
+/** Computes deterministic integer heat (`0..=1000`) for `memory` after `day` days. */
 export function computeHeatAtDay(memory: SampleMemory, day: number): number {
   if (memory.pinned) return 1000;
   const spec = MEMORY_KINDS[memory.kind];
@@ -178,11 +156,6 @@ export function computeHeatAtDayFloat(memory: SampleMemory, dayFloat: number): n
 
 function compareId(a: RankedMemory, b: RankedMemory): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-}
-
-/** Stable rank-order signature used to trigger FLIP animations only when order changes. */
-export function bootOrderSignature(packet: BootPacketState): string {
-  return `${packet.sent.map((r) => r.id).join(",")}|${packet.cooled.map((r) => r.id).join(",")}`;
 }
 
 /** Packs the `cl100k_base` boot packet for `day`: pins first, then warm entries by descending heat. */
@@ -247,17 +220,4 @@ export function heatCssColor(heat: number): string {
     }
   }
   return `var(${last[1]})`;
-}
-
-/** Derives cooling typography weight (`400..700`), tracking, and legibility opacity from heat. */
-export function heatTypography(heat: number): {
-  readonly weight: number;
-  readonly tracking: string;
-  readonly opacity: number;
-} {
-  const warmth = heat < HEAT_FLOOR ? 0 : (heat / 1000) ** 0.85;
-  const weight = Math.round(400 + warmth * 300);
-  const trackingEm = (-0.026 * warmth + 0.008 * (1 - warmth)).toFixed(4);
-  const opacity = Number((0.84 + warmth * 0.16).toFixed(3));
-  return { weight, tracking: `${trackingEm}em`, opacity };
 }

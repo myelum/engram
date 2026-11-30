@@ -192,7 +192,7 @@ const QWEN4_DATASET: BenchmarkDataset = {
       16_965,
       22.63,
       "9/9 · 8 calls",
-      "br",
+      "bl",
     ),
     pt(
       "q4-scr",
@@ -203,7 +203,7 @@ const QWEN4_DATASET: BenchmarkDataset = {
       19_440,
       25.41,
       "9/9 · 9 calls",
-      "tl",
+      "tr",
     ),
     pt(
       "q4-v13",
@@ -214,7 +214,7 @@ const QWEN4_DATASET: BenchmarkDataset = {
       22_231,
       26.53,
       "9/9 · 8 calls",
-      "tr",
+      "br",
     ),
     pt(
       "q4-v10",

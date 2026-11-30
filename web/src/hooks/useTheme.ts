@@ -53,7 +53,7 @@ export function useTheme(): {
     }
     const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
     if (meta) {
-      meta.content = theme === "light" ? "#fafaf9" : "#09090b";
+      meta.content = theme === "light" ? "#f2f4fa" : "#07112e";
     }
   }, [preference, theme]);
 

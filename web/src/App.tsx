@@ -1,46 +1,56 @@
-/**
- * Root SPA shell for the public 4-act Engram product showcase,
- * mounting the persistent full-bleed Three.js Engram Cortex behind all four acts.
- */
+/** The page: one 3D stage behind nine chapters. */
 
-import { useCallback, useRef, useState } from "react";
-import { EngramCortexCanvas } from "./components/EngramCortexCanvas.tsx";
-import { TopNav } from "./components/TopNav.tsx";
+import { useEffect } from "react";
+import { Amnesia } from "./chapters/Amnesia.tsx";
+import { Engrave } from "./chapters/Engrave.tsx";
+import { Evidence } from "./chapters/Evidence.tsx";
+import { Handoff } from "./chapters/Handoff.tsx";
+import { Heat } from "./chapters/Heat.tsx";
+import { Hero } from "./chapters/Hero.tsx";
+import { Leases } from "./chapters/Leases.tsx";
+import { Ledger } from "./chapters/Ledger.tsx";
+import { Releases } from "./chapters/Releases.tsx";
+import { Start } from "./chapters/Start.tsx";
+import { Trust } from "./chapters/Trust.tsx";
+import { ChapterRail } from "./components/ChapterRail.tsx";
+import { Nav } from "./components/Nav.tsx";
 import { useOverview } from "./hooks/useOverview.ts";
 import { useReducedMotion } from "./hooks/useReducedMotion.ts";
 import { useTheme } from "./hooks/useTheme.ts";
-import { createSceneDirector, type SceneDirector } from "./lib/cortex-engine.ts";
-import { LandingPage } from "./pages/LandingPage.tsx";
+import { StageCanvas } from "./stage/StageCanvas.tsx";
+import { stageStore } from "./stage/store.ts";
 
-/** Root Engram public showcase application. */
 export function App() {
-  const [staticRenderTick, setStaticRenderTick] = useState(0);
-  const directorRef = useRef<SceneDirector>(createSceneDirector());
-  const reducedMotion = useReducedMotion();
   const { theme, toggleTheme } = useTheme();
-  const { overview, isLive } = useOverview();
+  const reducedMotion = useReducedMotion();
+  const { overview } = useOverview();
+  const headSeed = overview?.latestSnapshotShort ?? "engram";
 
-  const triggerStaticRender = useCallback(() => {
-    setStaticRenderTick((tick) => tick + 1);
-  }, []);
+  useEffect(() => {
+    stageStore.set({ headSeed });
+  }, [headSeed]);
 
   return (
     <>
-      <EngramCortexCanvas
-        directorRef={directorRef}
-        reducedMotion={reducedMotion}
-        staticRenderTick={staticRenderTick}
-      />
-
-      <TopNav isLive={isLive} theme={theme} onToggleTheme={toggleTheme} />
-
-      <LandingPage
-        overview={overview}
-        isLive={isLive}
-        directorRef={directorRef}
-        reducedMotion={reducedMotion}
-        onStaticSceneChange={triggerStaticRender}
-      />
+      <a className="skip-link" href="#main">
+        Skip to content
+      </a>
+      <StageCanvas theme={theme} reducedMotion={reducedMotion} />
+      <Nav theme={theme} onToggleTheme={toggleTheme} />
+      <ChapterRail />
+      <main id="main">
+        <Hero overview={overview} headSeed={headSeed} />
+        <Amnesia />
+        <Ledger overview={overview} />
+        <Engrave />
+        <Heat />
+        <Handoff />
+        <Trust />
+        <Leases />
+        <Evidence />
+        <Releases />
+        <Start overview={overview} headSeed={headSeed} />
+      </main>
     </>
   );
 }
