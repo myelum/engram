@@ -154,6 +154,15 @@ engram brief --story S42 --markdown
 engram check
 ```
 
+To give an agent the tools over MCP (in an unregistered folder the server connects but lists none):
+
+```bash
+claude mcp add --scope user engram -- engram mcp --allow-cache-refresh
+codex mcp add engram -- engram mcp --allow-cache-refresh
+```
+
+[adapters/README.md](adapters/README.md) covers Pi, write access, and the session-start context hook.
+
 ---
 
 ## What we want to build next
