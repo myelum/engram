@@ -544,6 +544,7 @@ mod tests {
                 first_line: 1,
                 last_line: 1,
                 ordinal: 0,
+                span_hash: None,
             },
         };
         let expired = Instant::now()

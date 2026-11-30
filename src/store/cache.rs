@@ -15,7 +15,7 @@ use crate::store::ledger::SidecarKeeper;
 pub const CACHE_APPLICATION_ID: i32 = 0x4543_4143;
 
 /// Current cache schema format version; mismatch triggers a clean rebuild.
-pub const CACHE_FORMAT_VERSION: i32 = 4;
+pub const CACHE_FORMAT_VERSION: i32 = 5;
 
 /// Maximum outline payload budget per worktree cache (256 MiB, `ARCHITECTURE.md:163`).
 pub const MAX_CACHE_PAYLOAD_BYTES: i64 = 256 * 1024 * 1024;
@@ -33,6 +33,7 @@ pub struct CacheMeta {
     pub discovery_phase: String,
     pub discovery_cursor: String,
     pub baseline_id: String,
+    pub full_index_at: Option<i64>,
 }
 
 /// Cached metadata for one indexed file.
@@ -67,6 +68,7 @@ pub struct CachedSymbolRow {
     pub first_line: u32,
     pub last_line: u32,
     pub ordinal: u32,
+    pub span_hash: Option<String>,
 }
 
 /// Candidate returned by exact/FTS lookup in `cache.db`.
@@ -179,7 +181,7 @@ impl WorktreeCache {
         let mut rows: Vec<CachedSymbolRow> = {
             let mut stmt = tx
                 .prepare(
-                    "SELECT rowid, kind, name, enclosing_symbol, signature, first_line, last_line, ordinal
+                    "SELECT rowid, kind, name, enclosing_symbol, signature, first_line, last_line, ordinal, span_hash
                      FROM symbols WHERE file_id = ?1
                      ORDER BY first_line ASC, ordinal ASC, rowid ASC",
                 )
@@ -280,7 +282,7 @@ impl WorktreeCache {
 
 pub(super) fn read_meta_conn(conn: &Connection) -> Result<CacheMeta, DomainError> {
     conn.query_row(
-        "SELECT project_id, root_id, incarnation, generation, discovery_phase, discovery_cursor, baseline_id
+        "SELECT project_id, root_id, incarnation, generation, discovery_phase, discovery_cursor, baseline_id, full_index_at
          FROM cache_meta WHERE singleton = 1",
         [],
         |r| {
@@ -293,6 +295,7 @@ pub(super) fn read_meta_conn(conn: &Connection) -> Result<CacheMeta, DomainError
                 discovery_phase: r.get(4)?,
                 discovery_cursor: r.get(5)?,
                 baseline_id: r.get(6)?,
+                full_index_at: r.get(7)?,
             })
         },
     )

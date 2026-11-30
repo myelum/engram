@@ -532,7 +532,7 @@ pub(crate) fn build_cached_rows(
     extracted: Vec<crate::source::parser::ExtractedSymbol>,
 ) -> (CachedFileRow, Vec<CachedSymbolRow>) {
     let mut payload_bytes: i64 = 0;
-    let symbols: Vec<CachedSymbolRow> = extracted
+    let mut symbols: Vec<CachedSymbolRow> = extracted
         .into_iter()
         .map(|s| {
             payload_bytes += if s.is_call {
@@ -553,9 +553,11 @@ pub(crate) fn build_cached_rows(
                 first_line: s.first_line,
                 last_line: s.last_line,
                 ordinal: s.ordinal,
+                span_hash: None,
             }
         })
         .collect();
+    crate::source::span::span_hashes_for(&read.bytes, &mut symbols);
     let file_row = CachedFileRow {
         path_key: read.path_key.clone(),
         display_path: read.path_key.clone(),

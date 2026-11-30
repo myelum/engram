@@ -7,7 +7,7 @@ use std::path::Path;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use crate::contract::{DomainError, ErrorCode};
-use crate::core::ident::identifier_parts_text;
+use crate::core::ident::{identifier_parts_text, path_parts_text};
 use crate::store::cache::{
     CachedFileRow, CachedSymbolRow, MAX_CACHE_DISK_BYTES, MAX_CACHE_PAYLOAD_BYTES, WorktreeCache,
     is_sqlite_busy,
@@ -216,8 +216,8 @@ fn upsert_batch_files_and_symbols_tx(
 
     let mut upsert_file = tx
         .prepare_cached(
-            "INSERT INTO files (path_key, display_path, handle_identity, size, mtime_ns, index_oid, blob_id, parser_version, state, file_gen, indexed_at, payload_bytes)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            "INSERT INTO files (path_key, display_path, handle_identity, size, mtime_ns, index_oid, blob_id, parser_version, state, file_gen, indexed_at, payload_bytes, path_parts)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(path_key) DO UPDATE SET
                 display_path = excluded.display_path,
                 handle_identity = excluded.handle_identity,
@@ -229,7 +229,8 @@ fn upsert_batch_files_and_symbols_tx(
                 state = excluded.state,
                 file_gen = excluded.file_gen,
                 indexed_at = excluded.indexed_at,
-                payload_bytes = excluded.payload_bytes
+                payload_bytes = excluded.payload_bytes,
+                path_parts = excluded.path_parts
              RETURNING file_id",
         )
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed preparing cached file upsert"))?;
@@ -259,6 +260,7 @@ fn upsert_batch_files_and_symbols_tx(
                     assigned_fg,
                     file.indexed_at,
                     file.payload_bytes,
+                    path_parts_text(&file.path_key),
                 ],
                 |r| r.get(0),
             )
@@ -290,8 +292,8 @@ fn insert_file_symbols_tx(
 ) -> Result<(), DomainError> {
     let mut ins_decl = tx
         .prepare_cached(
-            "INSERT INTO symbols (file_id, kind, name, parts, enclosing_symbol, signature, first_line, last_line, ordinal)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO symbols (file_id, kind, name, parts, enclosing_symbol, signature, first_line, last_line, ordinal, span_hash)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed preparing symbol insert"))?;
     let mut ins_call = tx
@@ -327,6 +329,7 @@ fn insert_file_symbols_tx(
                     sym.first_line,
                     sym.last_line,
                     sym.ordinal,
+                    sym.span_hash,
                 ])
                 .map_err(|_| DomainError::new(ErrorCode::IoError, "failed inserting symbol row"))?;
         }

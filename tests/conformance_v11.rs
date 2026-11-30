@@ -140,7 +140,10 @@ fn v11_cache_v3_normalized_call_sites_pagination_and_v2_auto_rebuild() {
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
         assert_eq!(ver, CACHE_FORMAT_VERSION);
-        assert_eq!(ver, 4, "v1.5 adds symbol_fts.parts (cache format 4)");
+        assert_eq!(
+            ver, 5,
+            "v1.6 adds file_path_fts, symbols.span_hash and full_index_at (cache format 5)"
+        );
         let decl_calls: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM symbols WHERE kind = 'call'",
@@ -268,7 +271,8 @@ fn v11_cache_v3_normalized_call_sites_pagination_and_v2_auto_rebuild() {
     let ver_after: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(ver_after, 4);
+    assert_eq!(ver_after, CACHE_FORMAT_VERSION);
+    assert_eq!(ver_after, 5);
 }
 
 #[test]
@@ -1264,6 +1268,7 @@ fn v11_batched_publish_fences_per_row_and_advances_generation_once() {
                 first_line: 1,
                 last_line: 1,
                 ordinal: 0,
+                span_hash: None,
             }],
         };
 
