@@ -1,6 +1,8 @@
 //! Compact MCP tool definitions and server instructions filtered strictly by launch capabilities
 //! (`ARCHITECTURE.md:61`).
 
+use std::path::Path;
+
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -39,10 +41,38 @@ impl McpToolSpec {
     }
 }
 
-/// `initialize` instructions for a server that has no registered root.
-pub const UNBOUND_INSTRUCTIONS: &str = "engram is not available: this directory is not registered \
-with engram, so no tools are listed. Ask the user to run `engram init --root <dir>` in a terminal, \
-then reconnect this MCP server.";
+/// Builds `initialize` instructions for a server that has no registered root.
+#[must_use]
+pub fn unbound_instructions(cwd: &Path) -> String {
+    let clean: String = cwd
+        .to_string_lossy()
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    let dir = if clean.is_empty() { "." } else { &clean };
+    let quoted = shell_quote(dir);
+    format!(
+        "engram is not available: this directory is not registered with engram, so no tools are \
+listed. Ask the user to run `engram init --root {quoted}` in a terminal, then reconnect this MCP \
+server."
+    )
+}
+
+/// Quotes a directory for safe pasting into a shell: bare only when every character is in
+/// `[A-Za-z0-9._/+:-]`; otherwise single quotes, escaping `'` as `'\''` on Unix and `''`
+/// (PowerShell style) on Windows.
+fn shell_quote(dir: &str) -> String {
+    let bare_safe =
+        |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '+' | ':' | '-');
+    if dir.chars().all(bare_safe) {
+        return dir.to_string();
+    }
+    #[cfg(windows)]
+    let escaped = dir.replace('\'', "''");
+    #[cfg(not(windows))]
+    let escaped = dir.replace('\'', r"'\''");
+    format!("'{escaped}'")
+}
 
 /// Builds compact `initialize` instructions for a bound server; never includes stored memory.
 #[must_use]
@@ -231,7 +261,27 @@ fn source_and_activity_read_specs() -> Vec<McpToolSpec> {
             "engram_inspect",
             "Use to read one memory or ticket in full, optionally verifying its evidence.",
             obj(
-                json!({"snapshot":{"type":"string"},"kind":{"type":"string"},"id":{"type":"string"},"verifyEvidence":{"type":"boolean"},"view":{"type":"string"}}),
+                json!({
+                    "snapshot": {"type": "string"},
+                    "kind": {
+                        "type": "string",
+                        "enum": [
+                            "memory",
+                            "ticket",
+                            "story",
+                            "epic",
+                            "invariant",
+                            "decision",
+                            "blocker",
+                            "finding",
+                            "file",
+                            "dead_end"
+                        ]
+                    },
+                    "id": {"type": "string"},
+                    "verifyEvidence": {"type": "boolean"},
+                    "view": {"type": "string", "enum": ["default", "story"]}
+                }),
                 &["kind", "id"],
             ),
         ),
@@ -341,5 +391,29 @@ fn obj(properties: Value, required: &[&str]) -> Value {
         json!({"type": "object", "additionalProperties": false, "properties": properties})
     } else {
         json!({"type": "object", "additionalProperties": false, "properties": properties, "required": required})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::unbound_instructions;
+
+    #[test]
+    fn unbound_instructions_strips_control_chars_from_path() {
+        let dir = Path::new("/tmp/proj\n\r\t\x1b[31m\x07name");
+        let text = unbound_instructions(dir);
+        assert!(
+            text.contains("engram init --root '/tmp/proj[31mname'"),
+            "{text}"
+        );
+        assert!(!text.chars().any(char::is_control), "{text:?}");
+    }
+
+    #[test]
+    fn unbound_instructions_falls_back_when_only_control_chars() {
+        let text = unbound_instructions(Path::new("\n\r\x1b"));
+        assert!(text.contains("engram init --root ."), "{text}");
     }
 }

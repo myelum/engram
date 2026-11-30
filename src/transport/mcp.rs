@@ -6,6 +6,7 @@
 
 use std::fmt;
 use std::io::{BufRead, Write};
+use std::path::PathBuf;
 
 use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::{Value, json};
@@ -43,7 +44,7 @@ pub enum McpBinding {
     /// Bound to a registered root: tool calls reach the application dispatcher.
     Bound(Box<AppDispatcher>),
     /// Launched outside any registered root: lists no tools and explains `engram init`.
-    Unbound,
+    Unbound { cwd: PathBuf },
 }
 
 /// Runs the synchronous single-flight stdio MCP loop until EOF or framing loss.

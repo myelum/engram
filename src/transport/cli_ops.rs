@@ -398,7 +398,11 @@ pub fn cmd_mcp(root_arg: Option<&Path>, allow_cache_refresh: bool, allow_write: 
         Ok(dispatcher) => McpBinding::Bound(Box::new(dispatcher)),
         Err(err) if err.code == ErrorCode::UnregisteredRoot => {
             write_stderr_code("unbound", &err.message);
-            McpBinding::Unbound
+            let cwd = root_arg
+                .map(Path::to_path_buf)
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from("."));
+            McpBinding::Unbound { cwd }
         }
         Err(err) => {
             write_stderr_code("startup", &err.message);

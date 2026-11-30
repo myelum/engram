@@ -172,7 +172,9 @@ fn mcp_replays_claude_code_transcript() {
         first_page["result"]["nextCursor"].is_null(),
         "all tools fit one page"
     );
-    assert!(tools_list_names(first_page).contains(&"engram_boot"));
+    let tools = tools_list_names(first_page);
+    assert_eq!(tools.len(), 14);
+    assert!(tools.contains(&"engram_boot"));
     let boot = &pairs.iter().find(|(r, _)| r["id"] == 3).unwrap().1;
     assert_eq!(boot["result"]["isError"], false, "{boot}");
 }

@@ -15,7 +15,7 @@ use crate::transport::mcp::{
     MCP_PROTOCOL_VERSION, McpBinding, McpSessionPhase, McpSessionState, rpc_error,
 };
 use crate::transport::mcp_schemas::{
-    UNBOUND_INSTRUCTIONS, bound_instructions, enabled_tool_specs, resolve_enabled_tool_op,
+    bound_instructions, enabled_tool_specs, resolve_enabled_tool_op, unbound_instructions,
 };
 
 /// Optional request metadata key clients may attach to any params object.
@@ -33,7 +33,7 @@ pub(crate) fn dispatch_mcp_method(
         "initialize" => {
             let instructions = match binding {
                 McpBinding::Bound(dispatcher) => bound_instructions(dispatcher.capabilities()),
-                McpBinding::Unbound => UNBOUND_INSTRUCTIONS.to_owned(),
+                McpBinding::Unbound { cwd } => unbound_instructions(cwd),
             };
             handle_initialize(session, id, params, &instructions)
         }
@@ -46,18 +46,30 @@ pub(crate) fn dispatch_mcp_method(
             if session.phase != McpSessionPhase::Ready {
                 return rpc_error(id, -32002, "Server not initialized");
             }
+            let start_offset = match parse_tools_cursor(params) {
+                Ok(off) => off,
+                Err(msg) => return rpc_error(id, -32602, msg),
+            };
             match binding {
-                McpBinding::Bound(dispatcher) => handle_tools_list(dispatcher, id, params),
-                McpBinding::Unbound => json!({"jsonrpc": "2.0", "id": id, "result": {"tools": []}}),
+                McpBinding::Bound(dispatcher) => handle_tools_list(dispatcher, id, start_offset),
+                McpBinding::Unbound { .. } => {
+                    json!({"jsonrpc": "2.0", "id": id, "result": {"tools": []}})
+                }
             }
         }
         "tools/call" => {
             if session.phase != McpSessionPhase::Ready {
                 return rpc_error(id, -32002, "Server not initialized");
             }
+            let (name, arguments) = match parse_tools_call_params(params) {
+                Ok(parsed) => parsed,
+                Err(msg) => return rpc_error(id, -32602, msg),
+            };
             match binding {
-                McpBinding::Bound(dispatcher) => handle_tools_call(dispatcher, id, params),
-                McpBinding::Unbound => unbound_tool_result(id),
+                McpBinding::Bound(dispatcher) => {
+                    handle_tools_call(dispatcher, id, &name, arguments)
+                }
+                McpBinding::Unbound { .. } => unbound_tool_result(id),
             }
         }
         _ => rpc_error(id, -32601, "Method not found"),
@@ -114,15 +126,7 @@ fn handle_initialize(
 }
 
 /// Returns every enabled tool from the cursor offset in one page (no `nextCursor`).
-fn handle_tools_list(
-    dispatcher: &AppDispatcher,
-    id: Value,
-    params: Option<CanonicalValue>,
-) -> Value {
-    let start_offset = match parse_tools_cursor(params) {
-        Ok(off) => off,
-        Err(msg) => return rpc_error(id, -32602, msg),
-    };
+fn handle_tools_list(dispatcher: &AppDispatcher, id: Value, start_offset: usize) -> Value {
     let all = enabled_tool_specs(dispatcher.capabilities());
     let Some(page) = all.get(start_offset..) else {
         return rpc_error(id, -32602, "Invalid tools/list cursor");
@@ -134,26 +138,34 @@ fn handle_tools_list(
     })
 }
 
+fn parse_tools_call_params(
+    params: Option<CanonicalValue>,
+) -> Result<(String, CanonicalValue), &'static str> {
+    let Some(CanonicalValue::Object(mut pmap)) = params else {
+        return Err("tools/call params must be an object");
+    };
+    let Some(CanonicalValue::String(name)) = pmap.remove("name") else {
+        return Err("tools/call requires string 'name'");
+    };
+    let arguments = match pmap.remove("arguments") {
+        None => CanonicalValue::Object(BTreeMap::new()),
+        Some(obj @ CanonicalValue::Object(_)) => obj,
+        Some(_) => return Err("tools/call arguments must be an object"),
+    };
+    pmap.remove(META_KEY);
+    if !pmap.is_empty() {
+        return Err("unknown tools/call params field");
+    }
+    Ok((name, arguments))
+}
+
 fn handle_tools_call(
     dispatcher: &mut AppDispatcher,
     id: Value,
-    params: Option<CanonicalValue>,
+    name: &str,
+    arguments: CanonicalValue,
 ) -> Value {
-    let Some(CanonicalValue::Object(mut pmap)) = params else {
-        return rpc_error(id, -32602, "tools/call params must be an object");
-    };
-    let Some(CanonicalValue::String(name)) = pmap.remove("name") else {
-        return rpc_error(id, -32602, "tools/call requires string 'name'");
-    };
-    let arguments = pmap
-        .remove("arguments")
-        .unwrap_or_else(|| CanonicalValue::Object(BTreeMap::new()));
-    pmap.remove(META_KEY);
-    if !pmap.is_empty() {
-        return rpc_error(id, -32602, "unknown tools/call params field");
-    }
-
-    let Some(op_name) = resolve_enabled_tool_op(&name, dispatcher.capabilities()) else {
+    let Some(op_name) = resolve_enabled_tool_op(name, dispatcher.capabilities()) else {
         return rpc_error(id, -32601, "Unknown or disabled tool");
     };
 

@@ -416,20 +416,94 @@ pub enum ClaimState {
 }
 
 /// Inspect target category.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InspectKind {
     Memory,
     Ticket,
 }
 
+impl InspectKind {
+    /// Static error message for invalid `InspectKind` wire values (never echoes input).
+    pub const INVALID_MSG: &'static str = "kind must be one of: memory, ticket (aliases: story, \
+epic, invariant, decision, blocker, finding, file, dead_end)";
+}
+
+impl<'de> Deserialize<'de> for InspectKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct InspectKindVisitor;
+
+        impl serde::de::Visitor<'_> for InspectKindVisitor {
+            type Value = InspectKind;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(InspectKind::INVALID_MSG)
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                match value {
+                    "memory" => Ok(InspectKind::Memory),
+                    "ticket" | "story" | "epic" => Ok(InspectKind::Ticket),
+                    other if MemoryKind::parse_str(other).is_ok() => Ok(InspectKind::Memory),
+                    _ => Err(E::custom(InspectKind::INVALID_MSG)),
+                }
+            }
+        }
+
+        deserializer
+            .deserialize_str(InspectKindVisitor)
+            .map_err(|_| serde::de::Error::custom(Self::INVALID_MSG))
+    }
+}
+
 /// Optional view mode on `inspect`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InspectView {
     #[default]
     Default,
     Story,
+}
+
+impl InspectView {
+    /// Static error message for invalid `InspectView` wire values (never echoes input).
+    pub const INVALID_MSG: &'static str = "view must be one of: default, story";
+}
+
+/// Returns the static safe message when a serde error came from `InspectKind` or `InspectView`.
+#[must_use]
+pub fn inspect_deserialize_error(err_msg: &str) -> Option<&'static str> {
+    match err_msg {
+        InspectKind::INVALID_MSG => Some(InspectKind::INVALID_MSG),
+        InspectView::INVALID_MSG => Some(InspectView::INVALID_MSG),
+        _ => None,
+    }
+}
+
+impl<'de> Deserialize<'de> for InspectView {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct InspectViewVisitor;
+
+        impl serde::de::Visitor<'_> for InspectViewVisitor {
+            type Value = InspectView;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(InspectView::INVALID_MSG)
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                match value {
+                    "default" => Ok(InspectView::Default),
+                    "story" => Ok(InspectView::Story),
+                    _ => Err(E::custom(InspectView::INVALID_MSG)),
+                }
+            }
+        }
+
+        deserializer
+            .deserialize_str(InspectViewVisitor)
+            .map_err(|_| serde::de::Error::custom(Self::INVALID_MSG))
+    }
 }
 
 /// Historical evidence pointer attached to a memory revision.
