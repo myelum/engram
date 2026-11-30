@@ -127,6 +127,13 @@ pub struct ErrorDetails {
     /// Short human recovery hint (v1.6; ≤ 200 UTF-8 bytes, errors only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+    /// Blocking state fact on `invalid_transition` (v1.6; ≤ 200 UTF-8 bytes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_state: Option<String>,
+    /// Allowed transition targets in order (v1.6; ≤ 8 items, ≤ 64 bytes each;
+    /// `Some(vec![])` means nothing is allowed).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed: Option<Vec<String>>,
 }
 
 impl ErrorDetails {
@@ -139,7 +146,23 @@ impl ErrorDetails {
             && self.holder.is_none()
             && self.expires_at.is_none()
             && self.hint.is_none()
+            && self.current_state.is_none()
+            && self.allowed.is_none()
     }
+}
+
+/// v1.6 bounds for transition details; the hint bound mirrors the CLI hint cap.
+const MAX_CURRENT_STATE_BYTES: usize = 200;
+const MAX_ALLOWED_ITEMS: usize = 8;
+const MAX_ALLOWED_ITEM_BYTES: usize = 64;
+const MAX_HINT_BYTES: usize = 200;
+
+/// Truncates detail text to `max_bytes` UTF-8 bytes on a char boundary.
+fn cap_detail_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    text[..text.floor_char_boundary(max_bytes)].to_owned()
 }
 
 /// Wire error body.
@@ -195,6 +218,31 @@ impl DomainError {
         if !details.is_empty() {
             self.details = Some(Box::new(details));
         }
+        self
+    }
+
+    /// Attaches bounded `invalid_transition` details (v1.6): the blocking state, allowed
+    /// targets in order, and an optional hint. Over-bound values truncate on char boundaries.
+    #[must_use]
+    pub fn with_transition(
+        mut self,
+        current: impl Into<String>,
+        allowed: Vec<String>,
+        hint: Option<&str>,
+    ) -> Self {
+        let mut details = self.details.map(|boxed| *boxed).unwrap_or_default();
+        details.current_state = Some(cap_detail_bytes(&current.into(), MAX_CURRENT_STATE_BYTES));
+        details.allowed = Some(
+            allowed
+                .into_iter()
+                .take(MAX_ALLOWED_ITEMS)
+                .map(|item| cap_detail_bytes(&item, MAX_ALLOWED_ITEM_BYTES))
+                .collect(),
+        );
+        if let Some(hint) = hint {
+            details.hint = Some(cap_detail_bytes(hint, MAX_HINT_BYTES));
+        }
+        self.details = Some(Box::new(details));
         self
     }
 
@@ -524,4 +572,56 @@ pub struct EvidenceRef {
     pub last_line: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub span_hash: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transition_details_are_bounded_on_char_boundaries() {
+        let err = DomainError::new(ErrorCode::InvalidTransition, "x").with_transition(
+            "é".repeat(150),
+            (0..10)
+                .map(|i| format!("item-{i}-{}", "x".repeat(80)))
+                .collect(),
+            Some("hint"),
+        );
+        let details = err.details.expect("details attached");
+        let current = details.current_state.as_deref().expect("current state");
+        assert!(current.len() <= 200, "{}", current.len());
+        assert!(current.chars().all(|c| c == 'é'), "cut stays valid UTF-8");
+        let allowed = details.allowed.as_ref().expect("allowed");
+        assert_eq!(allowed.len(), 8);
+        assert!(allowed.iter().all(|a| a.len() <= 64));
+        assert_eq!(details.hint.as_deref(), Some("hint"));
+        assert!(!details.is_empty());
+    }
+
+    #[test]
+    fn empty_allowed_is_kept_and_counts_as_non_empty() {
+        let err = DomainError::new(ErrorCode::InvalidTransition, "x").with_transition(
+            "state",
+            Vec::new(),
+            None,
+        );
+        let details = err.details.expect("details attached");
+        assert!(details.allowed.as_ref().is_some_and(Vec::is_empty));
+        assert!(!details.is_empty());
+        assert!(ErrorDetails::default().is_empty());
+    }
+
+    #[test]
+    fn with_transition_preserves_existing_details() {
+        let err = DomainError::new(ErrorCode::Conflict, "x")
+            .with_details(ErrorDetails {
+                current_head: Some("abc".to_owned()),
+                ..ErrorDetails::default()
+            })
+            .with_transition("state", vec!["todo".to_owned()], None);
+        let details = err.details.expect("details attached");
+        assert_eq!(details.current_head.as_deref(), Some("abc"));
+        assert_eq!(details.current_state.as_deref(), Some("state"));
+        assert_eq!(details.hint, None);
+    }
 }

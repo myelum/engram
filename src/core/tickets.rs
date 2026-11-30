@@ -7,6 +7,9 @@ use crate::contract::{DomainError, ErrorCode, StoryStatus, TicketKind, TicketNei
 /// Maximum total neighbor nodes expanded on one `ready` page (`ARCHITECTURE.md:105`).
 pub const MAX_EXPLANATION_NODES_PER_PAGE: usize = 64;
 
+/// Maximum blocking prerequisite ids named in one transition error (v1.6).
+const MAX_BLOCKER_IDS: usize = 5;
+
 /// Ticket state used by pure graph validation and ready queries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TicketRecord {
@@ -64,9 +67,24 @@ pub fn validate_ticket_graph(
 
     for story_id in transitioned_to_active_or_done {
         if blocked_stories.contains(story_id) {
+            let blockers: Vec<String> = requires_map
+                .get(story_id.as_str())
+                .map(|reqs| {
+                    reqs.iter()
+                        .filter(|r| !satisfied_stories.contains(**r))
+                        .take(MAX_BLOCKER_IDS)
+                        .map(|r| (*r).to_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
             return Err(DomainError::new(
                 ErrorCode::InvalidTransition,
                 "story has unsatisfied prerequisites",
+            )
+            .with_transition(
+                format!("blocked by {}", blockers.join(",")),
+                vec!["todo".to_owned()],
+                Some("finish the prerequisites first"),
             ));
         }
     }
@@ -116,16 +134,31 @@ fn validate_story_record(
         return Err(DomainError::new(
             ErrorCode::InvalidTransition,
             "story references missing or archived epic",
+        )
+        .with_transition(
+            format!("epic {epic_id} missing or archived"),
+            Vec::new(),
+            None,
         ));
     }
     match ticket.status {
         Some(StoryStatus::Doing) if ticket.owner.is_none() => Err(DomainError::new(
             ErrorCode::InvalidTransition,
             "doing story requires owner",
+        )
+        .with_transition(
+            "status=doing, owner=none",
+            vec!["todo".to_owned(), "doing with owner".to_owned()],
+            Some("add --owner <name>"),
         )),
         Some(StoryStatus::Done) if ticket.acceptance.is_none() => Err(DomainError::new(
             ErrorCode::InvalidTransition,
             "done story requires acceptance notes",
+        )
+        .with_transition(
+            "status=done, acceptance=none",
+            vec!["doing".to_owned(), "done with acceptance".to_owned()],
+            Some("add --acceptance <text>"),
         )),
         Some(_) => Ok(()),
         None => Err(DomainError::new(
@@ -174,6 +207,11 @@ fn build_graph_adjacency<'a>(
             return Err(DomainError::new(
                 ErrorCode::InvalidTransition,
                 "dependency edge references missing or non-story ticket",
+            )
+            .with_transition(
+                format!("edge {story} -> {req} missing or non-story"),
+                Vec::new(),
+                None,
             ));
         }
         if let Some(v) = requires_map.get_mut(story.as_str()) {
@@ -232,22 +270,30 @@ pub fn validate_ticket_archive(
     prospective_tickets: &BTreeMap<String, TicketRecord>,
     prospective_edges: &BTreeSet<(String, String)>,
 ) -> Result<(), DomainError> {
-    if prospective_edges
+    let remaining_edges = prospective_edges
         .iter()
-        .any(|(s, r)| s == archived_id || r == archived_id)
-    {
+        .filter(|(s, r)| s == archived_id || r == archived_id)
+        .count();
+    if remaining_edges > 0 {
         return Err(DomainError::new(
             ErrorCode::InvalidTransition,
             "cannot archive ticket while incident edges remain",
-        ));
+        )
+        .with_transition(format!("{remaining_edges} edges remain"), Vec::new(), None));
     }
-    if prospective_tickets
+    let active_stories = prospective_tickets
         .values()
-        .any(|t| t.epic.as_deref() == Some(archived_id))
-    {
+        .filter(|t| t.epic.as_deref() == Some(archived_id))
+        .count();
+    if active_stories > 0 {
         return Err(DomainError::new(
             ErrorCode::InvalidTransition,
             "cannot archive epic while active stories belong to it",
+        )
+        .with_transition(
+            format!("{active_stories} active stories remain"),
+            Vec::new(),
+            None,
         ));
     }
     Ok(())
@@ -408,5 +454,57 @@ mod tests {
                 .code,
             ErrorCode::InvalidTransition
         );
+    }
+
+    #[test]
+    fn transition_details_cap_blockers_at_five_and_name_the_state() {
+        let mut tickets = BTreeMap::new();
+        tickets.insert("E1".to_owned(), epic("E1"));
+        tickets.insert("S".to_owned(), story("S", "E1", StoryStatus::Doing, 1));
+        let mut edges = BTreeSet::new();
+        for i in 0..7 {
+            let id = format!("P{i}");
+            tickets.insert(id.clone(), story(&id, "E1", StoryStatus::Todo, 1));
+            edges.insert(("S".to_owned(), id));
+        }
+        let err =
+            validate_ticket_graph(&tickets, &edges, &BTreeSet::from(["S".to_owned()])).unwrap_err();
+        let details = err.details.expect("transition details");
+        assert_eq!(
+            details.current_state.as_deref(),
+            Some("blocked by P0,P1,P2,P3,P4")
+        );
+        assert_eq!(details.allowed, Some(vec!["todo".to_owned()]));
+        assert_eq!(
+            details.hint.as_deref(),
+            Some("finish the prerequisites first")
+        );
+    }
+
+    #[test]
+    fn record_and_edge_errors_name_the_blocking_fact() {
+        let mut tickets = BTreeMap::new();
+        tickets.insert("E1".to_owned(), epic("E1"));
+        let mut ownerless = story("S", "E1", StoryStatus::Doing, 1);
+        ownerless.owner = None;
+        tickets.insert("S".to_owned(), ownerless);
+        let err = validate_ticket_graph(&tickets, &BTreeSet::new(), &BTreeSet::new()).unwrap_err();
+        let details = err.details.expect("transition details");
+        assert_eq!(
+            details.current_state.as_deref(),
+            Some("status=doing, owner=none")
+        );
+
+        let mut tickets = BTreeMap::new();
+        tickets.insert("E1".to_owned(), epic("E1"));
+        tickets.insert("S".to_owned(), story("S", "E1", StoryStatus::Todo, 1));
+        let edges = BTreeSet::from([("S".to_owned(), "GHOST".to_owned())]);
+        let err = validate_ticket_graph(&tickets, &edges, &BTreeSet::new()).unwrap_err();
+        let details = err.details.expect("transition details");
+        assert_eq!(
+            details.current_state.as_deref(),
+            Some("edge S -> GHOST missing or non-story")
+        );
+        assert_eq!(details.allowed, Some(Vec::new()));
     }
 }
