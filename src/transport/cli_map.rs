@@ -23,8 +23,8 @@ pub(super) fn command_to_operation(command: Command) -> Result<OperationV1, Doma
         | Command::MemorySearch { .. }
         | Command::Decay { .. }
         | Command::Ready { .. } => map_ledger_read_cmd(command),
-        Command::Recall { .. }
-        | Command::Outline { .. }
+        Command::Recall { .. } => map_recall_cmd(command),
+        Command::Outline { .. }
         | Command::Index { .. }
         | Command::Commit { .. }
         | Command::Rollback { .. } => map_source_and_write_cmd(command),
@@ -48,12 +48,21 @@ fn map_story_cmd(command: Command) -> Result<OperationV1, DomainError> {
             snapshot,
             as_of,
             markdown,
-        } => Ok(OperationV1::Brief(BriefArgs {
-            story,
-            snapshot,
-            as_of,
-            markdown,
-        })),
+            resume,
+        } => Ok(if resume {
+            OperationV1::Resume(ResumeArgs {
+                story,
+                snapshot,
+                as_of,
+            })
+        } else {
+            OperationV1::Brief(BriefArgs {
+                story,
+                snapshot,
+                as_of,
+                markdown,
+            })
+        }),
         _ => Err(DomainError::new(
             ErrorCode::InternalError,
             "unexpected command",
@@ -130,22 +139,50 @@ fn map_ledger_read_cmd(command: Command) -> Result<OperationV1, DomainError> {
     }
 }
 
+/// `recall` searches code symbols, or with `--memories` the ledger (the `memory_search` op).
+fn map_recall_cmd(command: Command) -> Result<OperationV1, DomainError> {
+    let Command::Recall {
+        query_pos,
+        query_flag,
+        path,
+        include_calls,
+        limit,
+        cursor,
+        memories,
+        kind,
+    } = command
+    else {
+        return Err(DomainError::new(
+            ErrorCode::InternalError,
+            "unexpected command",
+        ));
+    };
+    let query = query_pos.or(query_flag).unwrap_or_default();
+    Ok(if memories {
+        // clap rejects `--path` and `--include-calls` here, so neither can be dropped silently.
+        OperationV1::MemorySearch(MemorySearchArgs {
+            query,
+            snapshot: None,
+            kind: kind.map(Into::into),
+            story: None,
+            path: None,
+            status: MemorySetStatus::Active,
+            limit,
+            cursor,
+        })
+    } else {
+        OperationV1::Recall(RecallArgs {
+            query,
+            path,
+            include_calls,
+            limit,
+            cursor,
+        })
+    })
+}
+
 fn map_source_and_write_cmd(command: Command) -> Result<OperationV1, DomainError> {
     match command {
-        Command::Recall {
-            query_pos,
-            query_flag,
-            path,
-            include_calls,
-            limit,
-            cursor,
-        } => Ok(OperationV1::Recall(RecallArgs {
-            query: query_pos.or(query_flag).unwrap_or_default(),
-            path,
-            include_calls,
-            limit,
-            cursor,
-        })),
         Command::Outline {
             path_pos,
             path_flag,

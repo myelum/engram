@@ -1,6 +1,7 @@
 //! Thin CLI and stdio MCP (`2025-06-18`) transports decoding into `RequestV1`.
 
 pub mod cli;
+mod cli_admin;
 mod cli_args;
 mod cli_map;
 pub mod cli_ops;

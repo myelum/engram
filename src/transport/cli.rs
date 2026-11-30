@@ -4,11 +4,13 @@
 use std::process::ExitCode;
 
 use clap::Parser;
+use clap::error::ErrorKind;
 
 use crate::contract::{
     DomainError, ErrorCode, RequestBudget, RequestV1, WIRE_VERSION, decode_and_validate_request,
     validate_request,
 };
+use crate::transport::cli_admin::{admin_help, is_bare, rewrite_argv};
 use crate::transport::cli_args::{Cli, Command};
 use crate::transport::cli_map::command_to_operation;
 use crate::transport::cli_ops::{
@@ -19,24 +21,56 @@ use crate::transport::cli_remember::cmd_remember;
 
 /// Runs the `engram` CLI and returns the stable process exit code (`0, 2, 3, 4, 5`).
 pub fn run() -> ExitCode {
-    let cli = match Cli::try_parse() {
-        Ok(c) => c,
-        Err(err) => {
-            if matches!(
-                err.kind(),
-                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
-            ) {
-                let _ = err.print();
-                return ExitCode::SUCCESS;
-            }
-            return emit_domain_error(&DomainError::new(
-                ErrorCode::InvalidInput,
-                format_cli_parse_error(&err),
-            ));
-        }
-    };
+    let (argv, via_admin) = rewrite_argv(std::env::args_os().collect());
+    let lists_admin = via_admin && is_bare(&argv);
+    match Cli::try_parse_from(argv) {
+        Ok(cli) => run_command(cli, via_admin),
+        // Parsing first keeps bad global values an error for `engram admin` too.
+        Err(err) if lists_admin && only_lacks_command(err.kind()) => print_admin_help(),
+        Err(err) => report_parse_outcome(&err),
+    }
+}
 
+/// Parse failures that mean nothing is wrong except that no command was named.
+fn only_lacks_command(kind: ErrorKind) -> bool {
+    matches!(
+        kind,
+        ErrorKind::DisplayHelp
+            | ErrorKind::MissingSubcommand
+            | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+    )
+}
+
+fn print_admin_help() -> ExitCode {
+    if write_stdout(&admin_help()).is_err() {
+        return ExitCode::from(ErrorCode::IoError.exit_code());
+    }
+    ExitCode::SUCCESS
+}
+
+/// Prints `--help` / `--version` as clap renders them; every other failure is `invalid_input`.
+fn report_parse_outcome(err: &clap::Error) -> ExitCode {
+    if matches!(
+        err.kind(),
+        ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+    ) {
+        let _ = err.print();
+        return ExitCode::SUCCESS;
+    }
+    emit_domain_error(&DomainError::new(
+        ErrorCode::InvalidInput,
+        format_cli_parse_error(err),
+    ))
+}
+
+/// `_via_admin` records the `engram admin` prefix; no command depends on it yet.
+fn run_command(cli: Cli, _via_admin: bool) -> ExitCode {
     match cli.command {
+        // Only `admin admin` gets this far: the first `admin` is removed before parsing.
+        Command::Admin => emit_domain_error(&DomainError::new(
+            ErrorCode::InvalidInput,
+            "admin does not nest; run `engram admin` to list operator commands",
+        )),
         Command::Init => reject_ro_or(cli.read_only, || cmd_init(cli.root)),
         Command::Status => cmd_status(cli.root.as_deref(), cli.read_only),
         Command::Check => {

@@ -39,8 +39,10 @@ pub(super) struct Cli {
 #[derive(Debug, Subcommand)]
 pub(super) enum Command {
     /// Consume one UTF-8 JSON RequestV1 on stdin and write one compact JSON envelope + LF.
+    #[command(hide = true)]
     Request,
     /// Run stdio MCP (2025-06-18) server bound to one registered root.
+    #[command(hide = true)]
     Mcp {
         /// Enable bounded derived L2 cache refresh and `engram_index`.
         #[arg(long)]
@@ -50,6 +52,7 @@ pub(super) enum Command {
         allow_write: bool,
     },
     /// Deterministic bounded boot packet.
+    #[command(hide = true)]
     Boot {
         #[arg(long)]
         snapshot: Option<String>,
@@ -61,6 +64,7 @@ pub(super) enum Command {
         epic: Option<String>,
     },
     /// Story-scoped resume packet with handoff baseline, dependency diffs, and live check drift.
+    #[command(hide = true)]
     Resume {
         /// Target story ID to resume.
         #[arg(long)]
@@ -86,9 +90,12 @@ pub(super) enum Command {
         /// Include a compact ready-to-dispatch Markdown brief in `data.markdown`.
         #[arg(long)]
         markdown: bool,
+        /// Return the story's resume packet instead of the delegation brief.
+        #[arg(long, conflicts_with = "markdown")]
+        resume: bool,
     },
     /// Search ledger memory text at a snapshot.
-    #[command(name = "memory-search", alias = "memory_search")]
+    #[command(name = "memory-search", alias = "memory_search", hide = true)]
     MemorySearch {
         /// Search terms (or pass --query).
         #[arg(
@@ -123,6 +130,7 @@ pub(super) enum Command {
         cursor: Option<String>,
     },
     /// Explain deterministic memory heat scores.
+    #[command(hide = true)]
     Decay {
         /// Snapshot SHA-256 hash (defaults to HEAD).
         #[arg(long)]
@@ -141,6 +149,7 @@ pub(super) enum Command {
         cursor: Option<String>,
     },
     /// List actionable unblocked todo stories.
+    #[command(hide = true)]
     Ready {
         /// Snapshot SHA-256 hash (defaults to HEAD).
         #[arg(long)]
@@ -182,8 +191,15 @@ pub(super) enum Command {
         /// Opaque continuation cursor from a prior page.
         #[arg(long)]
         cursor: Option<String>,
+        /// Search ledger memory text instead of code symbols.
+        #[arg(long, conflicts_with_all = ["path", "include_calls"])]
+        memories: bool,
+        /// Filter by memory kind (with --memories).
+        #[arg(long, requires = "memories")]
+        kind: Option<CliMemoryKind>,
     },
     /// Verified symbol outline for one source file.
+    #[command(hide = true)]
     Outline {
         /// Root-relative source path (or pass --path).
         #[arg(
@@ -206,6 +222,7 @@ pub(super) enum Command {
         cursor: Option<String>,
     },
     /// Refresh derived L2 cache for one path, one discovery page, or the full worktree (`--all`).
+    #[command(hide = true)]
     Index {
         /// Optional root-relative source path to index directly.
         #[arg(value_name = "PATH", conflicts_with = "path_flag")]
@@ -224,6 +241,7 @@ pub(super) enum Command {
     Remember(Box<CliRememberArgs>),
     /// Atomic ledger commit (reads structured `changes[]` JSON array from stdin).
     #[command(
+        hide = true,
         after_help = "Stdin JSON examples:\n  [{\"type\":\"memory.put\",\"id\":\"D1\",\"kind\":\"decision\",\"text\":\"...\",\"origin\":\"agent\"}]\n  [{\"type\":\"ticket.put\",\"id\":\"S1\",\"kind\":\"story\",\"epic\":\"E1\",\"title\":\"...\",\"status\":\"todo\",\"priority\":1}]\n  [{\"type\":\"ticket.patch\",\"id\":\"S1\",\"status\":\"done\",\"acceptance\":\"...\"}]\n  [{\"type\":\"edge.add\",\"story\":\"S2\",\"requires\":\"S1\"}]"
     )]
     Commit {
@@ -256,6 +274,7 @@ pub(super) enum Command {
         release_run: Option<String>,
     },
     /// Append rollback snapshot restoring a prior snapshot state.
+    #[command(hide = true)]
     Rollback {
         #[arg(long)]
         expect_head: String,
@@ -267,6 +286,7 @@ pub(super) enum Command {
         actor: Option<String>,
     },
     /// List snapshot history newest-first.
+    #[command(hide = true)]
     History {
         #[arg(long)]
         snapshot: Option<String>,
@@ -276,6 +296,7 @@ pub(super) enum Command {
         cursor: Option<String>,
     },
     /// Structural diff between two snapshots.
+    #[command(hide = true)]
     Diff {
         #[arg(long)]
         from: String,
@@ -287,6 +308,7 @@ pub(super) enum Command {
         cursor: Option<String>,
     },
     /// Acquire an exclusive fenced claim on an eligible story.
+    #[command(hide = true)]
     Claim {
         #[arg(long)]
         story: String,
@@ -307,6 +329,7 @@ pub(super) enum Command {
         lease_mode: CliLeaseMode,
     },
     /// Renew an active fenced claim monotonically.
+    #[command(hide = true)]
     Heartbeat {
         #[arg(long)]
         story: String,
@@ -320,6 +343,7 @@ pub(super) enum Command {
         model: Option<String>,
     },
     /// Release an active fenced claim.
+    #[command(hide = true)]
     Release {
         #[arg(long)]
         story: String,
@@ -332,6 +356,7 @@ pub(super) enum Command {
         request_id: Option<String>,
     },
     /// List current-epoch live/stale claims.
+    #[command(hide = true)]
     Claims {
         #[arg(long)]
         story: Option<String>,
@@ -343,6 +368,7 @@ pub(super) enum Command {
         cursor: Option<String>,
     },
     /// Read ascending committed activity events.
+    #[command(hide = true)]
     Activity {
         #[arg(long)]
         after_event_id: Option<String>,
@@ -352,6 +378,7 @@ pub(super) enum Command {
         limit: Option<usize>,
     },
     /// Inspect a memory or ticket revision.
+    #[command(hide = true)]
     Inspect {
         #[arg(long)]
         kind: CliInspectKind,
@@ -382,22 +409,30 @@ pub(super) enum Command {
         #[arg(long)]
         cursor: Option<String>,
     },
+    /// Operator commands (run `engram admin` to list them).
+    // Listed for top-level help only: `cli_admin::rewrite_argv` removes `admin` before parsing.
+    Admin,
     /// Save a bounded structured session handoff for clean-session resume (flags or --stdin JSON).
-    #[command(name = "handoff-save", alias = "handoff_save")]
+    #[command(name = "handoff-save", alias = "handoff_save", hide = true)]
     HandoffSave(Box<CliHandoffSaveArgs>),
     // --- Operator-only CLI commands (never exposed as MCP tools) ---
     /// Initialize project ledger and register trusted worktree root.
+    #[command(hide = true)]
     Init,
     /// Show ledger/cache sizes, HEAD, counts, and registered roots.
+    #[command(hide = true)]
     Status,
     /// Deep integrity, foreign-key, FTS5, and full hash chain check.
+    #[command(hide = true)]
     Check,
     /// Create verified ledger-only SQLite online backup.
+    #[command(hide = true)]
     Backup {
         #[arg(long)]
         out: PathBuf,
     },
     /// Validate and restore backup into a brand-new private directory with fresh epoch.
+    #[command(hide = true)]
     Restore {
         #[arg(long)]
         from: PathBuf,
@@ -405,11 +440,13 @@ pub(super) enum Command {
         dest_dir: PathBuf,
     },
     /// Exclusively lock, back up, and migrate ledger schema.
+    #[command(hide = true)]
     Migrate {
         #[arg(long)]
         backup_dir: PathBuf,
     },
     /// Operator force-revoke matching an exact current fence.
+    #[command(hide = true)]
     Revoke {
         #[arg(long)]
         story: String,
