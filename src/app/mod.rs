@@ -14,8 +14,8 @@ use std::sync::Arc;
 use jiff::Timestamp;
 
 use crate::contract::{
-    CanonicalValue, DomainError, EffectiveBudget, ErrorCode, OperationV1, PredicateStatus,
-    RequestV1, canonical_obj, fixed_budget_floor_error, format_error_envelope, resolve_budget,
+    CanonicalValue, DomainError, EffectiveBudget, ErrorCode, OperationV1, RequestV1, canonical_obj,
+    fixed_budget_floor_error, format_error_envelope, resolve_budget,
 };
 use crate::core::ledger::{
     hash_commit_request, hash_domain, hash_handoff_save_request, hash_rollback_request,
@@ -277,12 +277,13 @@ impl AppDispatcher {
             OperationV1::Activity(a) => ledger.activity(&a, budget),
             OperationV1::Inspect(a) => {
                 let source = &self.source;
+                let facts = crate::source::facts::SourceFacts::new(source);
                 ledger.inspect(
                     &a,
                     now_fn(),
                     budget,
                     |ev| source.verify_evidence(&ev.path, &ev.blob).into(),
-                    |_| PredicateStatus::Unknown,
+                    |p| crate::core::predicate::evaluate(p, &facts),
                 )
             }
             OperationV1::Handoff(a) => ledger.handoff(&a, budget),
