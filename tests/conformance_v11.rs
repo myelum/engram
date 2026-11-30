@@ -1063,6 +1063,7 @@ fn v11_index_all_sweeps_over_64_files_prunes_deleted_and_rejects_conflicts() {
     let specs = engram::transport::mcp_schemas::enabled_tool_specs(Capabilities {
         allow_cache_refresh: true,
         allow_write: false,
+        operator: false,
     });
     let idx_tool = specs
         .iter()

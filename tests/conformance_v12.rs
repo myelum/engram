@@ -1001,6 +1001,7 @@ fn v12_handoff_limits_notes_secret_at_end_and_unreadable_rejection() {
     let specs = engram::transport::mcp_schemas::enabled_tool_specs(Capabilities {
         allow_cache_refresh: false,
         allow_write: true,
+        operator: false,
     });
     let hs_tool = specs
         .iter()

@@ -45,24 +45,39 @@ impl Clock for SystemClock {
 pub struct Capabilities {
     pub allow_cache_refresh: bool,
     pub allow_write: bool,
+    /// Operator channel (`engram admin` after TTY confirmation, D4); request/MCP never set it.
+    pub operator: bool,
 }
 
 impl Capabilities {
-    /// Full local CLI permissions (ledger writes + cache refresh).
+    /// Full local CLI permissions (ledger writes + cache refresh); never the operator channel.
     #[must_use]
     pub const fn full() -> Self {
         Self {
             allow_cache_refresh: true,
             allow_write: true,
+            operator: false,
         }
     }
 
-    /// Strict read-only mode (default for MCP).
+    /// Strict read-only mode (default for MCP); never the operator channel.
     #[must_use]
     pub const fn read_only() -> Self {
         Self {
             allow_cache_refresh: false,
             allow_write: false,
+            operator: false,
+        }
+    }
+
+    /// Operator CLI (`engram admin`): full permissions plus policy writes. The caller must have
+    /// completed the TTY confirmation first (D4); `engram request` and MCP never use this.
+    #[must_use]
+    pub const fn operator() -> Self {
+        Self {
+            allow_cache_refresh: true,
+            allow_write: true,
+            operator: true,
         }
     }
 }
