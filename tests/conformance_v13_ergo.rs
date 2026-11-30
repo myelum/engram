@@ -370,12 +370,11 @@ fn v13_remember_evidence_live_git_blob_verification_and_errors() {
     assert_eq!(insp["data"]["item"]["evidence"]["blob"], expected_app_blob);
     assert_eq!(insp["data"]["item"]["evidenceStatus"], "matching");
     assert_eq!(insp["data"]["item"]["verificationStatus"], "verified");
-    assert!(
-        insp["data"]["item"]["text"]
-            .as_str()
-            .unwrap()
-            .contains(&format!("src/util.rs:1-2@{expected_util_blob}")),
-        "secondary repeatable evidence should be preserved in text: {insp}"
+    assert_eq!(
+        insp["data"]["item"]["extraEvidence"],
+        json!([{"path": "src/util.rs", "symbol": "L1-L2", "blob": expected_util_blob,
+                "firstLine": 1, "lastLine": 2, "status": "matching"}]),
+        "secondary repeatable evidence should be preserved as a structured pointer: {insp}"
     );
 
     // Modifying the file makes live evidence verification report `changed`.

@@ -13,6 +13,7 @@ pub(super) enum CliMemoryKind {
     Blocker,
     Finding,
     File,
+    DeadEnd,
 }
 
 impl From<CliMemoryKind> for MemoryKind {
@@ -23,6 +24,7 @@ impl From<CliMemoryKind> for MemoryKind {
             CliMemoryKind::Blocker => Self::Blocker,
             CliMemoryKind::Finding => Self::Finding,
             CliMemoryKind::File => Self::File,
+            CliMemoryKind::DeadEnd => Self::DeadEnd,
         }
     }
 }
@@ -63,7 +65,8 @@ pub(super) enum CliInspectView {
 
 #[derive(Debug, Args)]
 pub(super) struct CliRememberArgs {
-    /// Memory category (`finding`, `decision`, `invariant`, `blocker`, or `file`).
+    /// Memory category (`finding`, `decision`, `invariant`, `blocker`, `file`, or `dead-end`;
+    /// `dead-end` needs `--evidence`).
     #[arg(long)]
     pub(super) kind: CliMemoryKind,
     /// Short summary title (<= 160 bytes).
@@ -98,7 +101,7 @@ pub(super) struct CliRememberArgs {
     /// Optional comma-separated tags (e.g. `--tags sqlite,perf`).
     #[arg(long, value_delimiter = ',')]
     pub(super) tags: Vec<String>,
-    /// Live-verified source evidence pointer (`PATH:START-END`, repeatable).
+    /// Live-verified source evidence pointer (`PATH:START-END`, repeatable, max 8).
     #[arg(long = "evidence")]
     pub(super) evidence: Vec<String>,
     /// Expected current HEAD snapshot SHA-256 hash (defaults to live HEAD).

@@ -19,6 +19,9 @@ use crate::transport::cli_ops::{
     write_stdout,
 };
 
+/// One `evidence` pointer plus the seven `extraEvidence` slots of `memory.put`.
+const MAX_EVIDENCE_POINTERS: usize = 8;
+
 /// CLI shorthand `engram remember`: validates inputs, resolves live evidence blobs and HEAD when
 /// omitted, and dispatches a standard atomic `commit` request.
 pub(super) fn cmd_remember(
@@ -68,7 +71,7 @@ fn run_remember(
         Some(h) => h,
         None => dispatcher.head_hash()?,
     };
-    let text = format_remember_text(&args.title, &body, &clean_tags, &extra_evidence);
+    let text = format_remember_text(&args.title, &body, &clean_tags);
     let message = args
         .message
         .unwrap_or_else(|| format!("remember {id}: {}", args.title));
@@ -92,8 +95,8 @@ fn run_remember(
                 supersedes: Vec::new(),
                 contradicts: Vec::new(),
                 scope_paths: args.scope,
-                title: None,
-                extra_evidence: Vec::new(),
+                title: Some(args.title),
+                extra_evidence,
                 draft: false,
                 expires_at: None,
                 session: None,
@@ -137,6 +140,12 @@ fn parse_remember_tags(raw_tags: &[String]) -> Result<Vec<String>, DomainError> 
 }
 
 fn parse_all_evidence_specs(raw_specs: &[String]) -> Result<Vec<(String, u32, u32)>, DomainError> {
+    if raw_specs.len() > MAX_EVIDENCE_POINTERS {
+        return Err(DomainError::new(
+            ErrorCode::InvalidInput,
+            format!("at most {MAX_EVIDENCE_POINTERS} --evidence pointers"),
+        ));
+    }
     let mut parsed = Vec::with_capacity(raw_specs.len());
     for raw in raw_specs {
         parsed.push(parse_evidence_spec(raw)?);
@@ -188,18 +197,22 @@ fn parse_positive_line_number(raw: &str) -> Result<u32, DomainError> {
     Ok(val)
 }
 
+/// Resolves every spec against live bytes: the first becomes `evidence`, the rest
+/// `extraEvidence`, each carrying its line span.
 fn resolve_remember_evidence(
     dispatcher: &AppDispatcher,
     specs: &[(String, u32, u32)],
-) -> Result<(Option<EvidenceRef>, Vec<String>, VerificationStatus), DomainError> {
+) -> Result<(Option<EvidenceRef>, Vec<EvidenceRef>, VerificationStatus), DomainError> {
     let mut primary = None;
     let mut extras = Vec::new();
     for (path, start, end) in specs {
-        let ev = dispatcher.source().resolve_evidence(path, *start, *end)?;
+        let mut ev = dispatcher.source().resolve_evidence(path, *start, *end)?;
+        ev.first_line = Some(*start);
+        ev.last_line = Some(*end);
         if primary.is_none() {
             primary = Some(ev);
         } else {
-            extras.push(format!("{}:{}-{}@{}", ev.path, start, end, ev.blob));
+            extras.push(ev);
         }
     }
     let status = if primary.is_some() {
@@ -210,21 +223,11 @@ fn resolve_remember_evidence(
     Ok((primary, extras, status))
 }
 
-fn format_remember_text(
-    title: &str,
-    body: &str,
-    tags: &[String],
-    extra_evidence: &[String],
-) -> String {
+fn format_remember_text(title: &str, body: &str, tags: &[String]) -> String {
     let mut out = format!("{title}\n{body}");
     if !tags.is_empty() {
         out.push_str("\n[tags: ");
         out.push_str(&tags.join(", "));
-        out.push(']');
-    }
-    if !extra_evidence.is_empty() {
-        out.push_str("\n[evidence: ");
-        out.push_str(&extra_evidence.join(", "));
         out.push(']');
     }
     out
