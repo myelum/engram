@@ -9,6 +9,7 @@ mod cache_open;
 pub mod cache_ops;
 mod cache_rows;
 mod cache_search;
+mod handoff_select;
 pub mod handoff_store;
 pub mod ledger;
 pub mod ledger_boot;

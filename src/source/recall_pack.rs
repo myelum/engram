@@ -1,0 +1,107 @@
+//! `recall` result shaping: the global page envelope with its generation-bound cursor, and query
+//! filtering and ordering of one verified file's symbols.
+
+use crate::contract::{
+    Coverage, CursorPayload, DomainError, EffectiveBudget, RecallData, SkippedCounts, SymbolHit,
+};
+use crate::source::recall::VerifiedRecallOutcome;
+use crate::store::cache::CachedSymbolRow;
+
+/// Packs a verified global recall page with its coverage and generation-bound continuation cursor.
+pub(super) fn pack_global_recall_page(
+    outcome: VerifiedRecallOutcome,
+    filter_hash: String,
+    discovery_exhausted: bool,
+    skipped: SkippedCounts,
+    limit: usize,
+    budget: EffectiveBudget,
+) -> Result<String, DomainError> {
+    let coverage = if discovery_exhausted || outcome.has_unexamined || skipped.any() {
+        Coverage::Partial
+    } else {
+        Coverage::Indexed
+    };
+    let trailing = if outcome.has_unexamined {
+        outcome.last_examined_key
+    } else {
+        None
+    };
+    let inc = outcome.incarnation;
+    let gen_val = outcome.generation;
+    crate::store::ledger_read::pack_paged_list_with_tail(
+        outcome.pairs,
+        limit,
+        trailing,
+        budget,
+        |key| CursorPayload {
+            v: 1,
+            op: "recall".to_owned(),
+            filter_hash: filter_hash.clone(),
+            snapshot: None,
+            as_of: None,
+            incarnation: Some(inc.clone()),
+            generation: Some(gen_val),
+            epoch: None,
+            key: key.to_owned(),
+        },
+        |items, next_cursor| RecallData {
+            items,
+            coverage,
+            skipped: skipped.clone(),
+            next_cursor,
+        },
+    )
+}
+
+/// Keeps one file's symbols that match `query`, ranked and keyed by ordinal after `after_idx`.
+pub(super) fn filter_path_symbols(
+    query: &str,
+    syms: Vec<CachedSymbolRow>,
+    after_idx: Option<usize>,
+) -> Vec<(String, SymbolHit)> {
+    let query_terms: Vec<String> = query
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let mut matched: Vec<(bool, bool, SymbolHit)> = syms
+        .into_iter()
+        .filter_map(|s| {
+            let exact = s.name == query;
+            let hay = format!(
+                "{} {}",
+                s.name.to_ascii_lowercase(),
+                s.signature.to_ascii_lowercase()
+            );
+            let all_terms = !query_terms.is_empty() && query_terms.iter().all(|t| hay.contains(t));
+            if !exact && !all_terms {
+                return None;
+            }
+            Some((
+                s.is_call,
+                !exact,
+                SymbolHit {
+                    path: s.path_key,
+                    blob: s.blob_id,
+                    kind: s.kind,
+                    name: s.name,
+                    signature: s.signature,
+                    first_line: s.first_line,
+                    last_line: s.last_line,
+                    enclosing_symbol: s.enclosing_symbol,
+                },
+            ))
+        })
+        .collect();
+    matched.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.first_line.cmp(&b.2.first_line))
+    });
+    matched
+        .into_iter()
+        .enumerate()
+        .filter(|(idx, _)| after_idx.is_none_or(|a| *idx > a))
+        .map(|(idx, (_, _, hit))| (idx.to_string(), hit))
+        .collect()
+}
