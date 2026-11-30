@@ -1,7 +1,7 @@
 /**
  * Engram 1.4.0 against 1.5.0: 192 sandboxed Pi runs (DeepSeek v4.1 Flash, Qwen 4 Max) on
- * 2026-11-30. Numbers copy docs/BENCHMARK-REPORT.md sections 11.1 and 11.2; per-model wall times
- * are medians of the raw isolated runs. Pure data, no React or DOM.
+ * 2026-11-30. Numbers copy docs/BENCHMARK-REPORT.md sections 11.1 and 11.2. Per-model wall times,
+ * passing-run medians and the raw resume times come from the raw isolated runs. Pure data.
  */
 
 export type ReleaseArm = "scratch" | "handoff" | "previous" | "engram";
@@ -152,10 +152,45 @@ export function releaseModelResults(id: ReleaseSuiteId): readonly ReleaseModelRe
   );
 }
 
+export type CodingView = "both" | ReleaseModelId;
+
+/** A coding row over passing runs; `allRunsTokens` is set when failed runs changed the median. */
+export type PassingResult = ReleaseResult & { readonly allRunsTokens?: number };
+
+/**
+ * [median tokens, median wall seconds] of the passing runs, for arms that had a failed run.
+ * From runs.jsonl; halves round up. Arms that passed everything keep the report's figures.
+ */
+const CODING_PASSING: Readonly<
+  Record<CodingView, Partial<Record<ReleaseArm, readonly [number, number]>>>
+> = {
+  both: { engram: [194_737, 104.2], handoff: [225_025, 116.8], scratch: [340_282, 160.6] },
+  deepseek: { engram: [191_734, 74] },
+  qwen: { engram: [197_740, 139], handoff: [225_025, 149.7], scratch: [340_282, 211.3] },
+};
+
+/** What it took to ship a verified fix: timed-out runs shipped nothing, so they are left out. */
+export function passingCodingResults(view: CodingView): readonly PassingResult[] {
+  const rows =
+    view === "both"
+      ? getReleaseSuite("coding").results
+      : releaseModelResults("coding").filter((row) => row.model === view);
+  return rows.map((row) => {
+    const passing = CODING_PASSING[view][row.arm];
+    if (!passing) return row;
+    const [tokens, wallSeconds] = passing;
+    return { ...row, tokens, wallSeconds, allRunsTokens: row.tokens };
+  });
+}
+
+/** DeepSeek resume medians of `wall_s`, unrounded, so their difference rounds only once. */
+const RESUME_DEEPSEEK_WALL = { engram: 16.68, handoff: 16.45 } as const;
+
+const handoffLead = (RESUME_DEEPSEEK_WALL.engram - RESUME_DEEPSEEK_WALL.handoff).toFixed(1);
+
 /** What each suite's per-model plot shows, losses included. */
 export const RELEASE_READINGS: Readonly<Record<ReleaseSuiteId, string>> = {
-  resume:
-    "With Qwen 4 Max, 1.5.0 is lowest on both axes. With DeepSeek it reads the fewest tokens, but the written handoff finished 0.3 s sooner.",
+  resume: `With Qwen 4 Max, 1.5.0 is lowest on both axes. With DeepSeek it reads the fewest tokens, but the written handoff finished ${handoffLead} s sooner.`,
   discovery:
     "1.5.0 is far ahead of 1.4.0 on both models. Against plain search it is mixed: slower on both models, and with Qwen it also reads more tokens.",
   coding:

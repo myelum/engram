@@ -67,9 +67,6 @@
 .pareto .mark-point[data-active="true"] .glyph {
   stroke: var(--text);
 }
-.pareto .plot .frontier {
-  stroke-width: 2px;
-}
 .pareto .plot-legend .glyph:not([data-arm]) {
   fill: none;
   stroke: var(--text-soft);
@@ -109,6 +106,10 @@
 }
 .tooltip .fail {
   color: var(--fail);
+}
+.all-runs {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
 }
 .earlier {
   display: flex;

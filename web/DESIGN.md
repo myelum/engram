@@ -61,8 +61,10 @@ the ground and ramp as hex.
 - Every number comes from `lib/benchmark-data.ts`, `lib/coding-benchmark-data.ts`,
   `lib/release-benchmark-data.ts` (checked against the report by its test) or `/api/overview`.
 - Token comparisons use tiles (1 dot = 1 token), zero-based, equal widths.
-- Tokens against time is a scatter with the Pareto frontier. Engram versions are an ordinal
-  orange ramp; baselines are neutral, with their own shapes and direct labels.
+- Tokens (log scale) against wall time is a scatter, one point per model and arm. Shape encodes
+  the model (circle DeepSeek, square Qwen), fill the arm: Engram versions are an ordinal orange
+  ramp, baselines neutral. Direct labels; the legend maps the short ones. Each model has its own
+  Pareto frontier (long dashes DeepSeek, dots Qwen). Failed runs get a dashed ring and `✕ n/m`.
 - Pass counts show `✓` / `✕` and a number.
 - Where Engram does not win is stated next to the wins, in the same type size.
 - Every chart has a table.

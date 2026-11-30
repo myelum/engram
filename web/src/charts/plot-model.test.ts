@@ -6,7 +6,14 @@ import {
   type ReleaseSuiteId,
   releaseModelResults,
 } from "../lib/release-benchmark-data.ts";
-import { overlaps, plotFrame, plotLayout, pointAt } from "./plot-model.ts";
+import {
+  overlaps,
+  plotFrame,
+  plotLayout,
+  pointAt,
+  SHORT_ARMS,
+  tooltipAfterPointer,
+} from "./plot-model.ts";
 
 const WIDTHS = [280, 316, 360, 560, 760, 1080];
 
@@ -25,14 +32,22 @@ const frontierIds = (suite: ReleaseSuiteId) =>
     .sort();
 
 describe("plot model", () => {
-  it("finds the frontier of each suite from its data", () => {
-    expect(frontierIds("resume")).toEqual(["qwen-engram"]);
+  it("finds each model's own frontier from its data", () => {
+    expect(frontierIds("resume")).toEqual(["deepseek-engram", "deepseek-handoff", "qwen-engram"]);
     expect(frontierIds("discovery")).toEqual([
       "deepseek-engram",
       "deepseek-scratch",
       "qwen-scratch",
     ]);
-    expect(frontierIds("coding")).toEqual(["deepseek-previous"]);
+    expect(frontierIds("coding")).toEqual(["deepseek-previous", "qwen-engram"]);
+  });
+
+  it("starts every handoff and scratch label with the name the legend maps", () => {
+    for (const { points } of layouts()) {
+      for (const p of points.filter((p) => p.arm === "handoff" || p.arm === "scratch")) {
+        expect(p.text.startsWith(SHORT_ARMS[p.arm][1])).toBe(true);
+      }
+    }
   });
 
   it("places tokens on a log scale", () => {
@@ -72,5 +87,28 @@ describe("plot model", () => {
       for (const p of points) expect(pointAt(points, p.x, p.y)?.id).toBe(p.id);
     }
     expect(pointAt(layout("resume", 360).points, 0, 0)).toBeUndefined();
+  });
+});
+
+describe("tooltip under a pointer", () => {
+  it("keeps the focused point's tooltip over empty plot area", () => {
+    expect(tooltipAfterPointer(undefined, "qwen-engram", "qwen-engram")).toBe("qwen-engram");
+  });
+
+  it("shows the point under the pointer, and stays closed once dismissed", () => {
+    expect(tooltipAfterPointer("qwen-scratch", "qwen-engram", null)).toBe("qwen-scratch");
+    expect(tooltipAfterPointer(undefined, "qwen-engram", null)).toBeNull();
+    expect(tooltipAfterPointer(undefined, undefined, "qwen-scratch")).toBeNull();
+  });
+});
+
+describe("shaded area name", () => {
+  it("never covers a point", () => {
+    for (const { name, points, caption } of layouts()) {
+      const covered = points.filter((p) =>
+        overlaps(caption, { x: p.x - 8, y: p.y - 8, width: 16, height: 16 }),
+      );
+      expect(`${name}: ${covered.map((p) => p.id).join()}`).toBe(`${name}: `);
+    }
   });
 });

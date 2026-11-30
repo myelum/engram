@@ -15,8 +15,23 @@ import {
   releaseRunCount,
 } from "../lib/release-benchmark-data.ts";
 import { Glyph, ParetoPlot } from "./ParetoPlot.tsx";
+import { SHORT_ARMS, SHORT_MODEL_NAMES } from "./plot-model.ts";
 
 const ARMS: readonly ReleaseArm[] = ["engram", "previous", "handoff", "scratch"];
+
+/** Each suite's time limit: what a timed-out run counts as. */
+const LIMIT_SECONDS: Readonly<Record<ReleaseSuiteId, number>> = {
+  resume: 120,
+  discovery: 120,
+  coding: 240,
+};
+
+/** The full arm name, plus the plot's shorter name where that is a different word. */
+function legendName(arm: ReleaseArm): string {
+  const full = RELEASE_ARM_NAMES[arm];
+  const onPlot = SHORT_ARMS[arm][1];
+  return arm === "handoff" || arm === "scratch" ? `${full} (${onPlot})` : full;
+}
 
 function Legend() {
   return (
@@ -24,7 +39,7 @@ function Legend() {
       {ARMS.map((arm) => (
         <li key={arm}>
           <span className="swatch" data-arm={arm} aria-hidden="true" />
-          {RELEASE_ARM_NAMES[arm]}
+          {legendName(arm)}
         </li>
       ))}
       {(["deepseek", "qwen"] as const).map((model) => (
@@ -35,10 +50,12 @@ function Legend() {
           {RELEASE_MODEL_NAMES[model]}
         </li>
       ))}
-      <li>
-        <span className="frontier-key" aria-hidden="true" />
-        Pareto frontier: nothing beats it on both
-      </li>
+      {(["deepseek", "qwen"] as const).map((model) => (
+        <li key={model}>
+          <span className="frontier-key" data-model={model} aria-hidden="true" />
+          {SHORT_MODEL_NAMES[model]} Pareto frontier
+        </li>
+      ))}
     </ul>
   );
 }
@@ -120,8 +137,10 @@ export function Tradeoff() {
       <figure className="chart plot">
         <ParetoPlot suite={id} />
         <figcaption className="note">
-          {getReleaseSuite(id).caption} Shaded: at or below the median of the shown points on both
-          axes. A dashed ring and ✕ mark an arm with failed runs.
+          {getReleaseSuite(id).caption} Medians and frontiers include failed runs; a timed-out run
+          counts as {LIMIT_SECONDS[id]} s, with the tokens read by then. Each frontier joins the
+          points that no other arm of that model beats on both axes. Shaded: at or below the median
+          of the shown points on both axes. A dashed ring and ✕ mark an arm with failed runs.
         </figcaption>
       </figure>
       <PointsTable suite={id} />

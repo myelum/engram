@@ -6,18 +6,17 @@ import { percentReduction } from "../lib/benchmark-data.ts";
 import { getCodingDataset } from "../lib/coding-benchmark-data.ts";
 import { formatNumber } from "../lib/format.ts";
 import {
-  getReleaseSuite,
+  type CodingView,
+  type PassingResult,
+  passingCodingResults,
   RELEASE_ARM_NAMES,
   RELEASE_MODEL_NAMES,
   type ReleaseArm,
-  type ReleaseModelId,
-  type ReleaseResult,
-  releaseModelResults,
 } from "../lib/release-benchmark-data.ts";
 import { TILE_TOKENS, tilesFor } from "../lib/tiles.ts";
 
 /** Neon has no 1.5.0 runs, so it is its own view and is never compared across setups. */
-type View = "both" | ReleaseModelId | "neon";
+type View = CodingView | "neon";
 
 const VIEWS: readonly { readonly id: View; readonly label: string }[] = [
   { id: "both", label: "Both models" },
@@ -31,13 +30,15 @@ type Arm = {
   readonly tokens: number;
   readonly pass: string;
   readonly note?: string | undefined;
+  readonly allRunsTokens?: number | undefined;
 };
 
 const ORDER: readonly ReleaseArm[] = ["engram", "previous", "handoff", "scratch"];
 
-const asArm = (row: ReleaseResult): Arm => ({
+const asArm = (row: PassingResult): Arm => ({
   id: row.arm,
   tokens: row.tokens,
+  allRunsTokens: row.allRunsTokens,
   pass: `${row.passed}/${row.runs} · ${row.wallSeconds.toFixed(1)} s`,
 });
 
@@ -55,10 +56,7 @@ function arms(view: View): readonly Arm[] {
       },
     ];
   }
-  const rows =
-    view === "both"
-      ? getReleaseSuite("coding").results
-      : releaseModelResults("coding").filter((row) => row.model === view);
+  const rows = passingCodingResults(view);
   return ORDER.flatMap((arm) => rows.filter((row) => row.arm === arm).map(asArm));
 }
 
@@ -68,14 +66,13 @@ const change = (from: number, to: number) => {
 };
 
 /** The headline, with passes first so a loss is never hidden behind a token saving. */
-function Finding({ view }: { readonly view: View }) {
-  const rows = view === "both" ? getReleaseSuite("coding").results : releaseModelResults("coding");
-  const pick = (arm: ReleaseArm) =>
-    rows.find((r) => r.arm === arm && (view === "both" || ("model" in r && r.model === view)));
+export function Finding({ view }: { readonly view: View }) {
+  const rows = view === "neon" ? [] : passingCodingResults(view);
+  const pick = (arm: ReleaseArm) => rows.find((r) => r.arm === arm);
   const engram = pick("engram");
   const previous = pick("previous");
   const scratch = pick("scratch");
-  if (view === "neon" || !engram || !previous || !scratch) {
+  if (!engram || !previous || !scratch) {
     const ds = getCodingDataset("neon");
     return (
       <p className="finding">
@@ -93,7 +90,7 @@ function Finding({ view }: { readonly view: View }) {
         &nbsp;of&nbsp;
         {previous.runs}
       </strong>
-      . It read {change(previous.tokens, engram.tokens)} than 1.4.0 and{" "}
+      . In passing runs it read {change(previous.tokens, engram.tokens)} than 1.4.0 and{" "}
       {change(scratch.tokens, engram.tokens)} than starting from scratch.
     </p>
   );
@@ -152,7 +149,7 @@ export function TokenTiles() {
             {view === "neon"
               ? "Earlier setup: Antigravity CLI, 6 runs, no 1.5.0 runs. Do not compare with the other views."
               : "Two real Rust bugs in the isolated 1.5.0 benchmark."}{" "}
-            Median per run. One square is 4,096 tokens.
+            Medians of passing runs only. One square is 4,096 tokens.
           </p>
         </div>
         <fieldset className="segmented">
@@ -179,7 +176,14 @@ export function TokenTiles() {
               {arm.note ? "*" : ""}
             </p>
             <p className="arm-name">{RELEASE_ARM_NAMES[arm.id]}</p>
-            <Passes text={arm.pass} />
+            <div>
+              <Passes text={arm.pass} />
+              {arm.allRunsTokens ? (
+                <p className="all-runs num">
+                  All runs, failures included: {formatNumber(arm.allRunsTokens)}
+                </p>
+              ) : null}
+            </div>
           </li>
         ))}
       </ol>

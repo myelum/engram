@@ -50,7 +50,8 @@ function ReleaseTable() {
   return (
     <>
       <p className="note">
-        Each cell: median prompt tokens, then runs passed and median wall time.
+        Each cell: median prompt tokens, then runs passed and median wall time. Medians include
+        failed runs.
       </p>
       {/* biome-ignore lint/a11y/noNoninteractiveTabindex: keyboards must be able to scroll the table */}
       <section className="table-scroll" aria-label="1.4.0 against 1.5.0 table" tabIndex={0}>
@@ -108,7 +109,7 @@ export function ReleaseCompare() {
           <h3>Engram 1.5.0 against 1.4.0</h3>
           <p className="note">
             Resuming and finding code, from the {releaseRunCount()} sandboxed runs. Median prompt
-            tokens of both models. One square is 4,096 tokens.
+            tokens of both models, failed runs included. One square is 4,096 tokens.
           </p>
         </div>
         <fieldset className="segmented">
