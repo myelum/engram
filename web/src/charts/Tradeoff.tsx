@@ -1,17 +1,19 @@
 /** Tokens against time for the read-only suite, with the Pareto frontier. Lower left is better. */
 
-import { useRef, useState } from "react";
+import { type MouseEvent, useRef, useState } from "react";
 import { useInView } from "../hooks/useInView.ts";
 import { useWidth } from "../hooks/useWidth.ts";
 import { ABLATION_EVOLUTION_POINTS, getDataset, type ParetoArm } from "../lib/benchmark-data.ts";
 import { formatNumber } from "../lib/format.ts";
 import {
+  HIT_RADIUS,
   labelOffset,
   type Placed,
   type PlotLayout,
   type PlotView,
   plotFrame,
   plotLayout,
+  pointAt,
 } from "./plot-model.ts";
 
 const VIEWS: readonly { readonly id: PlotView; readonly label: string }[] = [
@@ -55,14 +57,15 @@ function Mark({
       </text>
       {/* biome-ignore lint/a11y/noInteractiveElementToNoninteractiveRole: a focusable data point that reads as an image of its values */}
       <circle
-        r="16"
+        r={HIT_RADIUS}
         className="hit"
         tabIndex={0}
         role="img"
         aria-label={`${point.label}: ${formatNumber(point.tokens)} tokens, ${point.wallSeconds} seconds, ${point.passText}`}
-        onPointerEnter={() => onShow(point.id)}
-        onPointerLeave={() => onShow(null)}
-        onFocus={() => onShow(point.id)}
+        onFocus={(event) => {
+          // A tap focuses the top circle, which may not be the point under the finger.
+          if (event.currentTarget.matches(":focus-visible")) onShow(point.id);
+        }}
         onBlur={() => onShow(null)}
       />
     </g>
@@ -110,6 +113,13 @@ function Axes({ layout }: { readonly layout: PlotLayout }) {
   );
 }
 
+function aimed(event: MouseEvent<SVGSVGElement>, { frame, points }: PlotLayout) {
+  const box = event.currentTarget.getBoundingClientRect();
+  const x = ((event.clientX - box.left) / box.width) * frame.width;
+  const y = ((event.clientY - box.top) / box.height) * frame.height;
+  return pointAt(points, x, y)?.id ?? null;
+}
+
 function Plot({ view }: { readonly view: PlotView }) {
   const ref = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState<string | null>(null);
@@ -121,10 +131,14 @@ function Plot({ view }: { readonly view: PlotView }) {
     <div ref={ref} className="plot-area">
       <div className="plot-canvas" style={{ maxWidth: frame.width }}>
         {/* biome-ignore lint/a11y/useSemanticElements: an SVG cannot be a fieldset */}
+        {/* biome-ignore lint/a11y/useKeyWithClickEvents: each point has its own focus target */}
         <svg
           viewBox={`0 0 ${frame.width} ${frame.height}`}
           role="group"
           aria-label="Scatter of tokens and wall time"
+          onPointerMove={(e) => e.pointerType !== "touch" && setShown(aimed(e, layout))}
+          onPointerLeave={(e) => e.pointerType !== "touch" && setShown(null)}
+          onClick={(e) => setShown(aimed(e, layout))}
         >
           <Axes layout={layout} />
           <path className="frontier" d={layout.frontier} />

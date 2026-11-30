@@ -1,7 +1,7 @@
 /** The trade-off plot is drawn at its true size, from phone to desktop. */
 
 import { describe, expect, it } from "bun:test";
-import { type PlotView, plotFrame, plotLayout } from "./plot-model.ts";
+import { type PlotView, plotFrame, plotLayout, pointAt } from "./plot-model.ts";
 
 const VIEWS: readonly PlotView[] = ["qwen4", "deepseek", "neon", "path", "v1.0-static"];
 
@@ -24,6 +24,20 @@ describe("plot model", () => {
         }
       }
     }
+  });
+
+  it("gives a tap on a point's centre to that point", () => {
+    for (const width of [280, 316, 360, 920]) {
+      const frame = plotFrame(width);
+      for (const view of VIEWS) {
+        const { points } = plotLayout(view, frame);
+        for (const point of points) expect(pointAt(points, point.x, point.y)?.id).toBe(point.id);
+      }
+    }
+  });
+
+  it("answers nothing away from every point", () => {
+    expect(pointAt(plotLayout("qwen4", plotFrame(360)).points, 0, 0)).toBeUndefined();
   });
 
   it("moves crowded labels only on phones", () => {
