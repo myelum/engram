@@ -1,5 +1,14 @@
 //! Single application dispatcher shared by CLI and stdio MCP transports (`ARCHITECTURE.md:14`).
 
+mod capture;
+mod handoff_ops;
+mod impact;
+mod match_op;
+mod quirks;
+mod review;
+mod settings;
+mod task;
+
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -209,8 +218,28 @@ impl AppDispatcher {
                     .outline(&a, self.caps.allow_cache_refresh, now_fn(), budget);
             }
             OperationV1::Index(a) => return self.source.index(&a, now_fn(), budget),
+            OperationV1::Settings(a) => return self.settings_op(a, budget),
+            OperationV1::SettingsSet(a) => return self.settings_set_op(a, budget),
+            OperationV1::Review(a) => return self.review_op(a, budget),
+            OperationV1::HandoffResolve(a) => return self.handoff_resolve_op(a, budget),
+            OperationV1::Match(a) => return self.match_op(a, budget),
+            OperationV1::Impact(a) => return self.impact_op(a, budget),
+            OperationV1::Capture(a) => return self.capture_op(a, budget),
+            OperationV1::QuirkList(a) => return self.quirk_list_op(a, budget),
+            OperationV1::QuirkAdd(a) => return self.quirk_add_op(a, budget),
+            OperationV1::QuirkRemove(a) => return self.quirk_remove_op(a, budget),
             _ => {}
         }
+        self.execute_ledger_op(op, budget)
+    }
+
+    fn execute_ledger_op(
+        &mut self,
+        op: OperationV1,
+        budget: EffectiveBudget,
+    ) -> Result<String, DomainError> {
+        let clock = self.clock.clone();
+        let now_fn = || clock.now_utc_secs();
         let ledger = self.ledger.as_mut().ok_or_else(|| {
             DomainError::new(
                 ErrorCode::Corrupt,
@@ -260,12 +289,22 @@ impl AppDispatcher {
                     source.verify_evidence(p, b)
                 })
             }
-            OperationV1::Recall(_) | OperationV1::Outline(_) | OperationV1::Index(_) => {
-                Err(DomainError::new(
-                    ErrorCode::InternalError,
-                    "unexpected L2 operation in ledger branch",
-                ))
-            }
+            OperationV1::Recall(_)
+            | OperationV1::Outline(_)
+            | OperationV1::Index(_)
+            | OperationV1::Settings(_)
+            | OperationV1::SettingsSet(_)
+            | OperationV1::Review(_)
+            | OperationV1::HandoffResolve(_)
+            | OperationV1::Match(_)
+            | OperationV1::Impact(_)
+            | OperationV1::Capture(_)
+            | OperationV1::QuirkList(_)
+            | OperationV1::QuirkAdd(_)
+            | OperationV1::QuirkRemove(_) => Err(DomainError::new(
+                ErrorCode::InternalError,
+                "unexpected pre-dispatched operation in ledger branch",
+            )),
         }
     }
 

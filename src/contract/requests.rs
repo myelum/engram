@@ -3,6 +3,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::contract::budget::BudgetProfile;
+use crate::contract::requests_v16::{
+    CaptureArgs, HandoffResolveArgs, ImpactArgs, MatchArgs, QuirkAddArgs, QuirkListArgs,
+    QuirkRemoveArgs, ReviewArgs, SettingsArgs, SettingsSetArgs,
+};
 use crate::contract::responses_resume::{HandoffCheck, TrackedFileRef};
 use crate::contract::types::{
     ClaimState, EvidenceRef, InspectKind, InspectView, LeaseMode, MemoryKind, MemorySetStatus,
@@ -25,7 +29,7 @@ pub struct RequestV1 {
     pub budget: RequestBudget,
 }
 
-/// All 19 v1.1 operations decoded into strictly validated Rust variants.
+/// All v1 operations decoded into strictly validated Rust variants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OperationV1 {
     Boot(BootArgs),
@@ -49,6 +53,16 @@ pub enum OperationV1 {
     HandoffSave(Box<HandoffSaveArgs>),
     Resume(ResumeArgs),
     Brief(BriefArgs),
+    Settings(SettingsArgs),
+    SettingsSet(SettingsSetArgs),
+    Review(ReviewArgs),
+    HandoffResolve(HandoffResolveArgs),
+    Match(MatchArgs),
+    Impact(ImpactArgs),
+    Capture(CaptureArgs),
+    QuirkList(QuirkListArgs),
+    QuirkAdd(QuirkAddArgs),
+    QuirkRemove(QuirkRemoveArgs),
 }
 
 impl OperationV1 {
@@ -77,6 +91,16 @@ impl OperationV1 {
             Self::HandoffSave(_) => "handoff_save",
             Self::Resume(_) => "resume",
             Self::Brief(_) => "brief",
+            Self::Settings(_) => "settings",
+            Self::SettingsSet(_) => "settings_set",
+            Self::Review(_) => "review",
+            Self::HandoffResolve(_) => "handoff_resolve",
+            Self::Match(_) => "match",
+            Self::Impact(_) => "impact",
+            Self::Capture(_) => "capture",
+            Self::QuirkList(_) => "quirk_list",
+            Self::QuirkAdd(_) => "quirk_add",
+            Self::QuirkRemove(_) => "quirk_remove",
         }
     }
 
@@ -103,6 +127,11 @@ impl OperationV1 {
                 | Self::Heartbeat(_)
                 | Self::Release(_)
                 | Self::HandoffSave(_)
+                | Self::SettingsSet(_)
+                | Self::HandoffResolve(_)
+                | Self::Capture(_)
+                | Self::QuirkAdd(_)
+                | Self::QuirkRemove(_)
         )
     }
 
