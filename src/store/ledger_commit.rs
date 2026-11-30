@@ -3,23 +3,22 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Transaction, params};
 
 use crate::contract::{
-    BootHotItem, ChangeOp, CommitAppliedSummary, DomainError, ErrorCode, ErrorDetails, MemoryKind,
-    PIN_ADMISSION_MAX_BYTES, PIN_ADMISSION_MAX_TOKENS, StoryStatus, TicketAppliedSummary,
-    check_pin_admission,
+    ChangeOp, CommitAppliedSummary, DomainError, ErrorCode, StoryStatus, TicketAppliedSummary,
 };
-use crate::core::heat::PIN_HEAT;
-use crate::core::ledger::{
-    MAX_ACTIVE_MEMORIES, MAX_EDGES, MAX_TICKETS, MemoryRevPreimage, bucket_index,
-};
+use crate::core::ledger::{MAX_ACTIVE_MEMORIES, MAX_EDGES, MAX_TICKETS, bucket_index};
 use crate::core::tickets::{TicketRecord, validate_ticket_archive, validate_ticket_graph};
-use crate::store::ledger::{SnapshotHeader, decode_hex_hash};
+pub use crate::store::commit_memory::preimage_from_stored;
+use crate::store::commit_memory::{
+    apply_memory_lifecycle, apply_memory_put, validate_pins_on_commit,
+};
+use crate::store::ledger::SnapshotHeader;
 use crate::store::ledger_sets::{
-    BucketHashes, IdSetKind, StoredMemoryRev, insert_memory_rev, intern_memory_text, load_edge_set,
-    load_id_set_buckets, load_id_set_map, load_memory_rev, load_single_id_bucket, load_ticket_rev,
-    lookup_id_in_set_bucket, persist_edge_set_updates, persist_id_set_updates,
+    BucketHashes, IdSetKind, load_edge_set, load_id_set_buckets, load_id_set_map,
+    load_single_id_bucket, load_ticket_rev, lookup_id_in_set_bucket, persist_edge_set_updates,
+    persist_id_set_updates,
 };
 use crate::store::ticket_commit::{TicketMutView, apply_ticket_patch, apply_ticket_put};
 
@@ -36,7 +35,7 @@ pub struct AppliedCommit {
 
 /// Lazily loads only archive buckets touched by `memory.archive` / `memory.restore` so ordinary
 /// commits and touches never walk the archive (`ARCHITECTURE.md:103`).
-struct LazyArchiveBuckets {
+pub(crate) struct LazyArchiveBuckets {
     buckets: BucketHashes,
     loaded: BTreeMap<u8, BTreeMap<String, [u8; 32]>>,
 }
@@ -49,7 +48,7 @@ impl LazyArchiveBuckets {
         }
     }
 
-    fn contains(&self, tx: &Transaction<'_>, id: &str) -> Result<bool, DomainError> {
+    pub(crate) fn contains(&self, tx: &Transaction<'_>, id: &str) -> Result<bool, DomainError> {
         let bidx = bucket_index(id);
         if let Some(bucket_map) = self.loaded.get(&bidx) {
             return Ok(bucket_map.contains_key(id));
@@ -57,7 +56,7 @@ impl LazyArchiveBuckets {
         Ok(lookup_id_in_set_bucket(tx, IdSetKind::ArchivedMemory, &self.buckets, id)?.is_some())
     }
 
-    fn ensure_bucket_mut(
+    pub(crate) fn ensure_bucket_mut(
         &mut self,
         tx: &Transaction<'_>,
         bidx: u8,
@@ -257,18 +256,18 @@ fn enforce_state_caps(
     Ok(())
 }
 
-struct CommitMutState<'a> {
-    active_map: &'a mut BTreeMap<String, [u8; 32]>,
-    archived: &'a mut LazyArchiveBuckets,
-    ticket_rev_map: &'a mut BTreeMap<String, [u8; 32]>,
-    tickets: &'a mut BTreeMap<String, TicketRecord>,
-    edges: &'a mut BTreeSet<(String, String)>,
-    touched_active: BTreeSet<u8>,
-    touched_archived: BTreeSet<u8>,
-    touched_tickets: BTreeSet<u8>,
-    touched_edges: BTreeSet<u8>,
-    archived_this_commit: Vec<String>,
-    applied: CommitAppliedSummary,
+pub(crate) struct CommitMutState<'a> {
+    pub(crate) active_map: &'a mut BTreeMap<String, [u8; 32]>,
+    pub(crate) archived: &'a mut LazyArchiveBuckets,
+    pub(crate) ticket_rev_map: &'a mut BTreeMap<String, [u8; 32]>,
+    pub(crate) tickets: &'a mut BTreeMap<String, TicketRecord>,
+    pub(crate) edges: &'a mut BTreeSet<(String, String)>,
+    pub(crate) touched_active: BTreeSet<u8>,
+    pub(crate) touched_archived: BTreeSet<u8>,
+    pub(crate) touched_tickets: BTreeSet<u8>,
+    pub(crate) touched_edges: BTreeSet<u8>,
+    pub(crate) archived_this_commit: Vec<String>,
+    pub(crate) applied: CommitAppliedSummary,
 }
 
 fn apply_single_change(
@@ -336,213 +335,4 @@ fn apply_single_change(
             Ok(())
         }
     }
-}
-
-fn apply_memory_lifecycle(
-    tx: &Transaction<'_>,
-    op: &ChangeOp,
-    now_secs: i64,
-    st: &mut CommitMutState<'_>,
-) -> Result<(), DomainError> {
-    match op {
-        ChangeOp::MemoryTouch { id } => {
-            let prev_rev =
-                st.active_map.get(id).copied().ok_or_else(|| {
-                    DomainError::new(ErrorCode::NotFound, "active memory not found")
-                })?;
-            let prev = load_memory_rev(tx, &prev_rev)?;
-            let rev = insert_memory_rev(
-                tx,
-                &preimage_from_stored(&prev, false, now_secs),
-                prev.text_id,
-            )?;
-            st.active_map.insert(id.clone(), rev);
-            st.touched_active.insert(bucket_index(id));
-            st.applied.memories_touched = st.applied.memories_touched.saturating_add(1);
-        }
-        ChangeOp::MemoryArchive { id } => {
-            let prev_rev = st
-                .active_map
-                .remove(id)
-                .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "active memory not found"))?;
-            let prev = load_memory_rev(tx, &prev_rev)?;
-            let rev = insert_memory_rev(
-                tx,
-                &preimage_from_stored(&prev, true, prev.last_touch),
-                prev.text_id,
-            )?;
-            let bidx = bucket_index(id);
-            st.archived
-                .ensure_bucket_mut(tx, bidx)?
-                .insert(id.clone(), rev);
-            st.touched_active.insert(bidx);
-            st.touched_archived.insert(bidx);
-            st.applied.memories_archived = st.applied.memories_archived.saturating_add(1);
-        }
-        ChangeOp::MemoryRestore { id } => {
-            let bidx = bucket_index(id);
-            let prev_rev = st
-                .archived
-                .ensure_bucket_mut(tx, bidx)?
-                .remove(id)
-                .ok_or_else(|| {
-                    DomainError::new(ErrorCode::NotFound, "archived memory not found")
-                })?;
-            let prev = load_memory_rev(tx, &prev_rev)?;
-            // Spec 103 & 135: restore reactivates the same observation without reheating lastTouch.
-            let rev = insert_memory_rev(
-                tx,
-                &preimage_from_stored(&prev, false, prev.last_touch),
-                prev.text_id,
-            )?;
-            st.active_map.insert(id.clone(), rev);
-            st.touched_active.insert(bidx);
-            st.touched_archived.insert(bidx);
-            st.applied.memories_restored = st.applied.memories_restored.saturating_add(1);
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn apply_memory_put(
-    tx: &Transaction<'_>,
-    op: &ChangeOp,
-    now_secs: i64,
-    st: &mut CommitMutState<'_>,
-) -> Result<(), DomainError> {
-    let ChangeOp::MemoryPut {
-        id,
-        kind,
-        text,
-        pinned,
-        story,
-        origin,
-        verification_status,
-        evidence,
-        supersedes,
-        contradicts,
-        scope_paths,
-    } = op
-    else {
-        return Ok(());
-    };
-    if st.archived.contains(tx, id)? {
-        return Err(DomainError::new(
-            ErrorCode::InvalidTransition,
-            "memory is archived; use memory.restore explicitly",
-        ));
-    }
-    verify_revision_links_exist(tx, supersedes, contradicts)?;
-    let (text_id, text_hash) = intern_memory_text(tx, text)?;
-    let rev = insert_memory_rev(
-        tx,
-        &MemoryRevPreimage {
-            id: id.clone(),
-            kind: *kind,
-            text_hash,
-            story: story.clone(),
-            archived: false,
-            pinned: *pinned,
-            last_touch: now_secs,
-            origin: origin.clone(),
-            verification_status: *verification_status,
-            evidence: evidence.clone(),
-            supersedes: supersedes.clone(),
-            contradicts: contradicts.clone(),
-            scope_paths: crate::core::ledger::normalize_scope_paths(scope_paths),
-        },
-        text_id,
-    )?;
-    st.active_map.insert(id.clone(), rev);
-    st.touched_active.insert(bucket_index(id));
-    st.applied.memories_put = st.applied.memories_put.saturating_add(1);
-    Ok(())
-}
-
-/// Converts a hydrated `StoredMemoryRev` back into its canonical hash preimage.
-#[must_use]
-pub fn preimage_from_stored(
-    m: &StoredMemoryRev,
-    archived: bool,
-    last_touch: i64,
-) -> MemoryRevPreimage {
-    MemoryRevPreimage {
-        id: m.id.clone(),
-        kind: m.kind,
-        text_hash: m.text_hash,
-        story: m.story.clone(),
-        archived,
-        pinned: m.pinned,
-        last_touch,
-        origin: m.origin.clone(),
-        verification_status: m.verification_status,
-        evidence: m.evidence.clone(),
-        supersedes: m.supersedes.clone(),
-        contradicts: m.contradicts.clone(),
-        scope_paths: m.scope_paths.clone(),
-    }
-}
-
-fn verify_revision_links_exist(
-    tx: &Transaction<'_>,
-    supersedes: &[String],
-    contradicts: &[String],
-) -> Result<(), DomainError> {
-    for rev_hex in supersedes.iter().chain(contradicts.iter()) {
-        let rev_hash = decode_hex_hash(rev_hex)?;
-        let exists: Option<i64> = tx
-            .query_row(
-                "SELECT 1 FROM memory_rev WHERE rev = ?1",
-                params![rev_hash.as_slice()],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "revision link lookup failed"))?;
-        if exists.is_none() {
-            return Err(DomainError::new(
-                ErrorCode::NotFound,
-                "referenced memory revision does not exist",
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn validate_pins_on_commit(
-    tx: &Transaction<'_>,
-    active_map: &BTreeMap<String, [u8; 32]>,
-) -> Result<(), DomainError> {
-    let mut pins: Vec<BootHotItem> = Vec::new();
-    for rev in active_map.values() {
-        let m = load_memory_rev(tx, rev)?;
-        if !m.pinned || !m.scope_paths.is_empty() {
-            continue;
-        }
-        let path = (m.kind == MemoryKind::File)
-            .then(|| m.evidence.as_ref().map(|e| e.path.clone()))
-            .flatten();
-        pins.push(BootHotItem {
-            id: m.id,
-            kind: m.kind,
-            text: m.text,
-            heat: PIN_HEAT,
-            path,
-        });
-    }
-    pins.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
-    check_pin_admission(&pins).map_err(|needed| {
-        DomainError::new(
-            ErrorCode::PinLimit,
-            format!(
-                "active pins exceed commit-time admission limit ({PIN_ADMISSION_MAX_TOKENS} tokens / {PIN_ADMISSION_MAX_BYTES} bytes)"
-            ),
-        )
-        .with_details(ErrorDetails {
-            needed_tokens: Some(needed.tokens),
-            needed_bytes: Some(needed.bytes),
-            ..ErrorDetails::default()
-        })
-    })?;
-    Ok(())
 }
