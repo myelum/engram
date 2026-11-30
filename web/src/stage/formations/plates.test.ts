@@ -1,9 +1,11 @@
-/** Each release must visibly add one band: nothing redrawn, nothing crossing, steady growth. */
+/** Each release must visibly add one band: nothing redrawn, nothing crossing, inside the rim. */
 
 import { describe, expect, it } from "bun:test";
-import { RELEASES } from "../../lib/content.ts";
 import { type Layer, layerPoint, type Point3, RIM_RADIUS } from "../../lib/guilloche.ts";
-import { releaseFigures } from "./plates.ts";
+import { releaseFigure } from "./plates.ts";
+
+/** Outer edge of the sixth band as first drawn; no disc may reach further. */
+const OUTER_EDGE = 0.955;
 
 /** Nearest and farthest distance from the centre that a layer's strands reach. */
 function extent(layer: Layer): readonly [number, number] {
@@ -19,27 +21,42 @@ function extent(layer: Layer): readonly [number, number] {
   return [near, far];
 }
 
-describe("releaseFigures", () => {
-  const figures = releaseFigures();
-  const bands = figures.at(-1)?.layers ?? [];
+const major = (of: number) => releaseFigure({ bands: of, of }).layers;
+
+describe.each([1, 6, 7, 11, 12, 24])("a major with %i releases", (of) => {
+  const bands = major(of);
 
   it("adds exactly one band per release and keeps the earlier ones", () => {
-    expect(figures).toHaveLength(RELEASES.length);
-    figures.forEach((figure, i) => {
-      expect(figure.layers).toEqual(bands.slice(0, i + 1));
-    });
+    expect(bands).toHaveLength(of);
+    for (let n = 1; n <= of; n += 1) {
+      expect(releaseFigure({ bands: n, of }).layers).toEqual(bands.slice(0, n));
+    }
   });
 
-  it("keeps the bands apart and inside the rim", () => {
+  it("keeps the bands apart and inside the outer edge", () => {
     const extents = bands.map(extent);
     for (let i = 1; i < extents.length; i += 1) {
       expect(extents[i]?.[0]).toBeGreaterThan(extents[i - 1]?.[1] ?? 1);
     }
-    expect(extents.at(-1)?.[1]).toBeLessThan(RIM_RADIUS);
+    expect(extents.at(-1)?.[1]).toBeLessThan(Math.min(OUTER_EDGE, RIM_RADIUS));
+  });
+
+  it("cools steadily from the centre out", () => {
+    const heat = bands.map((layer) => layer.heat);
+    expect(heat[0]).toBe(1);
+    for (let i = 1; i < heat.length; i += 1) expect(heat[i]).toBeLessThan(heat[i - 1] ?? 0);
+    if (of >= 6) expect(heat.at(-1)).toBeCloseTo(0.14, 10);
+  });
+});
+
+describe("band growth", () => {
+  it("keeps today's bands and colours for up to six releases", () => {
+    expect(major(6).map((layer) => layer.heat)).toEqual([1, 0.84, 0.66, 0.5, 0.3, 0.14]);
+    expect(releaseFigure({ bands: 2, of: 2 }).layers).toEqual(major(6).slice(0, 2));
   });
 
   it("grows by a clear, similar step each release", () => {
-    const outer = bands.map((layer) => extent(layer)[1]);
+    const outer = major(6).map((layer) => extent(layer)[1]);
     const steps = outer.slice(1).map((far, i) => far - (outer[i] ?? 0));
     expect(Math.min(...steps)).toBeGreaterThan(0.1);
     expect(Math.max(...steps) / Math.min(...steps)).toBeLessThan(1.35);

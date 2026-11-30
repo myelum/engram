@@ -4,12 +4,7 @@ import type { PerspectiveCamera, Scene, Vector3 } from "three";
 import { type Figure, figureFromSeed } from "../lib/guilloche.ts";
 import { amnesiaTiles, ramp, smooth } from "../lib/progress.ts";
 import { createEngraving, type Engraving } from "./engraving.ts";
-import {
-  LEDGER_PLATES,
-  releaseCenters,
-  releaseFigures,
-  releaseRadius,
-} from "./formations/plates.ts";
+import { LEDGER_PLATES, releaseDiscs } from "./formations/plates.ts";
 import type { Palette } from "./palette.ts";
 import { FIGURE_RADIUS } from "./scenes.ts";
 import { type SceneId, stageStore } from "./store.ts";
@@ -42,18 +37,16 @@ function single(seed: string): Engraving[] {
 
 /** Puts release line work, engraved at radius 1, where the window's particles are. */
 function placeReleaseLines(items: readonly Engraving[]): void {
-  const centres = releaseCenters(window.innerWidth / window.innerHeight);
-  const radius = releaseRadius(centres);
-  items.forEach(({ group }, i) => {
-    const [x, y, z] = centres[i] ?? [0, 0, 0];
-    group.position.set(x, y, z);
-    group.scale.setScalar(radius);
+  releaseDiscs(window.innerWidth / window.innerHeight).forEach(({ center, radius }, i) => {
+    items[i]?.group.position.set(...center);
+    items[i]?.group.scale.setScalar(radius);
   });
 }
 
 function releaseLines(): Engraving[] {
   if (window.innerWidth < 900) return [];
-  const items = releaseFigures().map((figure) => createEngraving(figure, 1));
+  const aspect = window.innerWidth / window.innerHeight;
+  const items = releaseDiscs(aspect).map(({ figure }) => createEngraving(figure, 1));
   placeReleaseLines(items);
   return items;
 }

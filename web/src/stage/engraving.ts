@@ -52,6 +52,8 @@ export function createEngraving(figure: Figure, radius: number) {
     return { line, material, layer };
   });
   let base = 0.3;
+  // Strands start one after another; past ten layers they start closer, so all of them finish.
+  const stagger = 0.07 * Math.min(1, 9 / (lines.length - 1));
 
   return {
     group,
@@ -81,7 +83,7 @@ export function createEngraving(figure: Figure, radius: number) {
         line.rotation.z = layer.spin * time;
         material.opacity = base * weight;
         const total = line.geometry.getAttribute("position").count;
-        const own = Math.min(1, Math.max(0, drawn * 1.7 - index * 0.07));
+        const own = Math.min(1, Math.max(0, drawn * 1.7 - index * stagger));
         line.geometry.setDrawRange(0, Math.floor((total * own) / 2) * 2);
       });
     },

@@ -1,12 +1,86 @@
-/** Six releases, each engraving one more band, and what comes next. */
+/** The release row: older releases folded, the newest in a column each, then what comes next. */
 
+import { type CSSProperties, useId } from "react";
 import { Heading } from "../components/Heading.tsx";
 import { StaticFigure } from "../components/StaticFigure.tsx";
 import { useMediaQuery } from "../hooks/useMediaQuery.ts";
-import { NEXT, RELEASES } from "../lib/content.ts";
-import { releaseFigures } from "../stage/formations/plates.ts";
+import { discGrid, type ReleaseColumn } from "../lib/release-columns.ts";
+import { RELEASE_ROW, releaseFigure } from "../stage/formations/plates.ts";
 
-const FIGURES = releaseFigures();
+/** Folded releases listed in the open on desktop; more go behind a disclosure. */
+const LISTED_OPENLY = 3;
+
+type Older = Extract<ReleaseColumn, { kind: "older" }>;
+
+// Built once: `StaticFigure` redraws whenever it is handed a new figure.
+const FIGURES = RELEASE_ROW.map((column) => {
+  if (column.kind === "planned") return [];
+  const discs = column.kind === "older" ? column.discs : [column.disc];
+  return discs.map((disc) => ({ major: disc.major, figure: releaseFigure(disc) }));
+});
+
+/** One small disc for each folded major, as the stage packs them. */
+function OlderDiscs({ column, stacked }: { column: Older; stacked: boolean }) {
+  const scale = discGrid(column.discs.length).slots[0]?.scale ?? 1;
+  return (
+    <div className="release-discs" style={{ "--disc-size": `${scale * 100}%` } as CSSProperties}>
+      {/* The older column, when there is one, is always first. */}
+      {FIGURES[0]?.map(({ major, figure }) => (
+        <StaticFigure key={major} figure={figure} always={stacked} />
+      ))}
+    </div>
+  );
+}
+
+function OlderLines({ column }: { column: Older }) {
+  return (
+    <ul className="release-lines">
+      {column.releases.map((release) => (
+        <li key={release.version}>
+          <span className="num">{release.version}</span> {release.title}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Stacked, the folded releases are one closed row; in the row they are the first column. */
+function OlderColumn({ column, stacked }: { column: Older; stacked: boolean }) {
+  const listId = useId();
+  if (stacked) {
+    return (
+      <li className="release-older">
+        <details>
+          <summary>
+            <span className="release-range display">{column.range}</span> Earlier releases
+          </summary>
+          <OlderDiscs column={column} stacked />
+          <OlderLines column={column} />
+        </details>
+      </li>
+    );
+  }
+  return (
+    <li className="release-older">
+      <OlderDiscs column={column} stacked={false} />
+      <p className="release-version release-range display">{column.range}</p>
+      <h3 id={listId}>Earlier releases</h3>
+      {column.releases.length > LISTED_OPENLY ? (
+        <div className="release-fold">
+          <details>
+            <summary>All {column.releases.length} releases</summary>
+            {/* biome-ignore lint/a11y/noNoninteractiveTabindex: keyboards must be able to scroll the list */}
+            <section className="release-scroll" aria-labelledby={listId} tabIndex={0}>
+              <OlderLines column={column} />
+            </section>
+          </details>
+        </div>
+      ) : (
+        <OlderLines column={column} />
+      )}
+    </li>
+  );
+}
 
 export function Releases() {
   const stacked = useMediaQuery("(max-width: 899px)");
@@ -22,23 +96,33 @@ export function Releases() {
       </header>
       <div className="release-slot" data-slot="releases" aria-hidden="true" />
       <ol className="release-row">
-        {RELEASES.map((release, i) => (
-          <li key={release.version}>
-            <StaticFigure figure={FIGURES[i] ?? { layers: [] }} always={stacked} />
-            <p className="release-version display">{release.version}</p>
-            <h3>{release.title}</h3>
-            <p>{release.detail}</p>
-          </li>
-        ))}
-        <li className="release-next">
-          <p className="release-version display">1.6</p>
-          <h3>Not engraved yet</h3>
-          <ul>
-            {NEXT.map((item) => (
-              <li key={item}>{item}</li>
-            ))}
-          </ul>
-        </li>
+        {RELEASE_ROW.map((column, i) => {
+          if (column.kind === "older") {
+            return <OlderColumn key="older" column={column} stacked={stacked} />;
+          }
+          if (column.kind === "planned") {
+            return (
+              <li key="planned" className="release-next">
+                <p className="release-version display">{column.planned.version}</p>
+                <h3>Not engraved yet</h3>
+                <ul>
+                  {column.planned.items.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </li>
+            );
+          }
+          const { release } = column;
+          return (
+            <li key={release.version}>
+              <StaticFigure figure={FIGURES[i]?.[0]?.figure ?? { layers: [] }} always={stacked} />
+              <p className="release-version display">{release.version}</p>
+              <h3>{release.title}</h3>
+              <p>{release.detail}</p>
+            </li>
+          );
+        })}
       </ol>
     </section>
   );
