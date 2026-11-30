@@ -3,6 +3,8 @@
 import { describe, expect, it } from "bun:test";
 import {
   getReleaseSuite,
+  passingCodingResults,
+  RELEASE_READINGS,
   RELEASE_SUITES,
   type ReleaseArm,
   releaseModelResults,
@@ -128,5 +130,45 @@ describe("per-model release data", () => {
       "coding qwen handoff 192.4",
       "coding qwen scratch 216.6",
     ]);
+  });
+});
+
+describe("readings", () => {
+  // Raw medians are 16.68 s and 16.45 s; rounding each first would give 0.3 s.
+  it("derives the resume time gap from the raw medians", () => {
+    expect(RELEASE_READINGS.resume).toContain("written handoff finished 0.2 s sooner");
+  });
+});
+
+describe("passing-run coding data", () => {
+  // Medians of the passing runs in the isolated runs.jsonl (2026-11-30).
+  it("pins tokens and wall time for each view and arm", () => {
+    const rows = (["both", "deepseek", "qwen"] as const).flatMap((view) =>
+      passingCodingResults(view).map(
+        (r) => `${view} ${r.arm} ${r.passed}/${r.runs} ${r.tokens} ${r.wallSeconds}`,
+      ),
+    );
+    expect(rows).toEqual([
+      "both engram 10/12 194737 104.2",
+      "both previous 12/12 200681 131.4",
+      "both handoff 10/12 225025 116.8",
+      "both scratch 11/12 340282 160.6",
+      "deepseek engram 5/6 191734 74",
+      "deepseek previous 6/6 150578 69.8",
+      "deepseek handoff 6/6 220413 85.2",
+      "deepseek scratch 6/6 314590 108",
+      "qwen engram 5/6 197740 139",
+      "qwen previous 6/6 256310 209.9",
+      "qwen handoff 4/6 225025 149.7",
+      "qwen scratch 5/6 340282 211.3",
+    ]);
+  });
+
+  it("keeps the all-runs figure exactly where a run failed", () => {
+    for (const view of ["both", "deepseek", "qwen"] as const) {
+      for (const row of passingCodingResults(view)) {
+        expect(row.allRunsTokens !== undefined).toBe(row.passed < row.runs);
+      }
+    }
   });
 });

@@ -201,12 +201,18 @@
 .glyph[data-arm="scratch"] {
   fill: var(--series-scratch);
 }
+/* One frontier per model, told apart by pattern: long dashes for DeepSeek, dots for Qwen. */
 .plot .frontier {
   fill: none;
-  stroke: var(--series-v14);
+  stroke: var(--text-soft);
   stroke-width: 1.5px;
-  stroke-dasharray: 5 5;
+  stroke-dasharray: 10 6;
   opacity: 0.85;
+}
+.plot .frontier[data-model="qwen"] {
+  stroke-width: 3px;
+  stroke-dasharray: 0.1 7;
+  stroke-linecap: round;
 }
 .plot-legend {
   display: flex;
@@ -224,8 +230,11 @@
   stroke-width: 2px;
 }
 .frontier-key {
-  width: 1.5rem;
-  border-top: 2px dashed var(--series-v14);
+  width: 1.75rem;
+  border-top: 2px dashed var(--text-soft);
+}
+.frontier-key[data-model="qwen"] {
+  border-top: 3px dotted var(--text-soft);
 }
 .tooltip {
   position: absolute;

@@ -1,7 +1,30 @@
 /** Pure layout for the Pareto scatter: log token scale, frontier, quadrant and label placement. */
 
-import { computeParetoFrontier } from "../lib/benchmark-data.ts";
-import type { ReleaseArm, ReleaseModelResult } from "../lib/release-benchmark-data.ts";
+import type {
+  ReleaseArm,
+  ReleaseModelId,
+  ReleaseModelResult,
+} from "../lib/release-benchmark-data.ts";
+
+export const SHORT_MODEL_NAMES: Readonly<Record<ReleaseModelId, string>> = {
+  deepseek: "DeepSeek",
+  qwen: "Qwen",
+};
+
+const MODELS: readonly ReleaseModelId[] = ["deepseek", "qwen"];
+
+/** The points nothing beats on both fewer tokens and less time, fewest tokens first. */
+export function computeParetoFrontier<
+  T extends { readonly tokens: number; readonly wallSeconds: number },
+>(points: readonly T[]): T[] {
+  const sorted = [...points].sort((a, b) => a.tokens - b.tokens || a.wallSeconds - b.wallSeconds);
+  let best = Number.POSITIVE_INFINITY;
+  return sorted.filter((point) => {
+    if (point.wallSeconds >= best) return false;
+    best = point.wallSeconds;
+    return true;
+  });
+}
 
 export type Frame = {
   readonly width: number;
@@ -53,11 +76,14 @@ export type PlotLayout = {
   readonly points: readonly Placed[];
   readonly xTicks: readonly Tick[];
   readonly yTicks: readonly Tick[];
-  readonly frontier: string;
-  /** The line's straight pieces as thin boxes, which labels avoid. */
+  /** One staircase per model; models are never pooled. */
+  readonly frontiers: readonly { readonly model: ReleaseModelId; readonly path: string }[];
+  /** The lines' straight pieces as thin boxes, which labels avoid. */
   readonly frontierSegments: readonly Box[];
   /** Below the median of the shown points on both axes. */
   readonly quadrant: Box;
+  /** Where the shaded area's name is written. */
+  readonly caption: Box;
 };
 
 /** The radius within which a pointer or tap picks a point. */
@@ -69,17 +95,28 @@ export function pointAt(points: readonly Placed[], x: number, y: number): Placed
   return points.filter((p) => gap(p) <= HIT_RADIUS).sort((a, b) => gap(a) - gap(b))[0];
 }
 
-const SHORT_ARMS: Readonly<Record<ReleaseArm, readonly [wide: string, compact: string]>> = {
+/** Which tooltip is open after the pointer moves or leaves. */
+export function tooltipAfterPointer(
+  hit: string | undefined,
+  focused: string | undefined,
+  shown: string | null,
+): string | null {
+  // Empty space falls back to the focused point, unless its tooltip was dismissed.
+  return hit ?? (shown === null ? null : (focused ?? null));
+}
+
+/** Names used on the plot. Full names do not fit a phone, so the legend maps the last two. */
+export const SHORT_ARMS: Readonly<Record<ReleaseArm, readonly [wide: string, compact: string]>> = {
   engram: ["1.5.0", "1.5"],
   previous: ["1.4.0", "1.4"],
-  handoff: ["Handoff", "Note"],
+  handoff: ["Handoff", "Handoff"],
   scratch: ["Scratch", "Scratch"],
 };
 
 /** The direct label: arm, model when there is room, and the pass count if any run failed. */
 function labelText(row: ReleaseModelResult, compact: boolean): string {
   const name = SHORT_ARMS[row.arm][compact ? 1 : 0];
-  const model = compact ? "" : row.model === "qwen" ? " Qwen" : " DeepSeek";
+  const model = compact ? "" : ` ${SHORT_MODEL_NAMES[row.model]}`;
   const failed = row.passed < row.runs ? ` ✕${row.passed}/${row.runs}` : "";
   return `${name}${model}${failed}`;
 }
@@ -103,6 +140,8 @@ const SIDES = [
   [-1, -1],
   [-1, 1],
 ] as const;
+/** Above or below, starting at the point: for points hard against the left edge. */
+const EDGE_ROWS = [-1, 1] as const;
 
 type Spot = { readonly x: number; readonly y: number };
 
@@ -126,10 +165,13 @@ function placeLabel(at: Spot, text: string, frame: Frame, taken: readonly Box[])
     box.y + box.height <= frame.height - frame.bottom &&
     !taken.some((other) => overlaps(box, other));
   for (const gap of GAPS) {
-    for (const side of SIDES) {
-      const label = candidate(at, width, side, gap);
-      if (fits(label)) return { label, clear: true, leader: gap > GAPS[0] };
-    }
+    const beside = SIDES.map((side) => candidate(at, width, side, gap));
+    const edged = EDGE_ROWS.map((v) => ({
+      ...candidate(at, width, [0, v], gap),
+      x: at.x - 8,
+    }));
+    const label = [...beside, ...edged].find(fits);
+    if (label) return { label, clear: true, leader: gap > GAPS[0] };
   }
   return { label: candidate(at, width, SIDES[0], GAPS[0]), clear: false, leader: false };
 }
@@ -165,6 +207,45 @@ function secondsAxis(seconds: readonly number[]) {
 
 type Scales = { readonly x: (tokens: number) => number; readonly y: (seconds: number) => number };
 
+function markerBoxes(rows: readonly ReleaseModelResult[], { x, y }: Scales): Box[] {
+  return rows.map((r) => ({
+    x: x(r.tokens) - 8,
+    y: y(r.wallSeconds) - 8,
+    width: 16,
+    height: 16,
+  }));
+}
+
+/** Positions from `start` to `end`, ends first, then every few pixels between them. */
+function steps(start: number, end: number): number[] {
+  const between = Array.from({ length: Math.max(0, Math.floor((end - start) / 6)) }, (_, i) => {
+    return start + (i + 1) * 6;
+  });
+  return [start, end, ...between];
+}
+
+/**
+ * The first spot in the shaded area, lowest and cornered first, where its name covers no point,
+ * preferring one the frontier lines also leave free. A narrow plot gives the name two lines.
+ */
+function captionSpot(
+  quadrant: Box,
+  frame: Frame,
+  markers: readonly Box[],
+  lines: readonly Box[],
+): Box {
+  const [width, height] = frame.width < 560 ? [90, 36] : [144, 22];
+  const right = Math.max(quadrant.x, quadrant.x + quadrant.width - width);
+  const bottom = quadrant.y + quadrant.height - height;
+  const spots = [bottom, quadrant.y]
+    .concat(steps(quadrant.y, bottom).reverse())
+    .flatMap((y) => steps(quadrant.x, right).map((x) => ({ x, y, width, height })));
+  const free = (box: Box, taken: readonly Box[]) => !taken.some((other) => overlaps(box, other));
+  const clear = spots.filter((box) => free(box, markers));
+  const preferred = clear.find((box) => free(box, lines)) ?? clear[0];
+  return preferred ?? { x: quadrant.x, y: bottom, width, height };
+}
+
 /** Gives each row a label spot that avoids markers, the given obstacles and other labels. */
 function placePoints(
   rows: readonly ReleaseModelResult[],
@@ -173,15 +254,10 @@ function placePoints(
   obstacles: readonly Box[],
 ) {
   const compact = frame.width < 560;
-  const front = computeParetoFrontier(rows);
-  const taken: Box[] = rows.map((r) => ({
-    x: x(r.tokens) - 8,
-    y: y(r.wallSeconds) - 8,
-    width: 16,
-    height: 16,
-  }));
-  const caption = { x: frame.left, y: frame.height - frame.bottom - 22, width: 124, height: 22 };
-  taken.push(caption, ...obstacles);
+  const front = MODELS.flatMap((model) =>
+    computeParetoFrontier(rows.filter((r) => r.model === model)),
+  );
+  const taken: Box[] = [...markerBoxes(rows, { x, y }), ...obstacles];
   const near = (a: ReleaseModelResult, b: ReleaseModelResult) =>
     Math.hypot(x(a.tokens) - x(b.tokens), y(a.wallSeconds) - y(b.wallSeconds)) < 70;
   const crowd = (row: ReleaseModelResult) => rows.filter((other) => near(row, other)).length;
@@ -236,25 +312,35 @@ export function plotLayout(rows: readonly ReleaseModelResult[], frame: Frame): P
     y: (value) => bottom - ((value - floor) / (ceiling - floor)) * (bottom - frame.top),
   };
   const midY = scales.y(median(seconds));
-  const corners = frontierCorners(rows, frame, scales);
-  const frontierSegments = segmentBoxes(corners);
+  const staircases = MODELS.map((model) => {
+    const own = rows.filter((r) => r.model === model);
+    return { model, corners: frontierCorners(own, frame, scales) };
+  });
+  const frontierSegments = staircases.flatMap((s) => segmentBoxes(s.corners));
   const yTicks: Tick[] = [];
   for (let value = floor; value <= ceiling; value += step) {
     yTicks.push({ value, at: scales.y(value) });
   }
 
+  const quadrant = {
+    x: frame.left,
+    y: midY,
+    width: scales.x(median(tokens)) - frame.left,
+    height: bottom - midY,
+  };
+  const caption = captionSpot(quadrant, frame, markerBoxes(rows, scales), frontierSegments);
+
   return {
     frame,
-    points: placePoints(rows, frame, scales, frontierSegments),
+    caption,
+    points: placePoints(rows, frame, scales, [caption, ...frontierSegments]),
     xTicks: tokenTicks(low, high, scales.x),
     yTicks,
-    frontier: corners.map((c, i) => `${i ? "L" : "M"}${c.x},${c.y}`).join(""),
+    frontiers: staircases.map(({ model, corners }) => ({
+      model,
+      path: corners.map((c, i) => `${i ? "L" : "M"}${c.x},${c.y}`).join(""),
+    })),
     frontierSegments,
-    quadrant: {
-      x: frame.left,
-      y: midY,
-      width: scales.x(median(tokens)) - frame.left,
-      height: bottom - midY,
-    },
+    quadrant,
   };
 }

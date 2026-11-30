@@ -18,7 +18,16 @@ import {
   type ReleaseSuiteId,
   releaseModelResults,
 } from "../lib/release-benchmark-data.ts";
-import { type Placed, type PlotLayout, plotFrame, plotLayout, pointAt } from "./plot-model.ts";
+import {
+  type Box,
+  type Placed,
+  type PlotLayout,
+  plotFrame,
+  plotLayout,
+  pointAt,
+  SHORT_MODEL_NAMES,
+  tooltipAfterPointer,
+} from "./plot-model.ts";
 
 /** Shape names the model, fill names the arm. */
 export function Glyph({
@@ -40,16 +49,31 @@ const compact = (value: number) => (value >= 1000 ? `${value / 1000}k` : `${valu
 const passText = (p: Placed) => `${p.passed} of ${p.runs} runs passed`;
 
 const describe = (p: Placed) =>
-  `${RELEASE_ARM_NAMES[p.arm]}, ${RELEASE_MODEL_NAMES[p.model]}: ${formatNumber(p.tokens)} prompt tokens, ${p.wallSeconds.toFixed(1)} seconds, ${passText(p)}${p.onFrontier ? ", on the frontier" : ""}`;
+  `${RELEASE_ARM_NAMES[p.arm]}, ${RELEASE_MODEL_NAMES[p.model]}: ${formatNumber(p.tokens)} prompt tokens, ${p.wallSeconds.toFixed(1)} seconds, ${passText(p)}${p.onFrontier ? `, on the ${SHORT_MODEL_NAMES[p.model]} frontier` : ""}`;
 
-function Axes({ layout: { frame, xTicks, yTicks, quadrant } }: { readonly layout: PlotLayout }) {
+function QuadrantName({ box, narrow }: { readonly box: Box; readonly narrow: boolean }) {
+  const x = box.x + (narrow ? 6 : 8);
+  return narrow ? (
+    <text className="quadrant-name" x={x} y={box.y + 14}>
+      Below median
+      <tspan x={x} dy={15}>
+        on both
+      </tspan>
+    </text>
+  ) : (
+    <text className="quadrant-name" x={x} y={box.y + 14}>
+      Below median on both
+    </text>
+  );
+}
+
+function Axes({ layout }: { readonly layout: PlotLayout }) {
+  const { frame, xTicks, yTicks, quadrant, caption } = layout;
   const bottom = frame.height - frame.bottom;
   return (
     <>
       <rect className="quadrant" {...quadrant} />
-      <text className="quadrant-name" x={frame.left + 8} y={bottom - 8}>
-        ✓ Most attractive
-      </text>
+      <QuadrantName box={caption} narrow={frame.width < 560} />
       {yTicks.map((tick) => (
         <g key={tick.value}>
           <line
@@ -132,7 +156,7 @@ function Tooltip({
       <span className="num">
         <span className={clean ? "ok" : "fail"}>{clean ? "✓" : "✕"}</span> {passText(point)}
       </span>
-      {point.onFrontier ? <span>On the frontier</span> : null}
+      {point.onFrontier ? <span>On the {SHORT_MODEL_NAMES[point.model]} frontier</span> : null}
     </div>
   );
 }
@@ -220,16 +244,18 @@ export function ParetoPlot({ suite }: { readonly suite: ReleaseSuiteId }) {
   const tip = points.find((p) => p.id === shown);
   useDismiss(shown !== null, ref, () => setShown(null));
 
+  // The pointer (moved, or scrolled away from) must not hide the focused point's values.
+  const follow = (hit?: string) => {
+    const focused = ref.current?.querySelector<HTMLElement>(".point:focus")?.dataset.id;
+    setShown(tooltipAfterPointer(hit, focused, shown));
+  };
+
   const aim = (event: MouseEvent<SVGSVGElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
     const x = ((event.clientX - box.left) / box.width) * frame.width;
     const y = ((event.clientY - box.top) / box.height) * frame.height;
-    setShown(pointAt(points, x, y)?.id ?? null);
+    follow(pointAt(points, x, y)?.id);
   };
-
-  // A pointer that leaves (or is scrolled out from under) must not hide the focused point's values.
-  const leave = () =>
-    setShown(ref.current?.querySelector<HTMLElement>(".point:focus")?.dataset.id ?? null);
 
   return (
     <div ref={ref}>
@@ -241,11 +267,13 @@ export function ParetoPlot({ suite }: { readonly suite: ReleaseSuiteId }) {
           viewBox={`0 0 ${frame.width} ${frame.height}`}
           aria-hidden="true"
           onPointerMove={(e) => e.pointerType !== "touch" && aim(e)}
-          onPointerLeave={(e) => e.pointerType !== "touch" && leave()}
+          onPointerLeave={(e) => e.pointerType !== "touch" && follow()}
           onClick={aim}
         >
           <Axes layout={layout} />
-          <path className="frontier" d={layout.frontier} />
+          {layout.frontiers.map(({ model, path }) => (
+            <path key={model} className="frontier" data-model={model} d={path} />
+          ))}
           {points.map((point) => (
             <Mark key={point.id} point={point} active={point.id === shown} />
           ))}
