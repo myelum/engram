@@ -379,6 +379,7 @@ fn durable_mutation_probe(op: &OperationV1, worktree_id: &str) -> Option<(String
             Some((a.request_id.clone(), hash_commit_request(a, actor)))
         }
         OperationV1::HandoffSave(a) => Some((a.request_id.clone(), hash_handoff_save_request(a))),
+        OperationV1::Capture(a) => Some((a.request_id.clone(), capture::capture_request_digest(a))),
         OperationV1::Rollback(a) => {
             let actor = a.actor.as_deref().unwrap_or("agent");
             Some((a.request_id.clone(), hash_rollback_request(a, actor)))

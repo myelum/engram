@@ -13,7 +13,9 @@ use crate::core::ledger::{SnapshotPreimage, hash_changes, hash_snapshot};
 use crate::store::activity_store::{
     delete_claim_head_tx, load_claim_head_tx, revoke_ineligible_claims_tx,
 };
-use crate::store::commit_v16::{CommitPolicy, enforce_rollback_pin_policy};
+/// Write channel passed to [`execute_commit_tx`]; re-exported for app-level commits (capture).
+pub(crate) use crate::store::commit_v16::CommitPolicy;
+use crate::store::commit_v16::enforce_rollback_pin_policy;
 use crate::store::handoff_store::resolve_completed_story_handoffs_tx;
 use crate::store::ledger::{
     SnapshotHeader, load_current_epoch_tx, load_head_snapshot_tx, load_snapshot_by_hash_tx,
