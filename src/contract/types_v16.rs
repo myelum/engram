@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::contract::fields::{validate_relative_path, validate_text};
+use crate::contract::fields::{validate_path, validate_text};
 use crate::contract::types::{DomainError, ErrorCode, limits};
 
 /// Maximum UTF-8 byte length of a `literal_absent` predicate literal.
@@ -126,9 +126,18 @@ pub struct Predicate {
 }
 
 impl Predicate {
-    /// Validates `path`, required variant fields, and forbidden extra fields.
+    /// Validates `path`, required variant fields, and forbidden extra fields of wire input.
     pub fn validate(&self) -> Result<(), DomainError> {
-        validate_relative_path(&self.path, "predicate.path")?;
+        self.check(true)
+    }
+
+    /// The same shape rules for a stored row, without secret screening.
+    pub(crate) fn validate_stored(&self) -> Result<(), DomainError> {
+        self.check(false)
+    }
+
+    fn check(&self, screen_secrets: bool) -> Result<(), DomainError> {
+        validate_path(&self.path, "predicate.path", screen_secrets)?;
         match self.kind {
             PredicateKind::SymbolExists | PredicateKind::SymbolAbsent => {
                 let sym = self.symbol.as_deref().ok_or_else(|| {
@@ -137,7 +146,8 @@ impl Predicate {
                         "predicate.symbol is required for symbol predicates",
                     )
                 })?;
-                validate_text(sym, "predicate.symbol", limits::SYMBOL_NAME, false, true)?;
+                let max = limits::SYMBOL_NAME;
+                validate_text(sym, "predicate.symbol", max, false, screen_secrets)?;
                 if self.literal.is_some() {
                     return Err(DomainError::new(
                         ErrorCode::InvalidInput,
@@ -166,7 +176,8 @@ impl Predicate {
                         "predicate.literal is required for literal_absent",
                     )
                 })?;
-                validate_text(lit, "predicate.literal", MAX_PREDICATE_LITERAL, false, true)?;
+                let max = MAX_PREDICATE_LITERAL;
+                validate_text(lit, "predicate.literal", max, false, screen_secrets)?;
             }
         }
         Ok(())

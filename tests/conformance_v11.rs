@@ -602,7 +602,17 @@ fn v11_terminal_lease_heartbeat_audit_and_real_v1_to_v2_migration() {
         let v1_checksum = migration_checksum(LEDGER_MIGRATIONS[0].sql);
         conn.execute_batch(
             "PRAGMA foreign_keys = OFF;
+             DROP TABLE settings;
              DROP TABLE handoffs;
+             DROP INDEX idx_memory_rev_session;
+             ALTER TABLE memory_rev DROP COLUMN predicate_json;
+             ALTER TABLE memory_rev DROP COLUMN outcomes_json;
+             ALTER TABLE memory_rev DROP COLUMN session;
+             ALTER TABLE memory_rev DROP COLUMN expires_at;
+             ALTER TABLE memory_rev DROP COLUMN draft;
+             ALTER TABLE memory_rev DROP COLUMN extra_evidence_json;
+             ALTER TABLE memory_rev DROP COLUMN evidence_span_json;
+             ALTER TABLE memory_rev DROP COLUMN title;
              ALTER TABLE memory_rev DROP COLUMN scope_paths_json;
              ALTER TABLE activity_events DROP COLUMN last_heartbeat_at;
              ALTER TABLE activity_events DROP COLUMN beat_count;
@@ -623,7 +633,7 @@ fn v11_terminal_lease_heartbeat_audit_and_real_v1_to_v2_migration() {
     assert_eq!(rc, 2, "{need_mig}");
     assert_eq!(need_mig["error"]["code"], "migration_required");
 
-    // Run real `engram migrate --backup-dir <dir>` (upgrades v1 -> v5 = 4 migrations)!
+    // Run real `engram migrate --backup-dir <dir>` (upgrades v1 -> v6 = 5 migrations)!
     let (mig_out, rc) = run_cli(
         &mig_root,
         &mig_data,
@@ -631,7 +641,7 @@ fn v11_terminal_lease_heartbeat_audit_and_real_v1_to_v2_migration() {
         None,
     );
     assert_eq!(rc, 0, "{mig_out}");
-    assert_eq!(mig_out["data"]["appliedMigrations"], 4);
+    assert_eq!(mig_out["data"]["appliedMigrations"], 5);
     assert!(Path::new(mig_out["data"]["backupPath"].as_str().unwrap()).exists());
 
     let (chk, rc) = run_cli(&mig_root, &mig_data, &["check"], None);

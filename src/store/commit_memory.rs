@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::contract::{
-    BootHotItem, ChangeOp, DomainError, ErrorCode, ErrorDetails, MemoryKind,
+    BootHotItem, ChangeOp, DomainError, ErrorCode, ErrorDetails, MemoryKind, OutcomeCounts,
     PIN_ADMISSION_MAX_BYTES, PIN_ADMISSION_MAX_TOKENS, check_pin_admission,
 };
 use crate::core::heat::PIN_HEAT;
@@ -132,6 +132,13 @@ pub(crate) fn apply_memory_put(
             supersedes: supersedes.clone(),
             contradicts: contradicts.clone(),
             scope_paths: crate::core::ledger::normalize_scope_paths(scope_paths),
+            title: None,
+            extra_evidence: Vec::new(),
+            draft: false,
+            expires_at: None,
+            session: None,
+            outcomes: OutcomeCounts::default(),
+            predicate: None,
         },
         text_id,
     )?;
@@ -162,6 +169,13 @@ pub fn preimage_from_stored(
         supersedes: m.supersedes.clone(),
         contradicts: m.contradicts.clone(),
         scope_paths: m.scope_paths.clone(),
+        title: m.title.clone(),
+        extra_evidence: m.extra_evidence.clone(),
+        draft: m.draft,
+        expires_at: m.expires_at,
+        session: m.session.clone(),
+        outcomes: m.outcomes,
+        predicate: m.predicate.clone(),
     }
 }
 

@@ -1,10 +1,12 @@
 //! Domain-tagged SHA-256 hashing over RFC 8785 canonical JSON and 32-bucket set partitioning.
 
+use std::collections::BTreeMap;
+
 use sha2::{Digest, Sha256};
 
 use crate::contract::{
-    CanonicalValue, EvidenceRef, MemoryKind, StoryStatus, TicketKind, VerificationStatus,
-    canonical_obj, to_canonical_json,
+    CanonicalValue, EvidenceRef, MemoryKind, OutcomeCounts, Predicate, StoryStatus, TicketKind,
+    VerificationStatus, canonical_obj, to_canonical_json,
 };
 pub use crate::core::ledger_request::{
     hash_changes, hash_commit_request, hash_handoff_save_request, hash_rollback_request,
@@ -69,24 +71,22 @@ pub struct MemoryRevPreimage {
     pub supersedes: Vec<String>,
     pub contradicts: Vec<String>,
     pub scope_paths: Vec<String>,
+    pub title: Option<String>,
+    pub extra_evidence: Vec<EvidenceRef>,
+    pub draft: bool,
+    pub expires_at: Option<i64>,
+    pub session: Option<String>,
+    pub outcomes: OutcomeCounts,
+    pub predicate: Option<Predicate>,
 }
 
 /// Computes canonical SHA-256 revision digest for a `memory_rev` row (never uses local `textId`).
 #[must_use]
 pub fn hash_memory_rev(m: &MemoryRevPreimage) -> [u8; 32] {
-    let ev = match &m.evidence {
-        Some(e) => canonical_obj([
-            ("blob", CanonicalValue::String(e.blob.clone())),
-            ("path", CanonicalValue::String(e.path.clone())),
-            (
-                "symbol",
-                e.symbol
-                    .as_ref()
-                    .map_or(CanonicalValue::Null, |s| CanonicalValue::String(s.clone())),
-            ),
-        ]),
-        None => CanonicalValue::Null,
-    };
+    let ev = m
+        .evidence
+        .as_ref()
+        .map_or(CanonicalValue::Null, evidence_canonical);
     let mut sup = m.supersedes.clone();
     sup.sort();
     let mut con = m.contradicts.clone();
@@ -119,9 +119,68 @@ pub fn hash_memory_rev(m: &MemoryRevPreimage) -> [u8; 32] {
             CanonicalValue::String(m.verification_status.as_str().to_owned()),
         ),
     ]);
-    if !m.scope_paths.is_empty()
-        && let CanonicalValue::Object(map) = &mut val
-    {
+    if let CanonicalValue::Object(map) = &mut val {
+        insert_optional_rev_fields(map, m);
+    }
+    hash_domain("engram.v1.memory_rev", &val)
+}
+
+/// Canonical evidence object shared by rev preimages and request digests.
+pub(crate) fn evidence_canonical(e: &EvidenceRef) -> CanonicalValue {
+    let mut obj = canonical_obj([
+        ("blob", CanonicalValue::String(e.blob.clone())),
+        ("path", CanonicalValue::String(e.path.clone())),
+        (
+            "symbol",
+            e.symbol
+                .as_ref()
+                .map_or(CanonicalValue::Null, |s| CanonicalValue::String(s.clone())),
+        ),
+    ]);
+    if let CanonicalValue::Object(map) = &mut obj {
+        if let Some(first_line) = e.first_line {
+            map.insert(
+                "firstLine".to_owned(),
+                CanonicalValue::Int(i64::from(first_line)),
+            );
+        }
+        if let Some(last_line) = e.last_line {
+            map.insert(
+                "lastLine".to_owned(),
+                CanonicalValue::Int(i64::from(last_line)),
+            );
+        }
+        if let Some(span_hash) = &e.span_hash {
+            map.insert(
+                "spanHash".to_owned(),
+                CanonicalValue::String(span_hash.clone()),
+            );
+        }
+    }
+    obj
+}
+
+fn predicate_canonical(p: &Predicate) -> CanonicalValue {
+    let mut obj = canonical_obj([
+        ("path", CanonicalValue::String(p.path.clone())),
+        ("type", CanonicalValue::String(p.kind.as_str().to_owned())),
+    ]);
+    if let CanonicalValue::Object(map) = &mut obj {
+        if let Some(symbol) = &p.symbol {
+            map.insert("symbol".to_owned(), CanonicalValue::String(symbol.clone()));
+        }
+        if let Some(literal) = &p.literal {
+            map.insert(
+                "literal".to_owned(),
+                CanonicalValue::String(literal.clone()),
+            );
+        }
+    }
+    obj
+}
+
+fn insert_optional_rev_fields(map: &mut BTreeMap<String, CanonicalValue>, m: &MemoryRevPreimage) {
+    if !m.scope_paths.is_empty() {
         let mut scopes = normalize_scope_paths(&m.scope_paths);
         scopes.sort();
         scopes.dedup();
@@ -130,7 +189,44 @@ pub fn hash_memory_rev(m: &MemoryRevPreimage) -> [u8; 32] {
             CanonicalValue::Array(scopes.into_iter().map(CanonicalValue::String).collect()),
         );
     }
-    hash_domain("engram.v1.memory_rev", &val)
+    if let Some(title) = &m.title {
+        map.insert("title".to_owned(), CanonicalValue::String(title.clone()));
+    }
+    if !m.extra_evidence.is_empty() {
+        let extra = m.extra_evidence.iter().map(evidence_canonical).collect();
+        map.insert("extraEvidence".to_owned(), CanonicalValue::Array(extra));
+    }
+    if m.draft {
+        map.insert("draft".to_owned(), CanonicalValue::Bool(true));
+    }
+    if let Some(expires_at) = m.expires_at {
+        map.insert("expiresAt".to_owned(), CanonicalValue::Int(expires_at));
+    }
+    if let Some(session) = &m.session {
+        map.insert(
+            "session".to_owned(),
+            CanonicalValue::String(session.clone()),
+        );
+    }
+    if !m.outcomes.is_zero() {
+        map.insert(
+            "outcomes".to_owned(),
+            canonical_obj([
+                (
+                    "contradicted",
+                    CanonicalValue::Int(i64::from(m.outcomes.contradicted)),
+                ),
+                (
+                    "ignored",
+                    CanonicalValue::Int(i64::from(m.outcomes.ignored)),
+                ),
+                ("used", CanonicalValue::Int(i64::from(m.outcomes.used))),
+            ]),
+        );
+    }
+    if let Some(predicate) = &m.predicate {
+        map.insert("predicate".to_owned(), predicate_canonical(predicate));
+    }
 }
 
 /// Normalizes repo-relative scope prefixes (strips trailing `/`, sorts, deduplicates).
@@ -351,6 +447,13 @@ mod tests {
             supersedes: vec![],
             contradicts: vec![],
             scope_paths: vec![],
+            title: None,
+            extra_evidence: vec![],
+            draft: false,
+            expires_at: None,
+            session: None,
+            outcomes: OutcomeCounts::default(),
+            predicate: None,
         });
         let expected_rev_preimage = format!(
             "engram.v1.memory_rev\0{{\"archived\":false,\"contradicts\":[],\"evidence\":null,\"id\":\"D17\",\"kind\":\"decision\",\"lastTouch\":1795700000,\"origin\":\"agent\",\"pinned\":false,\"story\":\"S42\",\"supersedes\":[],\"textHash\":\"{}\",\"verificationStatus\":\"unverified\"}}",
@@ -438,5 +541,205 @@ mod tests {
             d_some, d_none,
             "present notes must change handoff_save idempotency digest"
         );
+    }
+
+    fn sample_v15_preimage(text_hash: [u8; 32]) -> MemoryRevPreimage {
+        MemoryRevPreimage {
+            id: "D17".to_owned(),
+            kind: MemoryKind::Decision,
+            text_hash,
+            story: Some("S42".to_owned()),
+            archived: false,
+            pinned: false,
+            last_touch: 1_795_700_000,
+            origin: "agent".to_owned(),
+            verification_status: VerificationStatus::Unverified,
+            evidence: None,
+            supersedes: vec![],
+            contradicts: vec![],
+            scope_paths: vec![],
+            title: None,
+            extra_evidence: vec![],
+            draft: false,
+            expires_at: None,
+            session: None,
+            outcomes: OutcomeCounts::default(),
+            predicate: None,
+        }
+    }
+
+    fn expected_rev_digest(canonical_json: &str) -> [u8; 32] {
+        Sha256::digest(format!("engram.v1.memory_rev\0{canonical_json}").as_bytes()).into()
+    }
+
+    #[test]
+    fn v16_memory_rev_preimage_preserves_v15_goldens_and_hashes_evidence_spans() {
+        let text_hash = hash_memory_text("Return spans, not files");
+        let th = hex::encode(text_hash);
+        let blob = "sha1:0123456789abcdef0123456789abcdef01234567";
+        let span = "b".repeat(64);
+        let base = sample_v15_preimage(text_hash);
+
+        let v15_no_ev = expected_rev_digest(&format!(
+            "{{\"archived\":false,\"contradicts\":[],\"evidence\":null,\"id\":\"D17\",\"kind\":\"decision\",\"lastTouch\":1795700000,\"origin\":\"agent\",\"pinned\":false,\"story\":\"S42\",\"supersedes\":[],\"textHash\":\"{th}\",\"verificationStatus\":\"unverified\"}}"
+        ));
+        assert_eq!(hash_memory_rev(&base), v15_no_ev);
+
+        let mut with_v15_ev = base.clone();
+        with_v15_ev.evidence = Some(EvidenceRef {
+            path: "src/lib.rs".to_owned(),
+            symbol: None,
+            blob: blob.to_owned(),
+            first_line: None,
+            last_line: None,
+            span_hash: None,
+        });
+        let v15_ev = expected_rev_digest(&format!(
+            "{{\"archived\":false,\"contradicts\":[],\"evidence\":{{\"blob\":\"{blob}\",\"path\":\"src/lib.rs\",\"symbol\":null}},\"id\":\"D17\",\"kind\":\"decision\",\"lastTouch\":1795700000,\"origin\":\"agent\",\"pinned\":false,\"story\":\"S42\",\"supersedes\":[],\"textHash\":\"{th}\",\"verificationStatus\":\"unverified\"}}"
+        ));
+        assert_eq!(hash_memory_rev(&with_v15_ev), v15_ev);
+
+        let mut with_span = base.clone();
+        with_span.evidence = Some(EvidenceRef {
+            path: "src/lib.rs".to_owned(),
+            symbol: None,
+            blob: blob.to_owned(),
+            first_line: Some(10),
+            last_line: Some(25),
+            span_hash: Some(span.clone()),
+        });
+        let expected_span = expected_rev_digest(&format!(
+            "{{\"archived\":false,\"contradicts\":[],\"evidence\":{{\"blob\":\"{blob}\",\"firstLine\":10,\"lastLine\":25,\"path\":\"src/lib.rs\",\"spanHash\":\"{span}\",\"symbol\":null}},\"id\":\"D17\",\"kind\":\"decision\",\"lastTouch\":1795700000,\"origin\":\"agent\",\"pinned\":false,\"story\":\"S42\",\"supersedes\":[],\"textHash\":\"{th}\",\"verificationStatus\":\"unverified\"}}"
+        ));
+        assert_eq!(hash_memory_rev(&with_span), expected_span);
+        assert_ne!(hash_memory_rev(&with_span), v15_ev);
+
+        let mut with_extra = base;
+        with_extra.extra_evidence = vec![
+            EvidenceRef {
+                path: "src/a.rs".to_owned(),
+                symbol: Some("alpha".to_owned()),
+                blob: blob.to_owned(),
+                first_line: None,
+                last_line: None,
+                span_hash: None,
+            },
+            EvidenceRef {
+                path: "src/b.rs".to_owned(),
+                symbol: None,
+                blob: blob.to_owned(),
+                first_line: Some(3),
+                last_line: Some(8),
+                span_hash: None,
+            },
+        ];
+        let expected_extra = expected_rev_digest(&format!(
+            "{{\"archived\":false,\"contradicts\":[],\"evidence\":null,\"extraEvidence\":[{{\"blob\":\"{blob}\",\"path\":\"src/a.rs\",\"symbol\":\"alpha\"}},{{\"blob\":\"{blob}\",\"firstLine\":3,\"lastLine\":8,\"path\":\"src/b.rs\",\"symbol\":null}}],\"id\":\"D17\",\"kind\":\"decision\",\"lastTouch\":1795700000,\"origin\":\"agent\",\"pinned\":false,\"story\":\"S42\",\"supersedes\":[],\"textHash\":\"{th}\",\"verificationStatus\":\"unverified\"}}"
+        ));
+        assert_eq!(hash_memory_rev(&with_extra), expected_extra);
+    }
+
+    #[test]
+    fn v16_memory_rev_preimage_hashes_optional_metadata_only_when_non_default() {
+        let text_hash = hash_memory_text("Return spans, not files");
+        let th = hex::encode(text_hash);
+        let base = sample_v15_preimage(text_hash);
+
+        let mut with_title = base.clone();
+        with_title.title = Some("Short decision".to_owned());
+        assert_eq!(
+            hash_memory_rev(&with_title),
+            expected_rev_digest(&format!(
+                "{{\"archived\":false,\"contradicts\":[],\"evidence\":null,\"id\":\"D17\",\"kind\":\"decision\",\"lastTouch\":1795700000,\"origin\":\"agent\",\"pinned\":false,\"story\":\"S42\",\"supersedes\":[],\"textHash\":\"{th}\",\"title\":\"Short decision\",\"verificationStatus\":\"unverified\"}}"
+            ))
+        );
+
+        let mut with_draft = base.clone();
+        with_draft.draft = true;
+        assert_eq!(
+            hash_memory_rev(&with_draft),
+            expected_rev_digest(&format!(
+                "{{\"archived\":false,\"contradicts\":[],\"draft\":true,\"evidence\":null,\"id\":\"D17\",\"kind\":\"decision\",\"lastTouch\":1795700000,\"origin\":\"agent\",\"pinned\":false,\"story\":\"S42\",\"supersedes\":[],\"textHash\":\"{th}\",\"verificationStatus\":\"unverified\"}}"
+            ))
+        );
+
+        let mut with_expires = base.clone();
+        with_expires.expires_at = Some(1_796_000_000);
+        assert_eq!(
+            hash_memory_rev(&with_expires),
+            expected_rev_digest(&format!(
+                "{{\"archived\":false,\"contradicts\":[],\"evidence\":null,\"expiresAt\":1796000000,\"id\":\"D17\",\"kind\":\"decision\",\"lastTouch\":1795700000,\"origin\":\"agent\",\"pinned\":false,\"story\":\"S42\",\"supersedes\":[],\"textHash\":\"{th}\",\"verificationStatus\":\"unverified\"}}"
+            ))
+        );
+
+        let mut with_session = base.clone();
+        with_session.session = Some("sess-42".to_owned());
+        assert_eq!(
+            hash_memory_rev(&with_session),
+            expected_rev_digest(&format!(
+                "{{\"archived\":false,\"contradicts\":[],\"evidence\":null,\"id\":\"D17\",\"kind\":\"decision\",\"lastTouch\":1795700000,\"origin\":\"agent\",\"pinned\":false,\"session\":\"sess-42\",\"story\":\"S42\",\"supersedes\":[],\"textHash\":\"{th}\",\"verificationStatus\":\"unverified\"}}"
+            ))
+        );
+
+        let mut with_outcomes = base;
+        with_outcomes.outcomes = OutcomeCounts {
+            used: 3,
+            ignored: 1,
+            contradicted: 2,
+        };
+        assert_eq!(
+            hash_memory_rev(&with_outcomes),
+            expected_rev_digest(&format!(
+                "{{\"archived\":false,\"contradicts\":[],\"evidence\":null,\"id\":\"D17\",\"kind\":\"decision\",\"lastTouch\":1795700000,\"origin\":\"agent\",\"outcomes\":{{\"contradicted\":2,\"ignored\":1,\"used\":3}},\"pinned\":false,\"story\":\"S42\",\"supersedes\":[],\"textHash\":\"{th}\",\"verificationStatus\":\"unverified\"}}"
+            ))
+        );
+    }
+
+    #[test]
+    fn v16_memory_rev_preimage_hashes_predicate_variants() {
+        use crate::contract::PredicateKind;
+
+        let text_hash = hash_memory_text("Return spans, not files");
+        let th = hex::encode(text_hash);
+        let base = sample_v15_preimage(text_hash);
+
+        for (pred, expected_pred_json) in [
+            (
+                Predicate {
+                    kind: PredicateKind::PathExists,
+                    path: "src/lib.rs".to_owned(),
+                    symbol: None,
+                    literal: None,
+                },
+                r#"{"path":"src/lib.rs","type":"path_exists"}"#,
+            ),
+            (
+                Predicate {
+                    kind: PredicateKind::SymbolExists,
+                    path: "src/lib.rs".to_owned(),
+                    symbol: Some("run".to_owned()),
+                    literal: None,
+                },
+                r#"{"path":"src/lib.rs","symbol":"run","type":"symbol_exists"}"#,
+            ),
+            (
+                Predicate {
+                    kind: PredicateKind::LiteralAbsent,
+                    path: "src/lib.rs".to_owned(),
+                    symbol: None,
+                    literal: Some("todo!()".to_owned()),
+                },
+                r#"{"literal":"todo!()","path":"src/lib.rs","type":"literal_absent"}"#,
+            ),
+        ] {
+            let mut with_pred = base.clone();
+            with_pred.predicate = Some(pred);
+            assert_eq!(
+                hash_memory_rev(&with_pred),
+                expected_rev_digest(&format!(
+                    "{{\"archived\":false,\"contradicts\":[],\"evidence\":null,\"id\":\"D17\",\"kind\":\"decision\",\"lastTouch\":1795700000,\"origin\":\"agent\",\"pinned\":false,\"predicate\":{expected_pred_json},\"story\":\"S42\",\"supersedes\":[],\"textHash\":\"{th}\",\"verificationStatus\":\"unverified\"}}"
+                ))
+            );
+        }
     }
 }

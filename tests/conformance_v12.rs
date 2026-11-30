@@ -1014,8 +1014,8 @@ fn v12_handoff_limits_notes_secret_at_end_and_unreadable_rejection() {
 
 #[test]
 fn v12_real_v2_to_v3_migration_and_premigration_handoff_receipt_replay() {
-    assert_eq!(LEDGER_USER_VERSION, 5);
-    assert_eq!(LEDGER_MIGRATIONS.len(), 5);
+    assert_eq!(LEDGER_USER_VERSION, 6);
+    assert_eq!(LEDGER_MIGRATIONS.len(), 6);
 
     // Frozen genuine v1.1 artifacts for the exact pre-migration request below (no `notes`):
     // RFC 8785 canonical preimage and SHA-256("engram.v1.request.handoff_save" || 0x00 || json),
@@ -1072,7 +1072,18 @@ fn v12_real_v2_to_v3_migration_and_premigration_handoff_receipt_replay() {
         let v2_cs = migration_checksum(LEDGER_MIGRATIONS[1].sql);
         conn.execute_batch(
             "PRAGMA foreign_keys = OFF;
+             DROP TABLE settings;
+             DROP INDEX idx_memory_rev_session;
+             ALTER TABLE memory_rev DROP COLUMN predicate_json;
+             ALTER TABLE memory_rev DROP COLUMN outcomes_json;
+             ALTER TABLE memory_rev DROP COLUMN session;
+             ALTER TABLE memory_rev DROP COLUMN expires_at;
+             ALTER TABLE memory_rev DROP COLUMN draft;
+             ALTER TABLE memory_rev DROP COLUMN extra_evidence_json;
+             ALTER TABLE memory_rev DROP COLUMN evidence_span_json;
+             ALTER TABLE memory_rev DROP COLUMN title;
              ALTER TABLE memory_rev DROP COLUMN scope_paths_json;
+             ALTER TABLE handoffs DROP COLUMN tier;
              ALTER TABLE handoffs DROP COLUMN checks_json;
              ALTER TABLE handoffs DROP COLUMN tracked_files_json;
              ALTER TABLE handoffs DROP COLUMN git_head;
@@ -1117,7 +1128,7 @@ fn v12_real_v2_to_v3_migration_and_premigration_handoff_receipt_replay() {
         None,
     );
     assert_eq!(rc, 0, "{mig}");
-    assert_eq!(mig["data"]["appliedMigrations"], 3);
+    assert_eq!(mig["data"]["appliedMigrations"], 4);
     assert!(Path::new(mig["data"]["backupPath"].as_str().unwrap()).exists());
 
     // Replay the exact pre-migration v1.1 `handoff_save` request -> exact receipt match!
@@ -1237,7 +1248,18 @@ fn v12_real_v2_to_v3_migration_and_premigration_handoff_receipt_replay() {
         let conn = Connection::open(&rb_paths.ledger_db).unwrap();
         conn.execute_batch(
             "PRAGMA foreign_keys = OFF;
+             DROP TABLE settings;
+             DROP INDEX idx_memory_rev_session;
+             ALTER TABLE memory_rev DROP COLUMN predicate_json;
+             ALTER TABLE memory_rev DROP COLUMN outcomes_json;
+             ALTER TABLE memory_rev DROP COLUMN session;
+             ALTER TABLE memory_rev DROP COLUMN expires_at;
+             ALTER TABLE memory_rev DROP COLUMN draft;
+             ALTER TABLE memory_rev DROP COLUMN extra_evidence_json;
+             ALTER TABLE memory_rev DROP COLUMN evidence_span_json;
+             ALTER TABLE memory_rev DROP COLUMN title;
              ALTER TABLE memory_rev DROP COLUMN scope_paths_json;
+             ALTER TABLE handoffs DROP COLUMN tier;
              ALTER TABLE handoffs DROP COLUMN checks_json;
              ALTER TABLE handoffs DROP COLUMN tracked_files_json;
              ALTER TABLE handoffs DROP COLUMN git_head;
@@ -1295,13 +1317,13 @@ fn v12_real_v2_to_v3_migration_and_premigration_handoff_receipt_replay() {
         rc, 0,
         "migration must succeed after removing injected failure: {rb3_mig}"
     );
-    assert_eq!(rb3_mig["data"]["appliedMigrations"], 3);
+    assert_eq!(rb3_mig["data"]["appliedMigrations"], 4);
     {
         let conn = Connection::open(&rb_paths.ledger_db).unwrap();
         let ver: i32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 5);
+        assert_eq!(ver, 6);
         let notes_cols: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM pragma_table_info('handoffs') WHERE name = 'notes'",

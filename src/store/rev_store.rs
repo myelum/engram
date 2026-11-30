@@ -1,10 +1,12 @@
 //! Immutable `memory_text`, `memory_rev` and `ticket_rev` rows: text interning, revision
 //! insertion and hydration by revision hash.
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::contract::{
-    DomainError, ErrorCode, EvidenceRef, MemoryKind, StoryStatus, TicketKind, VerificationStatus,
+    DomainError, ErrorCode, EvidenceRef, MemoryKind, OutcomeCounts, Predicate, StoryStatus,
+    TicketKind, VerificationStatus, validate_stored_evidence,
 };
 use crate::core::ledger::{
     MemoryRevPreimage, TicketRevPreimage, hash_memory_rev, hash_memory_text, hash_ticket_rev,
@@ -32,6 +34,24 @@ pub struct StoredMemoryRev {
     pub supersedes: Vec<String>,
     pub contradicts: Vec<String>,
     pub scope_paths: Vec<String>,
+    pub title: Option<String>,
+    pub extra_evidence: Vec<EvidenceRef>,
+    pub draft: bool,
+    pub expires_at: Option<i64>,
+    pub session: Option<String>,
+    pub outcomes: OutcomeCounts,
+    pub predicate: Option<Predicate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EvidenceSpanJson {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_line: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_line: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    span_hash: Option<String>,
 }
 
 /// Full hydrated ticket revision row read from `ticket_rev`.
@@ -72,6 +92,53 @@ pub fn intern_memory_text(
     Ok((tx.last_insert_rowid(), text_hash))
 }
 
+fn encode_json<T: Serialize>(value: &T, label: &str) -> Result<String, DomainError> {
+    serde_json::to_string(value)
+        .map_err(|_| DomainError::new(ErrorCode::InternalError, format!("{label} encode failed")))
+}
+
+fn decode_json<T: DeserializeOwned>(raw: &str, col: &str) -> Result<T, DomainError> {
+    serde_json::from_str(raw)
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, format!("corrupt {col}")))
+}
+
+/// A stored value that breaks the integrity rules is corruption, not bad input.
+fn require_stored(rule: Result<(), DomainError>, col: &str) -> Result<(), DomainError> {
+    rule.map_err(|_| DomainError::new(ErrorCode::Corrupt, format!("corrupt {col}")))
+}
+
+fn decode_extra_evidence(raw: &str) -> Result<Vec<EvidenceRef>, DomainError> {
+    let extra: Vec<EvidenceRef> = decode_json(raw, "extra_evidence_json")?;
+    for ev in &extra {
+        require_stored(validate_stored_evidence(ev), "extra_evidence_json")?;
+    }
+    Ok(extra)
+}
+
+fn decode_predicate(raw: &str) -> Result<Predicate, DomainError> {
+    let predicate: Predicate = decode_json(raw, "predicate_json")?;
+    require_stored(predicate.validate_stored(), "predicate_json")?;
+    Ok(predicate)
+}
+
+fn encode_evidence_span(evidence: Option<&EvidenceRef>) -> Result<Option<String>, DomainError> {
+    let Some(ev) = evidence else {
+        return Ok(None);
+    };
+    if ev.first_line.is_none() && ev.last_line.is_none() && ev.span_hash.is_none() {
+        return Ok(None);
+    }
+    encode_json(
+        &EvidenceSpanJson {
+            first_line: ev.first_line,
+            last_line: ev.last_line,
+            span_hash: ev.span_hash.clone(),
+        },
+        "evidence_span",
+    )
+    .map(Some)
+}
+
 /// Inserts an immutable `memory_rev` row (`INSERT OR IGNORE`) and returns its 32-byte rev hash.
 pub fn insert_memory_rev(
     tx: &Transaction<'_>,
@@ -83,13 +150,22 @@ pub fn insert_memory_rev(
     sup.sort();
     let mut con = preimage.contradicts.clone();
     con.sort();
-    let sup_json = serde_json::to_string(&sup)
-        .map_err(|_| DomainError::new(ErrorCode::InternalError, "links encode failed"))?;
-    let con_json = serde_json::to_string(&con)
-        .map_err(|_| DomainError::new(ErrorCode::InternalError, "links encode failed"))?;
-    let scopes = crate::core::ledger::normalize_scope_paths(&preimage.scope_paths);
-    let scopes_json = serde_json::to_string(&scopes)
-        .map_err(|_| DomainError::new(ErrorCode::InternalError, "scope_paths encode failed"))?;
+    let sup_json = encode_json(&sup, "links")?;
+    let con_json = encode_json(&con, "links")?;
+    let scopes_json = encode_json(
+        &crate::core::ledger::normalize_scope_paths(&preimage.scope_paths),
+        "scope_paths",
+    )?;
+    let ev_span_json = encode_evidence_span(preimage.evidence.as_ref())?;
+    let extra_ev_json = encode_json(&preimage.extra_evidence, "extra_evidence")?;
+    let outcomes_json = (!preimage.outcomes.is_zero())
+        .then(|| encode_json(&preimage.outcomes, "outcomes"))
+        .transpose()?;
+    let predicate_json = preimage
+        .predicate
+        .as_ref()
+        .map(|p| encode_json(p, "predicate"))
+        .transpose()?;
     let (ev_path, ev_sym, ev_blob) = match &preimage.evidence {
         Some(e) => (
             Some(e.path.as_str()),
@@ -102,8 +178,13 @@ pub fn insert_memory_rev(
         "INSERT OR IGNORE INTO memory_rev (
             rev, logical_id, kind, text_id, story, archived, pinned, last_touch, origin,
             verification_status, evidence_path, evidence_symbol, evidence_blob,
-            supersedes_json, contradicts_json, scope_paths_json
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            supersedes_json, contradicts_json, scope_paths_json,
+            title, evidence_span_json, extra_evidence_json, draft, expires_at, session,
+            outcomes_json, predicate_json
+        ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+            ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24
+        )",
         params![
             rev.as_slice(),
             preimage.id,
@@ -121,6 +202,14 @@ pub fn insert_memory_rev(
             sup_json,
             con_json,
             scopes_json,
+            preimage.title,
+            ev_span_json,
+            extra_ev_json,
+            i64::from(preimage.draft),
+            preimage.expires_at,
+            preimage.session,
+            outcomes_json,
+            predicate_json,
         ],
     )
     .map_err(|_| DomainError::new(ErrorCode::IoError, "failed inserting memory_rev"))?;
@@ -168,75 +257,105 @@ pub fn load_memory_rev(conn: &Connection, rev: &[u8; 32]) -> Result<StoredMemory
         "SELECT m.rev, m.logical_id, m.kind, m.text_id, t.text_hash, t.text, m.story, m.archived,
                 m.pinned, m.last_touch, m.origin, m.verification_status, m.evidence_path,
                 m.evidence_symbol, m.evidence_blob, m.supersedes_json, m.contradicts_json,
-                m.scope_paths_json
+                m.scope_paths_json, m.title, m.evidence_span_json, m.extra_evidence_json,
+                m.draft, m.expires_at, m.session, m.outcomes_json, m.predicate_json
          FROM memory_rev m JOIN memory_text t ON t.text_id = m.text_id
          WHERE m.rev = ?1",
         params![rev.as_slice()],
-        |r| {
-            Ok((
-                r.get::<_, Vec<u8>>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, i64>(3)?,
-                r.get::<_, Vec<u8>>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, Option<String>>(6)?,
-                r.get::<_, i64>(7)?,
-                r.get::<_, i64>(8)?,
-                r.get::<_, i64>(9)?,
-                r.get::<_, String>(10)?,
-                r.get::<_, String>(11)?,
-                r.get::<_, Option<String>>(12)?,
-                r.get::<_, Option<String>>(13)?,
-                r.get::<_, Option<String>>(14)?,
-                r.get::<_, String>(15)?,
-                r.get::<_, String>(16)?,
-                r.get::<_, String>(17)?,
-            ))
-        },
+        decode_memory_rev_row,
     )
-    .map_err(|e| map_sqlite_read_err(&e, "missing memory_rev row"))
-    .and_then(|row| {
-        let rev_h = blob_to_hash(&row.0)?;
-        let text_h = blob_to_hash(&row.4)?;
-        let kind = MemoryKind::parse_str(&row.2)?;
-        let verification_status = VerificationStatus::parse_str(&row.11)?;
-        let evidence = match (row.12, row.14) {
-            (Some(path), Some(blob)) => Some(EvidenceRef {
+    .map_err(|e| map_sqlite_read_err(&e, "missing memory_rev row"))?
+}
+
+fn decode_evidence(
+    path: Option<String>,
+    symbol: Option<String>,
+    blob: Option<String>,
+    span_raw: Option<&str>,
+) -> Result<Option<EvidenceRef>, DomainError> {
+    let span = span_raw
+        .map(|s| decode_json::<EvidenceSpanJson>(s, "evidence_span_json"))
+        .transpose()?;
+    match (path, blob) {
+        (Some(path), Some(blob)) => {
+            let ev = EvidenceRef {
                 path,
-                symbol: row.13,
+                symbol,
                 blob,
-                first_line: None,
-                last_line: None,
-                span_hash: None,
-            }),
-            _ => None,
-        };
-        let supersedes: Vec<String> = serde_json::from_str(&row.15)
-            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "corrupt supersedes_json"))?;
-        let contradicts: Vec<String> = serde_json::from_str(&row.16)
-            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "corrupt contradicts_json"))?;
-        let scope_paths: Vec<String> = serde_json::from_str(&row.17)
-            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "corrupt scope_paths_json"))?;
+                first_line: span.as_ref().and_then(|s| s.first_line),
+                last_line: span.as_ref().and_then(|s| s.last_line),
+                span_hash: span.and_then(|s| s.span_hash),
+            };
+            require_stored(validate_stored_evidence(&ev), "evidence")?;
+            Ok(Some(ev))
+        }
+        _ if span.is_some() => Err(DomainError::new(
+            ErrorCode::Corrupt,
+            "evidence_span_json present without evidence",
+        )),
+        _ => Ok(None),
+    }
+}
+
+fn decode_memory_rev_row(r: &Row<'_>) -> rusqlite::Result<Result<StoredMemoryRev, DomainError>> {
+    let rev_raw: Vec<u8> = r.get(0)?;
+    let id: String = r.get(1)?;
+    let kind_raw: String = r.get(2)?;
+    let text_id: i64 = r.get(3)?;
+    let text_hash_raw: Vec<u8> = r.get(4)?;
+    let text: String = r.get(5)?;
+    let story: Option<String> = r.get(6)?;
+    let archived: i64 = r.get(7)?;
+    let pinned: i64 = r.get(8)?;
+    let last_touch: i64 = r.get(9)?;
+    let origin: String = r.get(10)?;
+    let ver_raw: String = r.get(11)?;
+    let ev_path: Option<String> = r.get(12)?;
+    let ev_sym: Option<String> = r.get(13)?;
+    let ev_blob: Option<String> = r.get(14)?;
+    let sup_raw: String = r.get(15)?;
+    let con_raw: String = r.get(16)?;
+    let scopes_raw: String = r.get(17)?;
+    let title: Option<String> = r.get(18)?;
+    let span_raw: Option<String> = r.get(19)?;
+    let extra_raw: String = r.get(20)?;
+    let draft: i64 = r.get(21)?;
+    let expires_at: Option<i64> = r.get(22)?;
+    let session: Option<String> = r.get(23)?;
+    let outcomes_raw: Option<String> = r.get(24)?;
+    let pred_raw: Option<String> = r.get(25)?;
+
+    Ok((|| {
         Ok(StoredMemoryRev {
-            rev: rev_h,
-            id: row.1,
-            kind,
-            text_id: row.3,
-            text_hash: text_h,
-            text: row.5,
-            story: row.6,
-            archived: row.7 != 0,
-            pinned: row.8 != 0,
-            last_touch: row.9,
-            origin: row.10,
-            verification_status,
-            evidence,
-            supersedes,
-            contradicts,
-            scope_paths,
+            rev: blob_to_hash(&rev_raw)?,
+            id,
+            kind: MemoryKind::parse_str(&kind_raw)?,
+            text_id,
+            text_hash: blob_to_hash(&text_hash_raw)?,
+            text,
+            story,
+            archived: archived != 0,
+            pinned: pinned != 0,
+            last_touch,
+            origin,
+            verification_status: VerificationStatus::parse_str(&ver_raw)?,
+            evidence: decode_evidence(ev_path, ev_sym, ev_blob, span_raw.as_deref())?,
+            supersedes: decode_json(&sup_raw, "supersedes_json")?,
+            contradicts: decode_json(&con_raw, "contradicts_json")?,
+            scope_paths: decode_json(&scopes_raw, "scope_paths_json")?,
+            title,
+            extra_evidence: decode_extra_evidence(&extra_raw)?,
+            draft: draft != 0,
+            expires_at,
+            session,
+            outcomes: outcomes_raw
+                .as_deref()
+                .map(|s| decode_json::<OutcomeCounts>(s, "outcomes_json"))
+                .transpose()?
+                .unwrap_or_default(),
+            predicate: pred_raw.as_deref().map(decode_predicate).transpose()?,
         })
-    })
+    })())
 }
 
 /// Loads one `StoredTicketRev` by its 32-byte rev hash.

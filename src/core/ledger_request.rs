@@ -4,7 +4,7 @@ use crate::contract::{
     CanonicalValue, ChangeOp, CommitArgs, HandoffSaveArgs, ReleaseClaimSpec, RollbackArgs,
     canonical_obj,
 };
-use crate::core::ledger::{hash_domain, normalize_scope_paths};
+use crate::core::ledger::{evidence_canonical, hash_domain, normalize_scope_paths};
 
 /// Computes canonical ordered changes digest for `commit.changes[]`.
 #[must_use]
@@ -210,18 +210,10 @@ fn memory_put_canonical(c: &ChangeOp) -> CanonicalValue {
     else {
         return CanonicalValue::Null;
     };
-    let ev = evidence.as_ref().map_or(CanonicalValue::Null, |e| {
-        canonical_obj([
-            ("blob", CanonicalValue::String(e.blob.clone())),
-            ("path", CanonicalValue::String(e.path.clone())),
-            (
-                "symbol",
-                e.symbol
-                    .as_ref()
-                    .map_or(CanonicalValue::Null, |s| CanonicalValue::String(s.clone())),
-            ),
-        ])
-    });
+    // Same shape as the rev preimage: span keys appear only when set, so 1.5 digests hold.
+    let ev = evidence
+        .as_ref()
+        .map_or(CanonicalValue::Null, evidence_canonical);
     let mut obj = canonical_obj([
         (
             "contradicts",
