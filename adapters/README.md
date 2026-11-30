@@ -81,22 +81,36 @@ output schema: `hookSpecificOutput.{hookEventName:"SessionStart", additionalCont
 The timeout covers the worst case: two boots at the hook `cwd` plus two at the main worktree.
 Codex may require you to trust the new hook before it runs.
 
-## Per-Project MCP Setup
+## MCP Setup
 
-Because `engram mcp` binds to one registered root (`engram init`), configure MCP per project (`.mcp.json` or `claude mcp add` / `codex mcp add`) rather than globally across unregistered directories:
+`engram mcp` binds the registered root that contains its working directory (or `--root DIR`). In an
+unregistered directory it starts unbound: it connects, lists no tools, and its instructions say to run
+`engram init --root <dir>` and reconnect. A user-wide configuration is therefore possible:
+
+```bash
+claude mcp add --scope user engram -- engram mcp --allow-cache-refresh
+codex mcp add engram -- engram mcp --allow-cache-refresh
+pi mcp add engram -- engram mcp --allow-cache-refresh
+```
+
+Or commit a per-project `.mcp.json`:
 
 ```json
 {
   "mcpServers": {
     "engram": {
       "command": "engram",
-      "args": ["mcp", "--root", "/path/to/repo", "--allow-cache-refresh"]
+      "args": ["mcp", "--allow-cache-refresh"]
     }
   }
 }
 ```
 
-Add `--allow-write` only when you want the model to mutate the ledger/leases over MCP; omit it for read-only reviewers and scouts.
+Add `--allow-write` only when you want the model to mutate the ledger/leases over MCP; omit it for
+read-only reviewers and scouts.
+
+Inside Codex's `read-only` or `workspace-write` sandbox the CLI cannot take its lock in the data
+directory, even for reads. The MCP server runs outside the sandbox, so use MCP there.
 
 ## Verification
 
