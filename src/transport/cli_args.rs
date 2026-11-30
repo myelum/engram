@@ -2,9 +2,12 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 
-use crate::contract::MemoryKind;
+pub(super) use crate::transport::cli_values::{
+    CliClaimState, CliHandoffSaveArgs, CliInspectKind, CliInspectView, CliLeaseMode, CliMemStatus,
+    CliMemoryKind, CliRememberArgs,
+};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -31,176 +34,6 @@ pub(super) struct Cli {
 
     #[command(subcommand)]
     pub(super) command: Command,
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-pub(super) enum CliMemoryKind {
-    Invariant,
-    Decision,
-    Blocker,
-    Finding,
-    File,
-}
-
-impl From<CliMemoryKind> for MemoryKind {
-    fn from(v: CliMemoryKind) -> Self {
-        match v {
-            CliMemoryKind::Invariant => Self::Invariant,
-            CliMemoryKind::Decision => Self::Decision,
-            CliMemoryKind::Blocker => Self::Blocker,
-            CliMemoryKind::Finding => Self::Finding,
-            CliMemoryKind::File => Self::File,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-pub(super) enum CliMemStatus {
-    Active,
-    Archived,
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-pub(super) enum CliLeaseMode {
-    Timer,
-    Event,
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-pub(super) enum CliClaimState {
-    Active,
-    Stale,
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-pub(super) enum CliInspectKind {
-    Memory,
-    Ticket,
-    /// Friendly CLI alias for `ticket`.
-    Story,
-    /// Friendly CLI alias for `ticket`.
-    Epic,
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-pub(super) enum CliInspectView {
-    Default,
-    Story,
-}
-
-#[derive(Debug, Args)]
-pub(super) struct CliRememberArgs {
-    /// Memory category (`finding`, `decision`, `invariant`, `blocker`, or `file`).
-    #[arg(long)]
-    pub(super) kind: CliMemoryKind,
-    /// Short summary title (<= 160 bytes).
-    #[arg(long)]
-    pub(super) title: String,
-    /// Memory body text (<= 4096 bytes combined; mutually exclusive with --text-file).
-    #[arg(
-        long,
-        required_unless_present = "text_file",
-        conflicts_with = "text_file"
-    )]
-    pub(super) text: Option<String>,
-    /// Read memory body text from a UTF-8 file (<= 4096 bytes before secret screening).
-    #[arg(
-        long = "text-file",
-        required_unless_present = "text",
-        conflicts_with = "text"
-    )]
-    pub(super) text_file: Option<PathBuf>,
-    /// Optional explicit logical memory ID (defaults to `<KIND_PREFIX>-<8-hex>`).
-    #[arg(long)]
-    pub(super) id: Option<String>,
-    /// Optional story ID linked to this memory (included in `engram resume --story`).
-    #[arg(long)]
-    pub(super) story: Option<String>,
-    /// Pin this memory into the mandatory boot prefix tier (or matching stories when `--scope` is set).
-    #[arg(long)]
-    pub(super) pin: bool,
-    /// Optional repo-relative path prefix scoping this invariant to matching stories (repeatable, max 16).
-    #[arg(long = "scope")]
-    pub(super) scope: Vec<String>,
-    /// Optional comma-separated tags (e.g. `--tags sqlite,perf`).
-    #[arg(long, value_delimiter = ',')]
-    pub(super) tags: Vec<String>,
-    /// Live-verified source evidence pointer (`PATH:START-END`, repeatable).
-    #[arg(long = "evidence")]
-    pub(super) evidence: Vec<String>,
-    /// Expected current HEAD snapshot SHA-256 hash (defaults to live HEAD).
-    #[arg(long)]
-    pub(super) expect_head: Option<String>,
-    /// Optional idempotency UUIDv4 (auto-generated when omitted).
-    #[arg(long)]
-    pub(super) request_id: Option<String>,
-    /// Optional commit summary message (defaults to `remember <ID>: <TITLE>`).
-    #[arg(short = 'm', long)]
-    pub(super) message: Option<String>,
-}
-
-#[derive(Debug, Args)]
-pub(super) struct CliHandoffSaveArgs {
-    /// Read full handoff JSON object from stdin instead of flags.
-    #[arg(long)]
-    pub(super) stdin: bool,
-    /// Optional idempotency UUIDv4 for this handoff (auto-generated when omitted).
-    #[arg(long)]
-    pub(super) request_id: Option<String>,
-    /// Current-state summary (<= 4096 bytes).
-    #[arg(long, required_unless_present = "stdin")]
-    pub(super) summary: Option<String>,
-    /// Optional story or epic ID linked to this handoff.
-    #[arg(long)]
-    pub(super) story: Option<String>,
-    /// Optional Git branch name.
-    #[arg(long)]
-    pub(super) branch: Option<String>,
-    /// Optional harness session identifier.
-    #[arg(long)]
-    pub(super) session: Option<String>,
-    /// Optional harness name.
-    #[arg(long)]
-    pub(super) harness: Option<String>,
-    /// Optional model name.
-    #[arg(long)]
-    pub(super) model: Option<String>,
-    /// Optional approximate context token count at handoff time (e.g. 250000).
-    #[arg(long)]
-    pub(super) token_count: Option<u64>,
-    /// Completed milestone bullet (repeatable, max 24, <= 512 bytes each).
-    #[arg(long = "completed")]
-    pub(super) completed: Vec<String>,
-    /// Concrete next step (repeatable, max 24, <= 512 bytes each).
-    #[arg(long = "next-step")]
-    pub(super) next_step: Vec<String>,
-    /// Root-relative touched file path (repeatable, max 64, <= 1024 bytes each).
-    #[arg(long = "file")]
-    pub(super) file: Vec<String>,
-    /// Open question or decision needed (repeatable, max 12, <= 512 bytes each).
-    #[arg(long = "open-question")]
-    pub(super) open_question: Vec<String>,
-    /// Verification / test gate output (multiline allowed, <= 2048 bytes).
-    #[arg(long)]
-    pub(super) verification: Option<String>,
-    /// Optional multiline Markdown debug/evidence notes (<= 16384 bytes).
-    #[arg(long, conflicts_with_all = ["notes_file", "notes_stdin"])]
-    pub(super) notes: Option<String>,
-    /// Read optional multiline Markdown notes from a UTF-8 file (<= 16384 bytes).
-    #[arg(long = "notes-file", conflicts_with_all = ["notes", "notes_stdin"])]
-    pub(super) notes_file: Option<PathBuf>,
-    /// Read optional multiline Markdown notes from stdin (<= 16384 bytes).
-    #[arg(long = "notes-stdin", conflicts_with_all = ["notes", "notes_file", "stdin"])]
-    pub(super) notes_stdin: bool,
-    /// Structured verification check: `name|pass|platform|file1,file2|coverage` (repeatable).
-    #[arg(long = "check")]
-    pub(super) check: Vec<String>,
-    /// Structured verification checks as a JSON array of HandoffCheck objects.
-    #[arg(long = "checks-json")]
-    pub(super) checks_json: Option<String>,
-    /// Prior handoff ID superseded by this checkpoint.
-    #[arg(long)]
-    pub(super) supersedes_id: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]

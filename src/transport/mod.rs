@@ -2,8 +2,10 @@
 
 pub mod cli;
 mod cli_args;
+mod cli_map;
 pub mod cli_ops;
 mod cli_remember;
+mod cli_values;
 pub mod mcp;
 mod mcp_protocol;
 pub mod mcp_schemas;
