@@ -23,6 +23,7 @@ use crate::store::ledger_read::{
 use crate::store::ledger_sets::{
     IdSetKind, StoredMemoryRev, load_edge_set, load_id_set_map, load_memory_rev, load_ticket_rev,
 };
+use crate::store::settings_store::load_settings_tx;
 
 impl LedgerStore {
     /// Deterministic snapshot-pure `boot` read in one deferred transaction (`ARCHITECTURE.md:144-146`).
@@ -86,16 +87,19 @@ impl LedgerStore {
             }
         };
 
-        let mut active_memories = Vec::with_capacity(active_map.len());
-        for rev in active_map.values() {
-            active_memories.push(boot_candidate(load_memory_rev(&tx, rev)?));
-        }
+        let active_memories = load_boot_candidates(&tx, &active_map, as_of_secs)?;
 
         let latest_handoff = if args.snapshot.is_none() {
             let epoch = load_current_epoch_tx(&tx)?;
             load_latest_open_handoff_candidate_tx(&tx, epoch, &scope)?
         } else {
             None
+        };
+        // Live policy is not part of a snapshot: a replay skips the cap, like `latestHandoff`.
+        let agent_row_cap = if args.snapshot.is_none() {
+            load_settings_tx(&tx)?.boot_agent_rows
+        } else {
+            0
         };
 
         pack_boot_envelope(BootPackInput {
@@ -106,6 +110,7 @@ impl LedgerStore {
             latest_handoff,
             ready_stories,
             active_memories,
+            agent_row_cap,
             budget,
         })
     }
@@ -191,6 +196,24 @@ impl LedgerStore {
             },
         )
     }
+}
+
+/// Loads the active memories boot may offer: never drafts, never rows expired at `asOf`.
+fn load_boot_candidates(
+    conn: &Connection,
+    active_map: &BTreeMap<String, [u8; 32]>,
+    as_of_secs: i64,
+) -> Result<Vec<BootCandidate>, DomainError> {
+    let mut candidates = Vec::with_capacity(active_map.len());
+    for rev in active_map.values() {
+        let m = load_memory_rev(conn, rev)?;
+        // Expiry is judged at `asOf`, not the clock, so a historic boot reproduces.
+        if m.draft || m.expires_at.is_some_and(|exp| exp <= as_of_secs) {
+            continue;
+        }
+        candidates.push(boot_candidate(m));
+    }
+    Ok(candidates)
 }
 
 /// Projects one stored memory revision into the pure boot candidate shape.

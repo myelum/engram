@@ -636,6 +636,7 @@ mod tests {
                 outcomes: OutcomeCounts::default(),
                 contradicted_by: Vec::new(),
             }],
+            agent_row_cap: 0,
             budget: crate::contract::EffectiveBudget {
                 tokens: 2048,
                 bytes: 8192,
@@ -672,6 +673,7 @@ mod tests {
                 outcomes: OutcomeCounts::default(),
                 contradicted_by: Vec::new(),
             }],
+            agent_row_cap: 0,
             budget: crate::contract::EffectiveBudget {
                 tokens: 2048,
                 bytes: 8192,
