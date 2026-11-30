@@ -217,12 +217,19 @@
 }
 
 @media (max-width: 899px) {
+  /* Stacked: the chapter flows as a page, so its lead, chart and full memory texts all fit. */
+  .scene.heat {
+    height: auto;
+  }
   .heat .stick {
+    position: static;
+    height: auto;
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    justify-content: flex-end;
-    gap: var(--space-3);
+    justify-content: flex-start;
+    gap: var(--space-4);
+    padding-top: 40svh;
   }
   .heat .copy {
     gap: var(--space-3);
@@ -230,39 +237,22 @@
   .heat .copy h2.display {
     font-size: 2rem;
   }
-  .heat .lead,
+  /* The chart is drawn 420 units wide and shown narrower, so its text grows a step. */
   .heat .halflife {
-    display: none;
+    max-width: 30rem;
   }
+  .heat .halflife .series-label,
+  .heat .halflife .tick {
+    font-size: 13px;
+  }
+  /* The dial passes behind the list while it scrolls; a near-solid ground keeps it readable. */
   .packet-list {
     max-height: none;
-    gap: var(--space-1);
-    padding: var(--space-3) var(--space-4);
+    padding: var(--space-4);
+    background: color-mix(in oklab, var(--bg) 90%, transparent);
   }
   .packet-list h3 {
     font-size: var(--fs-m);
-  }
-  .packet-list > .note[role="status"] {
-    display: none;
-  }
-  .packet-list li {
-    grid-template-columns: 3px minmax(0, 1fr) auto;
-    padding-block: 3px;
-  }
-  .packet-list .memory-text {
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-    font-size: var(--fs-xs);
-  }
-  .packet-list .memory-meta {
-    grid-column: 3;
-  }
-  .packet-list .memory-kind {
-    display: none;
-  }
-  .packet-list .memory-bar {
-    grid-row: 1;
   }
   .steps li:not([data-state="now"]) .step-detail {
     display: none;
@@ -286,6 +276,10 @@
   .scene.heat,
   .scene.leases {
     height: auto;
+  }
+  /* A flowing page has room for the chart that short pinned screens hide. */
+  .heat .halflife {
+    display: flex;
   }
 }
 
