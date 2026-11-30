@@ -78,7 +78,9 @@ output schema: `hookSpecificOutput.{hookEventName:"SessionStart", additionalCont
 }
 ```
 
-The timeout covers the worst case: two boots at the hook `cwd` plus two at the main worktree.
+The timeout covers the worst case with room to spare: the hook has one overall deadline of about
+8 s (under 9 s at whole-second resolution). Each boot (5 s) and git query (2 s) gets at most the
+time that is left, and the hook prints `{}` once the deadline passes.
 Codex may require you to trust the new hook before it runs.
 
 ## MCP Setup

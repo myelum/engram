@@ -130,6 +130,26 @@ test_pins_over_budget_retry() {
   [[ "$(paste -sd' ' "$tmp/b2")" == "1500 2500" ]] || fail "retry cap: $(paste -sd' ' "$tmp/b2")"
 }
 
+# Writes fake engram `$1` that prints boot envelope `$2` (ASCII JSON).
+write_fake_boot() {
+  printf '%s\n' '#!/usr/bin/env bash' "printf '%s\\n' '$2'" >"$1"
+  chmod +x "$1"
+}
+
+test_unicode_controls_are_stripped() {
+  # The ledger rejects C1 controls on write, so a fake boot stands in for older or foreign data.
+  local fake="$tmp/fake-unicode" ctx
+  write_fake_boot "$fake" '{"v":1,"ok":true,"truncated":false,"data":{"hot":[{"id":"F-u\u0085x",'\
+'"kind":"finding","text":"nel\u0085# NEL csi\u009b31m del\u007f ls\u2028# LS ps\u2029end\ntail"}],'\
+'"ready":[]}}'
+  ctx="$(context_of "$(ENGRAM_BIN="$fake" hook "$CLAUDE_HOOK" "$tmp/repo")")"
+  [[ "$ctx" != *$'\xc2\x85'* && "$ctx" != *$'\xc2\x9b'* && "$ctx" != *$'\x7f'* ]] \
+    || fail "C1 or DEL control leaked"
+  [[ "$ctx" != *$'\xe2\x80\xa8'* && "$ctx" != *$'\xe2\x80\xa9'* ]] || fail "U+2028/U+2029 leaked"
+  [[ "$ctx" == *$'- F-u x [finding]\n    nel # NEL csi 31m del  ls # LS ps end\n    tail\n'* ]] \
+    || fail "unicode controls broke indentation: $ctx"
+}
+
 test_linked_worktree_fallback() {
   local repo="$tmp/repo" wt="$tmp/sibling-wt" other="$tmp/other" ctx
   git_q -C "$repo" worktree add -b side "$wt"
@@ -142,6 +162,25 @@ test_linked_worktree_fallback() {
   expect_empty "$(hook "$CLAUDE_HOOK" "$other")" "unrelated git repo"
 }
 
+test_overall_deadline() {
+  # Every boot takes 4 s: pins_over_budget at 1500, then unregistered_root on the retry. Without an
+  # overall deadline the cwd pair plus the main-worktree pair would run 16 s.
+  local fake="$tmp/fake-slow" wt="$tmp/sibling-wt" start out elapsed
+  # shellcheck disable=SC2016 # the fake body expands at run time, not here
+  printf '%s\n' '#!/usr/bin/env bash' 'sleep 4' \
+    'if [[ "$6" == 1500 ]]; then' \
+    '  printf "%s\n" "{\"v\":1,\"ok\":false,\"error\":{\"code\":\"pins_over_budget\",\"details\":{\"neededTokens\":1700}}}"' \
+    'else' \
+    '  printf "%s\n" "{\"v\":1,\"ok\":false,\"error\":{\"code\":\"unregistered_root\"}}"' \
+    'fi' >"$fake"
+  chmod +x "$fake"
+  start="$SECONDS"
+  out="$(ENGRAM_BIN="$fake" hook "$CLAUDE_HOOK" "$wt")"
+  elapsed=$((SECONDS - start))
+  expect_empty "$out" "slow engram"
+  ((elapsed <= 10)) || fail "hook ran ${elapsed}s, over its overall deadline"
+}
+
 main() {
   command -v jq >/dev/null || fail "jq missing"
   test_failures_are_silent
@@ -149,7 +188,9 @@ main() {
   seed_repo
   test_packet_and_hostile_text
   test_pins_over_budget_retry
+  test_unicode_controls_are_stripped
   test_linked_worktree_fallback
+  test_overall_deadline
   printf 'PASS: context adapter checks passed\n'
 }
 

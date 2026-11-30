@@ -7,20 +7,34 @@ set -euo pipefail
 readonly BUDGET_TOKENS=1500
 readonly MAX_RETRY_TOKENS=2500
 readonly BOOT_TIMEOUT_SECS=5
+readonly GIT_TIMEOUT_SECS=2
+readonly TOTAL_DEADLINE_SECS=8
 readonly MAX_BLOCK_BYTES=9600
 readonly MAX_STDIN_BYTES=65536
 
 lib_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 engram_bin="${ENGRAM_BIN:-engram}"
+deadline=$((SECONDS + TOTAL_DEADLINE_SECS))
 
 emit_empty() {
   printf '{}\n'
   exit 0
 }
 
-# Runs one read-only boot at `$1` with token budget `$2`; prints the envelope (may be ok:false).
+# Prints the smaller of step limit `$1` and the whole seconds left before the hook deadline;
+# fails when no time is left, so the hook never runs past about TOTAL_DEADLINE_SECS.
+step_limit() {
+  local left=$((deadline - SECONDS))
+  ((left > 0)) || return 1
+  printf '%s' "$((left < $1 ? left : $1))"
+}
+
+# Runs one read-only boot at `$1` with token budget `$2`; prints the envelope (may be ok:false)
+# or nothing once the deadline has passed.
 run_boot() {
-  timeout "$BOOT_TIMEOUT_SECS" "$engram_bin" --root "$1" --read-only boot --budget "$2" \
+  local limit
+  limit="$(step_limit "$BOOT_TIMEOUT_SECS")" || return 0
+  timeout "$limit" "$engram_bin" --root "$1" --read-only boot --budget "$2" \
     2>/dev/null </dev/null || true
 }
 
@@ -42,17 +56,20 @@ boot_with_retry() {
 
 # Absolute git path query (`--git-dir`, `--git-common-dir`, `--show-toplevel`) for `$1`.
 git_path() {
-  timeout 2 git -C "$1" rev-parse --path-format=absolute "$2" 2>/dev/null </dev/null
+  local limit
+  limit="$(step_limit "$GIT_TIMEOUT_SECS")" || return 1
+  timeout "$limit" git -C "$1" rev-parse --path-format=absolute "$2" 2>/dev/null </dev/null
 }
 
 # Prints the main worktree of `$1` when `$1` is a linked worktree of the same repository.
 main_worktree_of() {
-  local dir="$1" git_dir common top main
+  local dir="$1" git_dir common top main limit
   git_dir="$(git_path "$dir" --git-dir)" || return 1
   common="$(git_path "$dir" --git-common-dir)" || return 1
   top="$(git_path "$dir" --show-toplevel)" || return 1
   [[ -n "$common" && "$git_dir" != "$common" ]] || return 1
-  main="$(timeout 2 git -C "$dir" worktree list --porcelain 2>/dev/null </dev/null \
+  limit="$(step_limit "$GIT_TIMEOUT_SECS")" || return 1
+  main="$(timeout "$limit" git -C "$dir" worktree list --porcelain 2>/dev/null </dev/null \
     | sed -n '1s/^worktree //p')" || return 1
   [[ -n "$main" && -d "$main" && "$main" != "$top" ]] || return 1
   [[ "$(git_path "$main" --git-common-dir)" == "$common" ]] || return 1
