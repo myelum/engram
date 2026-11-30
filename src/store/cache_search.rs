@@ -106,6 +106,54 @@ impl WorktreeCache {
             more_candidates_exist,
         })
     }
+
+    /// Single-transaction relaxed search (FR2a): `terms` ORed over `symbol_fts`, unioned with
+    /// symbols of files whose `file_path_fts` matches; ranked by matched-term count desc, then
+    /// bm25 asc, then path. Each side is bounded so common path parts stay cheap.
+    pub fn search_relaxed_snapshot(
+        &mut self,
+        terms: &[String],
+        max_candidates: usize,
+    ) -> Result<RecallSearchSnapshot, DomainError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed starting relaxed read tx"))?;
+        let meta = read_meta_conn(&tx)?;
+        if terms.is_empty() {
+            return Ok(RecallSearchSnapshot {
+                meta,
+                candidates: Vec::new(),
+                more_candidates_exist: false,
+            });
+        }
+        let fts_query = relaxed_fts_query(terms);
+        let cap = max_candidates.saturating_mul(16);
+        let mut rows = collect_relaxed_rows(&tx, &fts_query, terms, cap)?;
+        rows.sort_by(|a, b| {
+            b.matched
+                .cmp(&a.matched)
+                .then_with(|| a.bm25.total_cmp(&b.bm25))
+                .then_with(|| a.sym.path_key.cmp(&b.sym.path_key))
+                .then_with(|| a.sym.first_line.cmp(&b.sym.first_line))
+                .then_with(|| a.sym.rowid.cmp(&b.sym.rowid))
+        });
+        let more_candidates_exist = rows.len() > max_candidates;
+        rows.truncate(max_candidates);
+        let candidates = rows
+            .into_iter()
+            .map(|r| SearchCandidate {
+                exact_match: false,
+                bm25_score: r.bm25,
+                symbol: r.sym,
+            })
+            .collect();
+        Ok(RecallSearchSnapshot {
+            meta,
+            candidates,
+            more_candidates_exist,
+        })
+    }
 }
 
 fn resolve_cursor_rank_key(
@@ -342,4 +390,94 @@ fn query_nonexact_calls(
         }
     }
     Ok(out)
+}
+
+/// One relaxed candidate with its bm25 score and count of matched query terms.
+struct RelaxedRow {
+    sym: CachedSymbolRow,
+    bm25: f64,
+    matched: usize,
+}
+
+/// Quotes each term and ORs them into one FTS5 query (terms are pre-deduped and non-empty).
+fn relaxed_fts_query(terms: &[String]) -> String {
+    terms
+        .iter()
+        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" OR ")
+}
+
+/// Collects symbol-FTS hits then file-path-union hits, deduped by rowid, each scored by the
+/// number of query terms appearing (case-insensitively) in name, parts, signature or path parts.
+fn collect_relaxed_rows(
+    conn: &Connection,
+    fts_query: &str,
+    terms: &[String],
+    cap: usize,
+) -> Result<Vec<RelaxedRow>, DomainError> {
+    let cap_i64 = i64::try_from(cap).unwrap_or(i64::MAX);
+    let sqls = [
+        "SELECT s.rowid, f.path_key, f.blob_id, f.parser_version, s.kind, s.name, s.enclosing_symbol, s.signature, s.first_line, s.last_line, s.ordinal, s.parts, f.path_parts, bm25(symbol_fts, 4.0, 2.0, 1.0) AS score
+         FROM symbol_fts
+         JOIN symbols s ON s.rowid = symbol_fts.rowid
+         JOIN files f ON f.file_id = s.file_id
+         WHERE symbol_fts MATCH ?1
+         ORDER BY score ASC, f.path_key ASC, s.first_line ASC, s.rowid ASC LIMIT ?2",
+        "SELECT s.rowid, f.path_key, f.blob_id, f.parser_version, s.kind, s.name, s.enclosing_symbol, s.signature, s.first_line, s.last_line, s.ordinal, s.parts, f.path_parts, bm25(file_path_fts) AS score
+         FROM file_path_fts
+         JOIN files f ON f.file_id = file_path_fts.rowid
+         JOIN symbols s ON s.file_id = f.file_id
+         WHERE file_path_fts MATCH ?1
+         ORDER BY score ASC, f.path_key ASC, s.first_line ASC, s.rowid ASC LIMIT ?2",
+    ];
+    let mut seen: BTreeSet<i64> = BTreeSet::new();
+    let mut out = Vec::new();
+    for sql in sqls {
+        let mut stmt = conn
+            .prepare(sql)
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "relaxed search prepare failed"))?;
+        let mut rows = stmt
+            .query(params![fts_query, cap_i64])
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "relaxed search query failed"))?;
+        while let Some(row) = rows
+            .next()
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "relaxed row decode failed"))?
+        {
+            let sym = decode_joined_decl_row(row)
+                .map_err(|_| DomainError::new(ErrorCode::Corrupt, "relaxed row decode failed"))?;
+            if !seen.insert(sym.rowid) {
+                continue;
+            }
+            let parts: String = row
+                .get(11)
+                .map_err(|_| DomainError::new(ErrorCode::Corrupt, "relaxed parts decode failed"))?;
+            let path_parts: String = row
+                .get(12)
+                .map_err(|_| DomainError::new(ErrorCode::Corrupt, "relaxed path decode failed"))?;
+            let bm25: f64 = row
+                .get(13)
+                .map_err(|_| DomainError::new(ErrorCode::Corrupt, "relaxed score decode failed"))?;
+            let matched = matched_term_count(terms, &sym, &parts, &path_parts);
+            out.push(RelaxedRow { sym, bm25, matched });
+        }
+    }
+    Ok(out)
+}
+
+/// Counts query terms contained (ASCII case-insensitive) in name, parts, signature or path parts.
+fn matched_term_count(
+    terms: &[String],
+    sym: &CachedSymbolRow,
+    parts: &str,
+    path_parts: &str,
+) -> usize {
+    let hay = format!(
+        "{} {} {} {}",
+        sym.name.to_ascii_lowercase(),
+        parts.to_ascii_lowercase(),
+        sym.signature.to_ascii_lowercase(),
+        path_parts.to_ascii_lowercase()
+    );
+    terms.iter().filter(|t| hay.contains(t.as_str())).count()
 }

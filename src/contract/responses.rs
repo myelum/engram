@@ -219,6 +219,15 @@ pub struct RecallData {
     pub coverage: Coverage,
     pub skipped: SkippedCounts,
     pub next_cursor: Option<String>,
+    /// True when a zero-hit literal page was answered by the labeled relaxed retry (FR2a).
+    #[serde(skip_serializing_if = "is_false")]
+    pub relaxed: bool,
+    /// Space-joined relaxed retry terms; present only on relaxed pages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relaxed_query: Option<String>,
+    /// Suggested full-index command while no completed full index exists (set by FR4b).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index_hint: Option<String>,
 }
 
 /// Response payload for `index`.

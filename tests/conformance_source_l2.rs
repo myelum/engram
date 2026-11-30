@@ -174,16 +174,33 @@ fn same_size_same_mtime_edit_never_returns_stale_spans_and_handles_calls_and_sec
         .set_modified(orig_mtime)
         .unwrap();
 
-    // Recall for old name `alpha_calc` MUST return 0 stale hits!
+    // Recall for old name `alpha_calc` must never return the stale span. The relaxed retry may
+    // surface the fresh renamed symbol, but only on a labeled relaxed page (FR2a).
     let (old_hits, rc) = run_json(
         &mut app,
         json!({ "v": 1, "op": "recall", "args": { "query": "alpha_calc" } }),
     );
     assert_eq!(rc, 0);
-    assert!(
-        old_hits["data"]["items"].as_array().unwrap().is_empty(),
-        "stale hit returned after same-size/same-mtime edit: {old_hits}"
-    );
+    let old_items = old_hits["data"]["items"].as_array().unwrap();
+    for it in old_items {
+        assert_ne!(
+            it["name"],
+            json!("alpha_calc"),
+            "stale old name returned: {old_hits}"
+        );
+        assert_ne!(
+            it["blob"],
+            json!(orig_blob),
+            "stale old blob returned: {old_hits}"
+        );
+    }
+    if !old_items.is_empty() {
+        assert_eq!(
+            old_hits["data"]["relaxed"],
+            json!(true),
+            "non-empty page must be a labeled relaxed retry: {old_hits}"
+        );
+    }
 
     // Path-directed recall / outline for new name `omega_calc` finds it with new blob!
     let (new_hits, rc) = run_json(

@@ -33,6 +33,7 @@ pub(super) struct VerifiedRecallOutcome {
     pub(super) has_unexamined: bool,
     pub(super) incarnation: String,
     pub(super) generation: u64,
+    pub(super) relaxed_terms: Option<Vec<String>>,
 }
 
 impl SourceEngine {
@@ -316,13 +317,19 @@ impl SourceEngine {
         let verify_start = Instant::now();
         let (pairs, last_examined_key, stopped_early) =
             self.emit_verified_candidates(snap.candidates, verify_start, skipped);
-        Ok(VerifiedRecallOutcome {
+        let mut outcome = VerifiedRecallOutcome {
             pairs,
             last_examined_key,
             has_unexamined: snap.more_candidates_exist || stopped_early,
             incarnation: snap.meta.incarnation,
             generation: snap.meta.generation,
-        })
+            relaxed_terms: None,
+        };
+        let retry = outcome.pairs.is_empty() && parsed_cursor.is_none();
+        if retry && let Some(terms) = crate::core::query::relaxed_terms(&args.query) {
+            outcome = self.relaxed_outcome(cache, &terms, skipped)?;
+        }
+        Ok(outcome)
     }
 
     fn refresh_stale_candidates(
@@ -379,7 +386,7 @@ impl SourceEngine {
         Ok(refreshed_any)
     }
 
-    fn emit_verified_candidates(
+    pub(super) fn emit_verified_candidates(
         &self,
         candidates: Vec<SearchCandidate>,
         verify_start: Instant,
@@ -495,6 +502,9 @@ pub(super) fn pack_blob_paged_recall(
             coverage,
             skipped: skipped.clone(),
             next_cursor,
+            relaxed: false,
+            relaxed_query: None,
+            index_hint: None,
         },
     )
 }
