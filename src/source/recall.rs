@@ -34,6 +34,7 @@ pub(super) struct VerifiedRecallOutcome {
     pub(super) incarnation: String,
     pub(super) generation: u64,
     pub(super) relaxed_terms: Option<Vec<String>>,
+    pub(super) full_index_at: Option<i64>,
 }
 
 impl SourceEngine {
@@ -249,6 +250,7 @@ impl SourceEngine {
             live_blob,
             coverage,
             skipped,
+            self.full_index_hint(),
             limit,
             budget,
         )
@@ -324,6 +326,7 @@ impl SourceEngine {
             incarnation: snap.meta.incarnation,
             generation: snap.meta.generation,
             relaxed_terms: None,
+            full_index_at: snap.meta.full_index_at,
         };
         let retry = outcome.pairs.is_empty() && parsed_cursor.is_none();
         if retry && let Some(terms) = crate::core::query::relaxed_terms(&args.query) {
@@ -479,6 +482,7 @@ pub(super) fn pack_blob_paged_recall(
     live_blob: String,
     coverage: Coverage,
     skipped: SkippedCounts,
+    index_hint: Option<String>,
     limit: usize,
     budget: EffectiveBudget,
 ) -> Result<String, DomainError> {
@@ -504,7 +508,7 @@ pub(super) fn pack_blob_paged_recall(
             next_cursor,
             relaxed: false,
             relaxed_query: None,
-            index_hint: None,
+            index_hint: index_hint.clone(),
         },
     )
 }

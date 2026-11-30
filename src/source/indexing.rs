@@ -167,6 +167,11 @@ impl SourceEngine {
             indexed = indexed.saturating_add(i);
         }
         prune_deleted_cached_paths(cache, &all)?;
+        // Only a clean, complete sweep marks completion: a busy/raced skip leaves files
+        // unindexed, so `indexHint` must survive until a later sweep indexes them (FR4b).
+        if skipped.busy == 0 {
+            let _ = cache.mark_full_index_completed(now_secs)?;
+        }
         encode_fixed_envelope(
             &IndexData {
                 checked,

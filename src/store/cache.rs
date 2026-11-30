@@ -124,6 +124,42 @@ impl WorktreeCache {
         Ok(true)
     }
 
+    /// Reads the completed `index --all` clock second; `None` until a full index finishes.
+    pub fn read_full_index_at(&self) -> Result<Option<i64>, DomainError> {
+        self.conn
+            .query_row(
+                "SELECT full_index_at FROM cache_meta WHERE singleton = 1",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed reading full_index_at"))
+    }
+
+    /// Records `index --all` completion at `now_secs`; skips cleanly if DB is busy.
+    pub fn mark_full_index_completed(&mut self, now_secs: i64) -> Result<bool, DomainError> {
+        let tx = match self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+        {
+            Ok(tx) => tx,
+            Err(err) if is_sqlite_busy(&err) => return Ok(false),
+            Err(_) => {
+                return Err(DomainError::new(
+                    ErrorCode::IoError,
+                    "cache full-index tx failed",
+                ));
+            }
+        };
+        tx.execute(
+            "UPDATE cache_meta SET full_index_at = ?1 WHERE singleton = 1",
+            params![now_secs],
+        )
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed marking full index"))?;
+        tx.commit()
+            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed committing full index"))?;
+        Ok(true)
+    }
+
     /// Reads cached file metadata for one `path_key`.
     pub fn get_file(&self, path_key: &str) -> Result<Option<CachedFileRow>, DomainError> {
         let mut stmt = self

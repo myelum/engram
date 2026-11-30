@@ -241,6 +241,12 @@ const V15_LITERAL_PAGE: &str = "{\"v\":1,\"ok\":true,\"data\":{\"items\":[{\"pat
 #[test]
 fn v16_recall_relaxed_retry_literal_page_byte_equal_to_v15() {
     let (_tmp, mut app) = setup_indexed(FIXTURE);
+    // FR4b: a completed full index clears `indexHint`, so steady-state bytes stay 1.5-equal.
+    let (idx, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "index", "args": { "all": true } }),
+    );
+    assert_eq!(rc, 0, "{idx}");
     let raw = recall_raw(&mut app, "init_index");
     assert_eq!(raw, V15_LITERAL_PAGE, "literal hit page bytes changed");
 }
