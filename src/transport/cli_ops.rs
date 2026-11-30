@@ -23,6 +23,7 @@ use crate::store::{
     ProjectPaths, build_project_paths, compute_project_key, compute_root_id, resolve_data_dir,
     resolve_registered_root,
 };
+use crate::transport::mcp::{McpBinding, run_stdio_loop};
 
 /// Writes exact bytes to stdout and flushes, propagating I/O failures.
 pub fn write_stdout(text: &str) -> Result<(), io::Error> {
@@ -357,20 +358,20 @@ pub fn cmd_revoke(
 }
 
 /// Launches the stdio MCP `2025-06-18` server bound to one registered root for its lifetime.
+/// An unregistered root starts it unbound (no tools); every other startup fault exits non-zero.
 pub fn cmd_mcp(root_arg: Option<&Path>, allow_cache_refresh: bool, allow_write: bool) -> ExitCode {
-    let paths = match resolve_bound_paths(root_arg) {
-        Ok(p) => p,
-        Err(err) => {
-            write_stderr_code("startup", &err.message);
-            return ExitCode::from(err.code.exit_code());
-        }
-    };
     let caps = Capabilities {
         allow_cache_refresh,
         allow_write,
     };
-    let mut dispatcher = match AppDispatcher::open(paths, caps, Arc::new(SystemClock)) {
-        Ok(d) => d,
+    let opened = resolve_bound_paths(root_arg)
+        .and_then(|paths| AppDispatcher::open(paths, caps, Arc::new(SystemClock)));
+    let mut binding = match opened {
+        Ok(dispatcher) => McpBinding::Bound(Box::new(dispatcher)),
+        Err(err) if err.code == ErrorCode::UnregisteredRoot => {
+            write_stderr_code("unbound", &err.message);
+            McpBinding::Unbound
+        }
         Err(err) => {
             write_stderr_code("startup", &err.message);
             return ExitCode::from(err.code.exit_code());
@@ -378,9 +379,7 @@ pub fn cmd_mcp(root_arg: Option<&Path>, allow_cache_refresh: bool, allow_write: 
     };
     let stdin = io::stdin();
     let stdout = io::stdout();
-    if let Err(err) =
-        crate::transport::mcp::run_stdio_loop(&mut dispatcher, stdin.lock(), stdout.lock())
-    {
+    if let Err(err) = run_stdio_loop(&mut binding, stdin.lock(), stdout.lock()) {
         write_stderr_code("mcp_io", &err.to_string());
         return ExitCode::from(ErrorCode::IoError.exit_code());
     }

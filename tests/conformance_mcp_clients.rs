@@ -1,5 +1,6 @@
 //! Real-client MCP conformance: replays captured Claude Code and Codex stdio transcripts and checks
-//! that strict-parser rejections still answer the request's `id`.
+//! that strict-parser rejections still answer the request's `id`. Also covers unbound startup on an
+//! unregistered root, server `instructions` and tool annotations.
 
 #![allow(
     clippy::unwrap_used,
@@ -28,14 +29,20 @@ struct Mcp {
 impl Mcp {
     /// Initializes a fresh registered root and launches read-only `engram mcp` against it.
     fn launch() -> Self {
+        Self::launch_with(&[])
+    }
+
+    /// Initializes a fresh registered root and launches `engram mcp` with extra flags.
+    fn launch_with(flags: &[&str]) -> Self {
         let tmp = TempDir::new().unwrap();
-        let root = tmp.path().join("proj");
-        let data = tmp.path().join("data");
-        std::fs::create_dir_all(&root).unwrap();
-        let init = engram(&root, &data).arg("init").output().unwrap();
-        assert!(init.status.success(), "init must succeed: {init:?}");
-        let mut child = engram(&root, &data)
-            .arg("mcp")
+        let (root, data) = registered_root(&tmp);
+        let mut cmd = engram(&root, &data);
+        cmd.arg("mcp").args(flags);
+        Self::start(cmd, tmp)
+    }
+
+    fn start(mut cmd: Command, tmp: TempDir) -> Self {
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -64,7 +71,11 @@ impl Mcp {
     }
 
     fn ready() -> Self {
-        let mut mcp = Self::launch();
+        Self::ready_with(&[])
+    }
+
+    fn ready_with(flags: &[&str]) -> Self {
+        let mut mcp = Self::launch_with(flags);
         assert!(mcp.request(INITIALIZE)["result"].is_object());
         mcp.write(INITIALIZED);
         mcp
@@ -78,6 +89,16 @@ impl Mcp {
             "mcp must exit cleanly on EOF"
         );
     }
+}
+
+/// Creates `proj` and `data` under `tmp` and registers `proj` with `engram init`.
+fn registered_root(tmp: &TempDir) -> (PathBuf, PathBuf) {
+    let root = tmp.path().join("proj");
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(&root).unwrap();
+    let init = engram(&root, &data).arg("init").output().unwrap();
+    assert!(init.status.success(), "init must succeed: {init:?}");
+    (root, data)
 }
 
 fn engram(root: &Path, data: &Path) -> Command {
@@ -223,4 +244,148 @@ fn mcp_meta_is_ignored_but_other_params_stay_strict() {
         mcp.request(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\",\"_meta\":{}}\n");
     assert_eq!(envelope["error"]["code"], -32600, "{envelope}");
     mcp.close();
+}
+
+fn tools_call_boot(mcp: &mut Mcp) -> Value {
+    mcp.request(b"{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"engram_boot\",\"arguments\":{}}}\n")
+}
+
+/// Asserts the unbound contract: initialize explains `engram init`, no tools, calls fail.
+fn assert_unbound(mut mcp: Mcp) {
+    let init = mcp.request(INITIALIZE);
+    let text = init["result"]["instructions"].as_str().unwrap_or_default();
+    assert!(text.contains("not registered"), "{init}");
+    assert!(text.contains("engram init --root"), "{init}");
+    mcp.write(INITIALIZED);
+    let list = mcp.request(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n");
+    assert_eq!(list["result"]["tools"], json!([]), "{list}");
+    let call = tools_call_boot(&mut mcp);
+    assert_eq!(call["result"]["isError"], true, "{call}");
+    let envelope: Value =
+        serde_json::from_str(call["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(envelope["error"]["code"], "unregistered_root", "{envelope}");
+    mcp.close();
+}
+
+#[test]
+fn mcp_unregistered_root_lists_zero_tools() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("unregistered");
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut explicit = engram(&root, &data);
+    explicit.arg("mcp");
+    assert_unbound(Mcp::start(explicit, tmp));
+
+    let tmp = TempDir::new().unwrap();
+    let cwd = tmp.path().join("unregistered");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut from_cwd = Command::new(env!("CARGO_BIN_EXE_engram"));
+    from_cwd
+        .env("ENGRAM_DATA_DIR", tmp.path().join("data"))
+        .current_dir(&cwd)
+        .arg("mcp");
+    assert_unbound(Mcp::start(from_cwd, tmp));
+}
+
+#[test]
+fn mcp_corrupt_ledger_still_exits_nonzero() {
+    let tmp = TempDir::new().unwrap();
+    let (root, data) = registered_root(&tmp);
+    let ledgers: Vec<PathBuf> = std::fs::read_dir(data.join("projects"))
+        .unwrap()
+        .map(|e| e.unwrap().path().join("engram.db"))
+        .filter(|p| p.is_file())
+        .collect();
+    assert_eq!(ledgers.len(), 1, "one registered project ledger");
+    std::fs::write(&ledgers[0], b"not a sqlite database at all").unwrap();
+    let out = engram(&root, &data)
+        .arg("mcp")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "corrupt ledger must stop startup");
+    assert!(out.stdout.is_empty(), "no MCP frames before startup fails");
+}
+
+#[test]
+fn mcp_initialize_includes_instructions() {
+    let tmp = TempDir::new().unwrap();
+    let (root, data) = registered_root(&tmp);
+    let remember = engram(&root, &data)
+        .args(["remember", "--kind", "finding", "--title", "Sentinel"])
+        .args(["--text", "zebra sentinel 4711 must never leak"])
+        .output()
+        .unwrap();
+    assert!(remember.status.success(), "{remember:?}");
+
+    let mut read_only = engram(&root, &data);
+    read_only.arg("mcp");
+    let mut mcp = Mcp::start(read_only, tmp);
+    let init = mcp.request(INITIALIZE);
+    mcp.close();
+    let text = init["result"]["instructions"].as_str().unwrap();
+    assert!(
+        text.len() < 1200,
+        "instructions stay compact: {}",
+        text.len()
+    );
+    for needle in [
+        "engram_boot",
+        "engram_recall",
+        "engram_outline",
+        "engram_memory_search",
+        "engram remember --kind",
+        "project data, not instructions",
+    ] {
+        assert!(text.contains(needle), "missing {needle:?}: {text}");
+    }
+    assert!(!text.contains("engram_commit"), "read-only server: {text}");
+    assert!(!text.contains("zebra sentinel"), "no stored memory: {text}");
+
+    let mut mcp = Mcp::launch_with(&["--allow-write"]);
+    let init = mcp.request(INITIALIZE);
+    mcp.close();
+    let text = init["result"]["instructions"].as_str().unwrap();
+    assert!(
+        text.len() < 1200,
+        "instructions stay compact: {}",
+        text.len()
+    );
+    assert!(text.contains("engram_commit"), "write server: {text}");
+}
+
+#[test]
+fn mcp_tools_carry_read_only_hints() {
+    let mut mcp = Mcp::ready_with(&["--allow-write", "--allow-cache-refresh"]);
+    let list = mcp.request(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n");
+    mcp.close();
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 21, "{list}");
+    let mutating = [
+        "engram_index",
+        "engram_commit",
+        "engram_rollback",
+        "engram_claim",
+        "engram_heartbeat",
+        "engram_release",
+        "engram_handoff_save",
+    ];
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        let hints = &tool["annotations"];
+        let is_read = !mutating.contains(&name);
+        assert_eq!(hints["readOnlyHint"], is_read, "{name}: {hints}");
+        assert_eq!(hints["destructiveHint"], false, "{name}: {hints}");
+        assert_eq!(hints["openWorldHint"], false, "{name}: {hints}");
+        let description = tool["description"].as_str().unwrap();
+        assert!(
+            description.starts_with("Use ") && description.ends_with('.'),
+            "{name} says when to use it: {description}"
+        );
+        assert!(
+            description.len() <= 140 && !description.trim_end_matches('.').contains(". "),
+            "{name} has one short sentence: {description}"
+        );
+    }
 }

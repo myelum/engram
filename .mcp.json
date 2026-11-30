@@ -4,8 +4,6 @@
       "command": "engram",
       "args": [
         "mcp",
-        "--root",
-        "/mnt/work/engram",
         "--allow-cache-refresh"
       ]
     }
