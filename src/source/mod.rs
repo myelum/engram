@@ -1,8 +1,14 @@
 //! L2 source verification engine: verified `recall`, `outline`, `index`, and live evidence checks.
 
+pub mod anchor;
+pub mod commits;
 mod cursors;
+pub mod dirty;
 pub mod discovery;
+pub mod facts;
 pub mod git;
+mod graph;
+pub mod impact;
 mod indexing;
 pub mod parser;
 pub mod paths;
