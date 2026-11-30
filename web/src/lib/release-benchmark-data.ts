@@ -1,6 +1,7 @@
 /**
  * Engram 1.4.0 against 1.5.0: 192 sandboxed Pi runs (DeepSeek v4.1 Flash, Qwen 4 Max) on
- * 2026-11-30. Numbers copy docs/BENCHMARK-REPORT.md section 11.1. Pure data, no React or DOM.
+ * 2026-11-30. Numbers copy docs/BENCHMARK-REPORT.md sections 11.1 and 11.2; per-model wall times
+ * are medians of the raw isolated runs. Pure data, no React or DOM.
  */
 
 export type ReleaseArm = "scratch" | "handoff" | "previous" | "engram";
@@ -79,6 +80,87 @@ export const RELEASE_SUITES: readonly ReleaseSuite[] = [
     ],
   },
 ];
+
+export type ReleaseModelId = "deepseek" | "qwen";
+
+export const RELEASE_MODEL_NAMES: Readonly<Record<ReleaseModelId, string>> = {
+  deepseek: "DeepSeek v4.1 Flash",
+  qwen: "Qwen 4 Max",
+};
+
+export type ReleaseModelResult = ReleaseResult & { readonly model: ReleaseModelId };
+
+/** [arm, tokens, passed, median wall seconds]; `runs` is shared by a suite. */
+type ModelRow = readonly [ReleaseArm, number, number, number];
+
+const MODEL_ROWS: Readonly<
+  Record<ReleaseSuiteId, { runs: number } & Record<ReleaseModelId, readonly ModelRow[]>>
+> = {
+  resume: {
+    runs: 9,
+    deepseek: [
+      ["engram", 14_102, 9, 16.7],
+      ["previous", 23_817, 8, 18.2],
+      ["handoff", 38_125, 8, 16.4],
+      ["scratch", 51_679, 7, 22.9],
+    ],
+    qwen: [
+      ["engram", 5_908, 9, 13.5],
+      ["previous", 9_146, 9, 18.7],
+      ["handoff", 14_152, 9, 23.3],
+      ["scratch", 16_520, 9, 22.7],
+    ],
+  },
+  discovery: {
+    runs: 12,
+    deepseek: [
+      ["engram", 17_851, 12, 10.9],
+      ["previous", 52_154, 12, 21.4],
+      ["scratch", 22_087, 12, 9.2],
+    ],
+    qwen: [
+      ["engram", 10_652, 12, 14.6],
+      ["previous", 66_582, 12, 39.3],
+      ["scratch", 9_567, 12, 14.4],
+    ],
+  },
+  coding: {
+    runs: 6,
+    deepseek: [
+      ["engram", 152_534, 5, 83.5],
+      ["previous", 150_578, 6, 69.8],
+      ["handoff", 220_413, 6, 85.2],
+      ["scratch", 314_590, 6, 108.0],
+    ],
+    qwen: [
+      ["engram", 215_694, 5, 153.7],
+      ["previous", 256_310, 6, 209.9],
+      ["handoff", 252_349, 4, 192.4],
+      ["scratch", 385_441, 5, 216.6],
+    ],
+  },
+};
+
+/** One row per model and arm of a suite, DeepSeek first. */
+export function releaseModelResults(id: ReleaseSuiteId): readonly ReleaseModelResult[] {
+  const { runs, ...models } = MODEL_ROWS[id];
+  return (["deepseek", "qwen"] as const).flatMap((model) =>
+    models[model].map(([arm, tokens, passed, wallSeconds]) => ({
+      ...result(arm, tokens, passed, runs, wallSeconds),
+      model,
+    })),
+  );
+}
+
+/** What each suite's per-model plot shows, losses included. */
+export const RELEASE_READINGS: Readonly<Record<ReleaseSuiteId, string>> = {
+  resume:
+    "With Qwen 4 Max, 1.5.0 is lowest on both axes. With DeepSeek it reads the fewest tokens, but the written handoff finished 0.3 s sooner.",
+  discovery:
+    "1.5.0 is far ahead of 1.4.0 on both models. Against plain search it is mixed: slower on both models, and with Qwen it also reads more tokens.",
+  coding:
+    "1.5.0 passed 10 of 12 runs against 12 of 12 for 1.4.0. With DeepSeek, 1.4.0 is lower on both axes. With Qwen, 1.5.0 is lower on both but failed one run.",
+};
 
 export const RELEASE_METHOD: readonly string[] = [
   "Pi with DeepSeek v4.1 Flash and Qwen 4 Max, thinking at max, on a pinned clone of the same 40-crate workspace.",
