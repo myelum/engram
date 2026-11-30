@@ -26,7 +26,7 @@ one wave never share a file. Common rules, gate and stop rules: index "Common ru
 | FD6 | CLI shape: verbs + admin (S1, S3, R3) | api-builder (gemini-4-neon via agy) | high | FD5 | worker gate | done 5e23438 |
 | FD7 | contract types v1.6 | api-builder (gemini-4-neon via agy) | high | FD2 | worker gate | done fadcab2 |
 | FD8 | ledger migration v6 + preimages | api-builder (gemini-4-neon via agy) | xhigh | FD7, FD11 | worker gate | done b70f320 |
-| FD9 | memory wire: put fields, new change ops, span digest | api-builder (gemini-4-neon via agy) | high | FD8, FD12 | worker gate | todo |
+| FD9 | memory wire: put fields, new change ops, span digest | api-builder (gemini-4-neon via agy) | high | FD8, FD12 | worker gate | done 9d62a74 |
 | FD10 | cache format 5 (F5, R7 data) | api-builder (gemini-4-neon via agy) | high | FD4 | worker gate | done e88fa78 |
 | FD11 | store splits II: commit and inspect (F12) | api-builder (gemini-4-neon via agy) | high | FD4 | worker gate | done a20325c |
 | FD12 | op wire + app stubs (D16) | api-builder (gemini-4-neon via agy) | high | FD7 | worker gate | done d881aec |
