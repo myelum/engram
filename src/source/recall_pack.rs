@@ -1,11 +1,14 @@
 //! `recall` result shaping: the global page envelope with its generation-bound cursor, and query
 //! filtering and ordering of one verified file's symbols.
 
+use std::time::Instant;
+
 use crate::contract::{
     Coverage, CursorPayload, DomainError, EffectiveBudget, RecallData, SkippedCounts, SymbolHit,
 };
 use crate::source::recall::VerifiedRecallOutcome;
-use crate::store::cache::CachedSymbolRow;
+use crate::source::{MAX_RECALL_CANDIDATES, SourceEngine};
+use crate::store::cache::{CachedSymbolRow, WorktreeCache};
 
 /// Packs a verified global recall page with its coverage and generation-bound continuation cursor.
 pub(super) fn pack_global_recall_page(
@@ -16,6 +19,9 @@ pub(super) fn pack_global_recall_page(
     limit: usize,
     budget: EffectiveBudget,
 ) -> Result<String, DomainError> {
+    if let Some(terms) = outcome.relaxed_terms.clone() {
+        return pack_relaxed_page(outcome, discovery_exhausted, skipped, limit, budget, &terms);
+    }
     let coverage = if discovery_exhausted || outcome.has_unexamined || skipped.any() {
         Coverage::Partial
     } else {
@@ -49,6 +55,9 @@ pub(super) fn pack_global_recall_page(
             coverage,
             skipped: skipped.clone(),
             next_cursor,
+            relaxed: false,
+            relaxed_query: None,
+            index_hint: None,
         },
     )
 }
@@ -104,4 +113,77 @@ pub(super) fn filter_path_symbols(
         .filter(|(idx, _)| after_idx.is_none_or(|a| *idx > a))
         .map(|(idx, (_, _, hit))| (idx.to_string(), hit))
         .collect()
+}
+
+impl SourceEngine {
+    /// One relaxed retry: ORed terms over `symbol_fts` plus the file-path union, verified like
+    /// literal candidates. Discovery already ran for this request, so stale rows are skipped.
+    pub(super) fn relaxed_outcome(
+        &self,
+        cache: &mut WorktreeCache,
+        terms: &[String],
+        skipped: &mut SkippedCounts,
+    ) -> Result<VerifiedRecallOutcome, DomainError> {
+        let snap = cache.search_relaxed_snapshot(terms, MAX_RECALL_CANDIDATES)?;
+        let (pairs, last_examined_key, stopped_early) =
+            self.emit_verified_candidates(snap.candidates, Instant::now(), skipped);
+        Ok(VerifiedRecallOutcome {
+            pairs,
+            last_examined_key,
+            has_unexamined: snap.more_candidates_exist || stopped_early,
+            incarnation: snap.meta.incarnation,
+            generation: snap.meta.generation,
+            relaxed_terms: Some(terms.to_vec()),
+        })
+    }
+}
+
+/// Packs a relaxed retry page: labeled `relaxed`/`relaxedQuery`, never a continuation cursor.
+pub(super) fn pack_relaxed_page(
+    outcome: VerifiedRecallOutcome,
+    discovery_exhausted: bool,
+    skipped: SkippedCounts,
+    limit: usize,
+    budget: EffectiveBudget,
+    terms: &[String],
+) -> Result<String, DomainError> {
+    let coverage = if discovery_exhausted || outcome.has_unexamined || skipped.any() {
+        Coverage::Partial
+    } else {
+        Coverage::Indexed
+    };
+    let relaxed_query = terms.join(" ");
+    // Keep the trailing marker so `truncated` stays true when unexamined matches remain; the
+    // packer's cursor is still discarded by make_data (relaxed pages are single-shot).
+    let trailing = if outcome.has_unexamined {
+        outcome.last_examined_key
+    } else {
+        None
+    };
+    crate::store::ledger_read::pack_paged_list_with_tail(
+        outcome.pairs,
+        limit,
+        trailing,
+        budget,
+        |key| CursorPayload {
+            v: 1,
+            op: "recall".to_owned(),
+            filter_hash: String::new(),
+            snapshot: None,
+            as_of: None,
+            incarnation: None,
+            generation: None,
+            epoch: None,
+            key: key.to_owned(),
+        },
+        |items, _| RecallData {
+            items,
+            coverage,
+            skipped: skipped.clone(),
+            next_cursor: None,
+            relaxed: true,
+            relaxed_query: Some(relaxed_query.clone()),
+            index_hint: None,
+        },
+    )
 }
