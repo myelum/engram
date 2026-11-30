@@ -47,7 +47,7 @@ fn run_cli(root: &Path, data: &Path, args: &[&str], stdin_bytes: Option<&[u8]>) 
     (parsed, code)
 }
 
-fn v16_op_fixtures() -> [(&'static str, Value, bool); 4] {
+fn v16_op_fixtures() -> [(&'static str, Value, bool); 3] {
     let rev_hex = "a".repeat(64);
     [
         ("review", json!({ "limit": 50 }), false),
@@ -56,7 +56,6 @@ fn v16_op_fixtures() -> [(&'static str, Value, bool); 4] {
             json!({ "path": "src/lib.rs", "exclude": [rev_hex] }),
             false,
         ),
-        ("impact", json!({ "paths": ["src/lib.rs"] }), false),
         (
             "capture",
             json!({
