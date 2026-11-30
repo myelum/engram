@@ -1,5 +1,5 @@
-//! The `engram admin` namespace: rewrites `admin <cmd>` and `handoff save` before clap parses, and
-//! lists the operator commands. Every other spelling reaches clap unchanged.
+//! The `engram admin` namespace: rewrites `admin <cmd>`, `handoff save` and `handoff resolve`
+//! before clap parses, and lists the operator commands. Every other spelling reaches clap unchanged.
 
 use std::ffi::{OsStr, OsString};
 
@@ -47,7 +47,8 @@ const VALUE_FLAGS: [&str; 5] = [
     "--max-bytes",
 ];
 
-/// Removes `admin` when it is the first positional and joins `handoff save` into `handoff-save`.
+/// Removes `admin` when it is the first positional, joins `handoff save` into `handoff-save`,
+/// and rewrites `handoff resolve ID` into `handoff-resolve --id ID`.
 /// The flag in the result is true exactly when `admin` was removed.
 pub(super) fn rewrite_argv(mut argv: Vec<OsString>) -> (Vec<OsString>, bool) {
     let mut at = skip_globals(&argv, 1);
@@ -56,12 +57,38 @@ pub(super) fn rewrite_argv(mut argv: Vec<OsString>) -> (Vec<OsString>, bool) {
         argv.remove(at);
         at = skip_globals(&argv, at);
     }
-    let saves_handoff = argv.get(at).is_some_and(|arg| arg == "handoff")
-        && argv.get(at + 1).is_some_and(|arg| arg == "save");
-    if saves_handoff {
-        argv.splice(at..=at + 1, [OsString::from("handoff-save")]);
+    if argv.get(at).is_some_and(|arg| arg == "handoff") {
+        if argv.get(at + 1).is_some_and(|arg| arg == "save") {
+            argv.splice(at..=at + 1, [OsString::from("handoff-save")]);
+        } else if argv.get(at + 1).is_some_and(|arg| arg == "resolve") {
+            rewrite_handoff_resolve(&mut argv, at);
+        }
     }
     (argv, via_admin)
+}
+
+/// Joins `handoff resolve` into `handoff-resolve`; an immediately following positional ID
+/// becomes `--id ID`. Flag spellings (`handoff resolve --id 7`) pass through joined.
+fn rewrite_handoff_resolve(argv: &mut Vec<OsString>, at: usize) {
+    let positional = argv
+        .get(at + 2)
+        .filter(|arg| !arg.as_encoded_bytes().starts_with(b"-"));
+    match positional {
+        Some(id) => {
+            let id = id.clone();
+            argv.splice(
+                at..=at + 2,
+                [
+                    OsString::from("handoff-resolve"),
+                    OsString::from("--id"),
+                    id,
+                ],
+            );
+        }
+        None => {
+            argv.splice(at..=at + 1, [OsString::from("handoff-resolve")]);
+        }
+    }
 }
 
 /// True when only global flags and `-h` / `--help` follow the program name.
@@ -213,6 +240,62 @@ mod tests {
                 (argv(output), via_admin),
                 "{input}"
             );
+        }
+    }
+
+    #[test]
+    fn handoff_resolve_is_joined_with_positional_id() {
+        for (input, output, via_admin) in [
+            (
+                "engram handoff resolve 7",
+                "engram handoff-resolve --id 7",
+                false,
+            ),
+            (
+                "engram handoff resolve --id 7",
+                "engram handoff-resolve --id 7",
+                false,
+            ),
+            ("engram handoff resolve", "engram handoff-resolve", false),
+            (
+                "engram --root /r handoff resolve 7",
+                "engram --root /r handoff-resolve --id 7",
+                false,
+            ),
+            (
+                "engram admin handoff resolve 7",
+                "engram handoff-resolve --id 7",
+                true,
+            ),
+            (
+                "engram handoff resolve 7 --request-id u",
+                "engram handoff-resolve --id 7 --request-id u",
+                false,
+            ),
+            (
+                "engram handoff resolve -- 7",
+                "engram handoff-resolve -- 7",
+                false,
+            ),
+            (
+                "engram handoff resolve -x",
+                "engram handoff-resolve -x",
+                false,
+            ),
+        ] {
+            assert_eq!(
+                rewrite_argv(argv(input)),
+                (argv(output), via_admin),
+                "{input}"
+            );
+        }
+        for input in [
+            "engram --root -- handoff resolve 7",
+            "engram handoff --story resolve",
+            "engram handoff resolver 7",
+            "engram help handoff resolve",
+        ] {
+            assert_eq!(rewrite_argv(argv(input)), (argv(input), false), "{input}");
         }
     }
 

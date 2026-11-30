@@ -435,6 +435,16 @@ pub(super) enum Command {
     /// Save a bounded structured session handoff for clean-session resume (flags or --stdin JSON).
     #[command(name = "handoff-save", alias = "handoff_save", hide = true)]
     HandoffSave(Box<CliHandoffSaveArgs>),
+    /// Close one open session handoff by id (idempotent; `handoff resolve ID` rewrites here).
+    #[command(name = "handoff-resolve", alias = "handoff_resolve", hide = true)]
+    HandoffResolve {
+        /// Handoff ID to resolve (decimal string, 1..=20 digits).
+        #[arg(long, value_name = "ID")]
+        id: String,
+        /// Optional idempotency UUIDv4 (auto-generated when omitted).
+        #[arg(long)]
+        request_id: Option<String>,
+    },
     // --- Operator-only CLI commands (never exposed as MCP tools) ---
     /// Initialize project ledger and register trusted worktree root.
     #[command(hide = true)]
