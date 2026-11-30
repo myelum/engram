@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use rusqlite::Connection;
 
 use crate::contract::{
-    ClaimListItem, DomainError, ErrorCode, EvidenceFreshness, InspectMemoryItem, InspectTicketItem,
-    InspectView, InspectedItem, StoryLiveClaim, TicketKind, TicketNeighbor, format_utc_timestamp,
+    ClaimListItem, DomainError, ErrorCode, EvidenceFreshness, EvidenceProbe, EvidenceRef,
+    InspectEvidenceItem, InspectMemoryItem, InspectTicketItem, InspectView, InspectedItem,
+    Predicate, PredicateStatus, StoryLiveClaim, TicketKind, TicketNeighbor, format_utc_timestamp,
 };
 use crate::core::activity::compute_claim_state;
 use crate::store::activity_store::load_claim_head_tx;
@@ -17,15 +18,17 @@ use crate::store::ledger_sets::{
 };
 
 /// Loads and formats a single memory revision for `inspect`, optionally verifying evidence.
-pub(crate) fn inspect_memory_item<F>(
+pub(crate) fn inspect_memory_item<F, P>(
     conn: &Connection,
     snap: &SnapshotHeader,
     id: &str,
     verify_evidence: bool,
-    verify_evidence_fn: &mut F,
+    evidence_fn: &mut F,
+    predicate_fn: &mut P,
 ) -> Result<InspectedItem, DomainError>
 where
-    F: FnMut(&str, &str) -> EvidenceFreshness,
+    F: FnMut(&EvidenceRef) -> EvidenceProbe,
+    P: FnMut(&Predicate) -> PredicateStatus,
 {
     let (active_map, _) = load_id_set_map(conn, IdSetKind::ActiveMemory, &snap.active_memory_set)?;
     let (archived_map, _) =
@@ -36,10 +39,14 @@ where
         .copied()
         .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "memory not found in snapshot"))?;
     let m = load_memory_rev(conn, &rev)?;
-    let evidence_status = if verify_evidence {
-        m.evidence
-            .as_ref()
-            .map(|ev| verify_evidence_fn(&ev.path, &ev.blob))
+    let probe = if verify_evidence {
+        m.evidence.as_ref().map(&mut *evidence_fn)
+    } else {
+        None
+    };
+    let extra_evidence = probe_extra_evidence(&m.extra_evidence, verify_evidence, evidence_fn);
+    let predicate_status = if verify_evidence {
+        m.predicate.as_ref().map(predicate_fn)
     } else {
         None
     };
@@ -55,10 +62,43 @@ where
         verification_status: m.verification_status,
         story: m.story,
         evidence: m.evidence,
-        evidence_status,
+        evidence_status: probe.map(|p| p.freshness),
         supersedes: m.supersedes,
         contradicts: m.contradicts,
+        title: m.title,
+        extra_evidence,
+        relocated_to: probe.and_then(|p| p.relocated_to),
+        predicate_status,
     }))
+}
+
+/// Formats stored extra evidence pointers, probing each live only under `verifyEvidence`.
+fn probe_extra_evidence<F>(
+    extra: &[EvidenceRef],
+    verify_evidence: bool,
+    evidence_fn: &mut F,
+) -> Vec<InspectEvidenceItem>
+where
+    F: FnMut(&EvidenceRef) -> EvidenceProbe,
+{
+    extra
+        .iter()
+        .map(|ev| {
+            let status = if verify_evidence {
+                evidence_fn(ev).freshness
+            } else {
+                EvidenceFreshness::Unknown
+            };
+            InspectEvidenceItem {
+                path: ev.path.clone(),
+                symbol: ev.symbol.clone(),
+                blob: ev.blob.clone(),
+                first_line: ev.first_line,
+                last_line: ev.last_line,
+                status,
+            }
+        })
+        .collect()
 }
 
 /// Loads and formats a ticket revision for `inspect`, expanding aggregated `view:"story"` extras.

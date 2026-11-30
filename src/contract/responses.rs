@@ -12,6 +12,7 @@ pub use crate::contract::responses_resume::{
     ResumeBaseline, ResumeCheckStatus, ResumeData, ResumeFileStatus, ResumeMemoryItem,
     ResumeOmitted, ResumeStory, ScopedRuleItem, TrackedFileRef,
 };
+use crate::contract::responses_v16::PredicateStatus;
 use crate::contract::types::{
     EvidenceRef, MemoryKind, StoryStatus, TicketKind, VerificationStatus,
 };
@@ -86,6 +87,12 @@ pub struct MemorySearchItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub story: Option<String>,
     pub verification_status: VerificationStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub draft: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub expired: bool,
 }
 
 /// Response payload for `memory_search`.
@@ -346,9 +353,41 @@ pub struct DiffData {
 #[serde(rename_all = "snake_case")]
 pub enum EvidenceFreshness {
     Matching,
+    Relocated,
     Changed,
     Missing,
     Unknown,
+}
+
+/// Live evidence probe result handed from the source layer to ledger reads (not a wire payload).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EvidenceProbe {
+    pub freshness: EvidenceFreshness,
+    pub relocated_to: Option<(u32, u32)>,
+}
+
+impl From<EvidenceFreshness> for EvidenceProbe {
+    fn from(freshness: EvidenceFreshness) -> Self {
+        Self {
+            freshness,
+            relocated_to: None,
+        }
+    }
+}
+
+/// One stored extra evidence pointer with its live status on `inspect`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectEvidenceItem {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    pub blob: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_line: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_line: Option<u32>,
+    pub status: EvidenceFreshness,
 }
 
 /// Detailed inspected memory item.
@@ -374,6 +413,14 @@ pub struct InspectMemoryItem {
     pub supersedes: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub contradicts: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extra_evidence: Vec<InspectEvidenceItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relocated_to: Option<(u32, u32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub predicate_status: Option<PredicateStatus>,
 }
 
 /// Live claim overlay for `inspect(view:"story")` at HEAD.

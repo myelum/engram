@@ -160,7 +160,7 @@ fn classify_file_freshness(
     reasons: &mut Vec<String>,
 ) {
     match freshness {
-        EvidenceFreshness::Matching => {}
+        EvidenceFreshness::Matching | EvidenceFreshness::Relocated => {}
         EvidenceFreshness::Changed => {
             *needs_recheck = true;
             reasons.push(format!("file changed: {path}"));
@@ -365,6 +365,29 @@ mod tests {
             path: "crates/navo-fs/src/durable_replace.rs".to_owned(),
             expected_blob: "sha1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
             freshness: EvidenceFreshness::Matching,
+        }];
+        let checks = vec![check(
+            "ntfs-ads-check",
+            CheckOutcome::Pass,
+            &["crates/navo-fs/src/durable_replace.rs"],
+        )];
+        let res = evaluate_resume_checks(
+            Some("1111111111111111111111111111111111111111"),
+            Some("2222222222222222222222222222222222222222"),
+            &files,
+            &checks,
+            &[],
+        );
+        assert_eq!(res[0].status, DriftStatus::Matching);
+        assert!(res[0].reasons.is_empty());
+    }
+
+    #[test]
+    fn relocated_tracked_file_stays_matching() {
+        let files = vec![ResumeFileStatus {
+            path: "crates/navo-fs/src/durable_replace.rs".to_owned(),
+            expected_blob: "sha1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+            freshness: EvidenceFreshness::Relocated,
         }];
         let checks = vec![check(
             "ntfs-ads-check",

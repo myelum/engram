@@ -24,6 +24,7 @@ impl LedgerStore {
     pub fn memory_search(
         &mut self,
         args: &MemorySearchArgs,
+        now_secs: i64,
         budget: EffectiveBudget,
     ) -> Result<String, DomainError> {
         let limit = validate_limit(args.limit)?;
@@ -53,7 +54,7 @@ impl LedgerStore {
             None,
         )?;
 
-        let pairs = rank_memory_search_matches(&tx, &snap, args, after_key.as_deref())?;
+        let pairs = rank_memory_search_matches(&tx, &snap, args, now_secs, after_key.as_deref())?;
         pack_paged_list(
             pairs,
             limit,
@@ -135,6 +136,7 @@ fn rank_memory_search_matches(
     conn: &Connection,
     snap: &SnapshotHeader,
     args: &MemorySearchArgs,
+    now_secs: i64,
     after_key: Option<&str>,
 ) -> Result<Vec<(String, MemorySearchItem)>, DomainError> {
     let (set_kind, set_root) = match args.status {
@@ -173,6 +175,9 @@ fn rank_memory_search_matches(
                 text: m.text,
                 story: m.story,
                 verification_status: m.verification_status,
+                title: m.title,
+                draft: m.draft,
+                expired: m.expires_at.is_some_and(|exp| now_secs >= exp),
             },
         ));
     }

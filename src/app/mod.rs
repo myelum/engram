@@ -14,8 +14,8 @@ use std::sync::Arc;
 use jiff::Timestamp;
 
 use crate::contract::{
-    CanonicalValue, DomainError, EffectiveBudget, ErrorCode, OperationV1, RequestV1, canonical_obj,
-    fixed_budget_floor_error, format_error_envelope, resolve_budget,
+    CanonicalValue, DomainError, EffectiveBudget, ErrorCode, OperationV1, PredicateStatus,
+    RequestV1, canonical_obj, fixed_budget_floor_error, format_error_envelope, resolve_budget,
 };
 use crate::core::ledger::{
     hash_commit_request, hash_domain, hash_handoff_save_request, hash_rollback_request,
@@ -248,7 +248,7 @@ impl AppDispatcher {
         })?;
         match op {
             OperationV1::Boot(a) => ledger.boot(&a, now_fn(), budget),
-            OperationV1::MemorySearch(a) => ledger.memory_search(&a, budget),
+            OperationV1::MemorySearch(a) => ledger.memory_search(&a, now_fn(), budget),
             OperationV1::Decay(a) => ledger.decay(&a, now_fn(), budget),
             OperationV1::Ready(a) => ledger.ready(&a, budget),
             OperationV1::Commit(a) => ledger.commit(&a, &now_fn, budget),
@@ -262,7 +262,13 @@ impl AppDispatcher {
             OperationV1::Activity(a) => ledger.activity(&a, budget),
             OperationV1::Inspect(a) => {
                 let source = &self.source;
-                ledger.inspect(&a, now_fn(), budget, |p, b| source.verify_evidence(p, b))
+                ledger.inspect(
+                    &a,
+                    now_fn(),
+                    budget,
+                    |ev| source.verify_evidence(&ev.path, &ev.blob).into(),
+                    |_| PredicateStatus::Unknown,
+                )
             }
             OperationV1::Handoff(a) => ledger.handoff(&a, budget),
             OperationV1::HandoffSave(a) => {
