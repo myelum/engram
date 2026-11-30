@@ -160,7 +160,8 @@ pub(crate) fn evidence_canonical(e: &EvidenceRef) -> CanonicalValue {
     obj
 }
 
-fn predicate_canonical(p: &Predicate) -> CanonicalValue {
+/// Canonical predicate object shared by rev preimages and request digests.
+pub(crate) fn predicate_canonical(p: &Predicate) -> CanonicalValue {
     let mut obj = canonical_obj([
         ("path", CanonicalValue::String(p.path.clone())),
         ("type", CanonicalValue::String(p.kind.as_str().to_owned())),
