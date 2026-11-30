@@ -19,6 +19,10 @@ pub use crate::source::policy::{
 };
 #[cfg(not(unix))]
 use crate::store::path_fs_identity;
+#[cfg(unix)]
+use crate::store::roots::GIT_ENTRY;
+#[cfg(not(unix))]
+use crate::store::roots::has_git_entry;
 
 /// Hard file input cap for L2 hashing and tree-sitter parsing (1 MiB).
 pub const MAX_SOURCE_FILE_BYTES: u64 = 1_048_576;
@@ -454,6 +458,11 @@ fn walk_to_parent_unix(
             Mode::empty(),
         )
         .map_err(map_errno_to_skip)?;
+        // A nested `.git` entry marks another repo or worktree; any stat error also denies.
+        match statat(&cur_fd, GIT_ENTRY, AtFlags::SYMLINK_NOFOLLOW) {
+            Err(e) if e == rustix::io::Errno::NOENT => {}
+            _ => return Err(FileSkipReason::Denied),
+        }
     }
     Err(FileSkipReason::Denied)
 }
@@ -597,6 +606,9 @@ fn resolve_confined_fallback(
         let exact_name = recover_os_entry_name_path(&cur, comp)?;
         exact_parts.push(exact_name.clone());
         cur.push(exact_name);
+        if !is_last && has_git_entry(&cur) {
+            return Err(FileSkipReason::Denied);
+        }
     }
     Ok((cur, exact_parts.join("/")))
 }

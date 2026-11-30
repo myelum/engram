@@ -6,8 +6,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::time::{Duration, Instant};
 
-use ignore::WalkBuilder;
-
 use crate::contract::{DomainError, SkippedCounts};
 use crate::source::git::{
     GitWorktreeInfo, compute_worktree_baseline, read_git_index_hints_for_git,
@@ -15,9 +13,10 @@ use crate::source::git::{
 pub use crate::source::indexing::can_stat_skip_bulk_file;
 use crate::source::parser::{PARSER_VERSION, extract_symbols};
 use crate::source::paths::{
-    EXCLUDED_DIRS, FileSkipReason, RepoIgnoreCache, RootHandle, SourceLanguage, VerifiedFileRead,
+    FileSkipReason, RepoIgnoreCache, RootHandle, SourceLanguage, VerifiedFileRead,
     is_excluded_relative_path, language_for_path, metadata_mtime_ns, read_confined_file,
 };
+use crate::source::walk::{NestedBoundaries, build_pruned_walker, walk_worktree_files};
 use crate::store::cache::{CachedFileRow, CachedSymbolRow, WorktreeCache};
 
 /// Maximum time reserved for pre-FTS dirty discovery inside the 50 ms service deadline.
@@ -300,7 +299,8 @@ fn visit_discovery_candidate(
 }
 
 /// Enumerates all eligible source files in a worktree in deterministic binary UTF-8 path order,
-/// respecting `.gitignore` and non-overridable exclusions (`ARCHITECTURE.md:150, 176`).
+/// respecting `.gitignore`, non-overridable exclusions and nested `.git` boundaries
+/// (`ARCHITECTURE.md:150, 176`).
 #[must_use]
 pub fn enumerate_eligible_files(
     root: &RootHandle,
@@ -321,8 +321,9 @@ pub fn enumerate_eligible_files_with_cache(
 ) -> Vec<(String, Option<String>)> {
     let mut merged: BTreeMap<String, Option<String>> = BTreeMap::new();
     if let Some(hints) = read_git_index_hints_for_git(root.path(), git) {
+        let mut nested = NestedBoundaries::new(root.path());
         for (path, hint) in hints {
-            if !ignore_cache.is_ignored(&path) {
+            if !ignore_cache.is_ignored(&path) && !nested.contains(&path) {
                 merged.insert(path, Some(hint.index_oid));
             }
         }
@@ -333,73 +334,6 @@ pub fn enumerate_eligible_files_with_cache(
         }
     }
     merged.into_iter().collect()
-}
-
-fn build_pruned_walker(
-    root: &std::path::Path,
-    git_common_dir: Option<&std::path::Path>,
-) -> WalkBuilder {
-    let mut walker = WalkBuilder::new(root);
-    walker
-        .hidden(false)
-        .follow_links(false)
-        .parents(false)
-        .require_git(false)
-        .git_ignore(true)
-        .git_global(false)
-        .git_exclude(true)
-        .sort_by_file_name(|a, b| a.as_encoded_bytes().cmp(b.as_encoded_bytes()))
-        .filter_entry(|entry| {
-            if entry.depth() == 0 {
-                return true;
-            }
-            if entry.file_type().is_some_and(|ft| ft.is_dir())
-                && let Some(name) = entry.file_name().to_str()
-                && EXCLUDED_DIRS.contains(&name)
-            {
-                return false;
-            }
-            true
-        });
-    if let Some(common) = git_common_dir {
-        let exclude = common.join("info").join("exclude");
-        if let Ok(meta) = fs::symlink_metadata(&exclude)
-            && !meta.file_type().is_symlink()
-            && meta.is_file()
-        {
-            walker.add_ignore(&exclude);
-        }
-    }
-    walker
-}
-
-fn walk_worktree_files(
-    root: &std::path::Path,
-    git_common_dir: Option<&std::path::Path>,
-) -> Vec<String> {
-    let walker = build_pruned_walker(root, git_common_dir);
-    let mut paths = Vec::new();
-    for entry in walker.build().flatten() {
-        let Some(ft) = entry.file_type() else {
-            continue;
-        };
-        if !ft.is_file() {
-            continue;
-        }
-        let Ok(rel) = entry.path().strip_prefix(root) else {
-            continue;
-        };
-        let Some(rel_str) = rel.to_str() else {
-            continue;
-        };
-        let normalized = rel_str.replace('\\', "/");
-        if language_for_path(&normalized).is_none() || is_excluded_relative_path(&normalized) {
-            continue;
-        }
-        paths.push(normalized);
-    }
-    paths.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
-    paths
 }
 
 /// Probes whether `rel_path` needs refresh; returns `Some(estimated_bytes)` if dirty/deleted, else `None`.
