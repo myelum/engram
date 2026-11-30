@@ -127,6 +127,16 @@ Two real Rust bugs (SQLite internal table filter + 64 KiB UTF-8 char-boundary tr
 - **Indexing & command latency (`v1.4.0`):** `5.88 s` first index (empty cache), `0.47 s` median repeat index (unchanged checkout), `31.0 ms` median `engram brief --story ID`.
 - **Honest scope note:** On static read-only tasks with no drift (original `v1.0` baseline: `14,812` handoff vs `25,060` Engram vs `230,617` scratch), a fresh written handoff can still be cheaper. On end-to-end coding, written handoffs passed `10/10` (at +12% to +122% higher token cost), Engram v1.4 passed `9/10` (1 timeout on Qwen 4 UTF-8), and starting from scratch passed `7/10` (3 timeouts).
 
+### 3. `v1.4.0` → `v1.5.0` (192 isolated runs, DeepSeek v4.1 Flash + Qwen 4 Max, 2026-11-30)
+
+| Task type (median prompt tokens · passes) | Start from scratch | Written handoff | `v1.4.0` | `v1.5.0` |
+| --- | ---: | ---: | ---: | ---: |
+| Resume a task | 22.7k · 16/18 | 22.8k · 17/18 | 13.7k · 17/18 | **11.3k · 18/18** |
+| Find code | 15.8k · 24/24 | n/a | 65.1k · 24/24 | **13.2k · 24/24** |
+| Fix a bug | 347k · 11/12 | 252k · 10/12 | 201k · 12/12 | 195k · 10/12 |
+
+`v1.5.0` mostly fixes code search: 4.9× fewer tokens than `v1.4.0`, about even with plain search. Bug fixing did not improve; every failure there was a 240 s timeout. Details and limits: [§11 of the report](docs/BENCHMARK-REPORT.md).
+
 Explore both interactive suites (read-only + end-to-end coding) and Pareto frontiers at [engram.erzago.duckdns.org/#benchmarks](https://engram.erzago.duckdns.org/#benchmarks) or read the complete logs in [docs/BENCHMARK-REPORT.md](docs/BENCHMARK-REPORT.md).
 
 ---
@@ -169,7 +179,7 @@ codex mcp add engram -- engram mcp --allow-cache-refresh
 
 What started as a weekend experiment to stop agents from forgetting yesterday’s decisions is now our daily memory layer:
 
-- **Shipped (`v1.0` → `v1.5`):** Merkle-verified SQLite ledger, cooling boot packets, fenced multi-agent leases, `gix` + `tree-sitter` live symbol index, `engram resume` drift & check staleness, path-scoped invariants (`scopePaths`), `engram brief` subagent packets, MCP that works with current clients, a session-start context hook, sub-word symbol search, and a live telemetry showcase.
+- **Shipped (`v1.0` → `v1.5`):** Merkle-verified SQLite ledger, cooling boot packets, fenced multi-agent leases, `gix` + `tree-sitter` live symbol index, `engram resume` drift & check staleness, path-scoped invariants (`scopePaths`), `engram brief` subagent packets, MCP that works with current clients, a session-start context hook, Claude Code handoffs saved as checkpoints, sub-word symbol search, reads from a read-only data directory, and a live telemetry showcase.
 - **Next (`v1.6+`):**
   - **Explicit cross-repo links** — declare concrete contracts between repositories (*"this client depends on that API schema"*) while keeping each repo’s ledger and permissions independent.
   - **Executable proof hooks** — tie verification records directly to commands, exit codes, and platform matrices (`Linux pass, Windows untested`) so stale checks surface automatically.

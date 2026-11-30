@@ -363,3 +363,53 @@ After each agent exited, the benchmark harness independently ran:
 
 
 
+
+## 11. Engram 1.5.0 vs 1.4.0: Isolated Benchmark (192 Runs, 2026-11-30)
+
+**Setup.** Pi 1.7.0 with DeepSeek v4.1 Flash and Qwen 4 Max (thinking `max`), on a pinned clone of a multi-crate Rust workspace.
+Four arms: `scratch` (no memory), `handoff` (a written note), `engram-1.4.0`, `engram-1.5.0` (built from `3fd7994`).
+Three suites, three repeats each: `resume` (3 tasks, strict grader, 120 s), `discovery` (4 tasks, correct file and line range, 120 s, no handoff arm) and `coding` (2 bugs, four-part gate, 240 s).
+
+**Isolation.** Every run saw only a fresh clone (restored before each run), an empty home, its own arm's binary and its own ledger. Coding runs were graded inside an offline sandbox.
+
+### 11.1 Overall medians (both models)
+
+| Suite | Arm | Pass | Prompt tokens | Tool calls | Wall |
+| --- | --- | ---: | ---: | ---: | ---: |
+| resume | scratch | 16/18 | 22,688 | 9 | 22.8 s |
+| resume | handoff | 17/18 | 22,848 | 7 | 20.1 s |
+| resume | engram 1.4.0 | 17/18 | 13,712 | 5 | 18.4 s |
+| resume | **engram 1.5.0** | **18/18** | **11,278** | 5 | 14.8 s |
+| discovery | scratch | 24/24 | 15,805 | 4.5 | 12.1 s |
+| discovery | engram 1.4.0 | 24/24 | 65,144 | 13.5 | 36.1 s |
+| discovery | **engram 1.5.0** | 24/24 | **13,238** | 6 | 12.3 s |
+| coding | scratch | 11/12 | 346,631 | 25 | 161.1 s |
+| coding | handoff | 10/12 | 252,349 | 23.5 | 131.8 s |
+| coding | engram 1.4.0 | **12/12** | 200,681 | 18.5 | 131.4 s |
+| coding | engram 1.5.0 | 10/12 | 194,737 | 17 | 117.3 s |
+
+### 11.2 By model (median prompt tokens, passes)
+
+| Suite · model | scratch | handoff | engram 1.4.0 | engram 1.5.0 |
+| --- | ---: | ---: | ---: | ---: |
+| resume · DeepSeek | 51,679 (7/9) | 38,125 (8/9) | 23,817 (8/9) | 14,102 (9/9) |
+| resume · Qwen | 16,520 (9/9) | 14,152 (9/9) | 9,146 (9/9) | 5,908 (9/9) |
+| discovery · DeepSeek | 22,087 (12/12) | n/a | 52,154 (12/12) | 17,851 (12/12) |
+| discovery · Qwen | 9,567 (12/12) | n/a | 66,582 (12/12) | 10,652 (12/12) |
+| coding · DeepSeek | 314,590 (6/6) | 220,413 (6/6) | 150,578 (6/6) | 152,534 (5/6) |
+| coding · Qwen | 385,441 (5/6) | 252,349 (4/6) | 256,310 (6/6) | 215,694 (5/6) |
+
+### 11.3 What the numbers show
+
+- **Resume:** 1.5.0 passed 18/18 and used about half the prompt tokens of both the written handoff and a fresh start.
+- **Discovery:** 1.5.0 used 4.9x fewer prompt tokens than 1.4.0 and was 2.9x faster. 1.4.0 was clearly worse than plain search here. Against plain search, 1.5.0 is mixed: fewer tokens with DeepSeek, slightly more with Qwen.
+- **Coding:** no pass-rate gain. 1.4.0 passed 12/12 and 1.5.0 10/12. All five coding failures (1.5.0: 2, handoff: 2, scratch: 1) were 240 s timeouts on the UTF-8 truncation bug with no code change. 1.5.0 used about the same tokens as 1.4.0, 23% fewer than the handoff note and 44% fewer than a fresh start.
+- **CLI frictions** (failed calls by agents): `outline` without `--path` (32 times in resume), `recall` with `--path` but no `--query` (10), `recall --story` (4). These are candidates for 1.6.
+
+### 11.4 Limits
+
+- Small samples: 6 to 12 runs per model, suite and arm. One machine, varying load.
+- The coding time limit is tight for Qwen (median wall time 154 to 217 s).
+- Only Pi was measured. Claude Code and Antigravity runs, Windows and macOS are untested.
+- The benchmarked 1.5.0 binary predates the read-only data directory fixes. These runs used writable ledgers, so the fixes do not apply to them.
+- An earlier 144-run pass without sandboxing is superseded and not used: 6 of its 36 `scratch` and `handoff` resume runs read files outside their clone.
