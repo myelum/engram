@@ -116,6 +116,13 @@ impl SourceEngine {
                 "source changed during anchor resolution; retry",
             ));
         }
+        // A file that does not parse yields no symbols: say so, not "symbol not found".
+        if skipped.parse_error > 0 {
+            return Err(DomainError::new(
+                ErrorCode::InvalidInput,
+                format!("anchor file {} has a syntax error", read.path_key),
+            ));
+        }
         select_anchor_span(&read, symbol, line, &symbols, &live_blob)
     }
 }
