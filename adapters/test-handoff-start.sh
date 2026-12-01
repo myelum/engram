@@ -418,21 +418,29 @@ test_pi_keeps_15_layout_with_handoff_start_exported() {
   mkdir -p "$tmp/pi-ext"
   ln -sf "$script_dir/pi/engram-context.ts" "$link"
   cat >"$harness" <<'EOF'
-type Handler = (event: unknown, ctx: unknown) => unknown;
+type Result = { message?: { customType: string; content: string; display: boolean } };
+type Handler = (event: unknown, ctx: unknown) => Result | undefined | Promise<Result | undefined>;
 const [cwd, modPath] = process.argv.slice(2);
 const handlers = new Map<string, Handler[]>();
 const pi = { on: (e: string, fn: Handler) => handlers.set(e, [...(handlers.get(e) ?? []), fn]) };
 const emit = async (e: string) => {
-  let out: unknown;
-  const ctx = { cwd, sessionManager: { getBranch: () => [] } };
-  for (const fn of handlers.get(e) ?? []) out = (await fn({ reason: "startup" }, ctx)) ?? out;
-  return out as { message?: { customType: string; content: string; display: boolean } } | undefined;
+  const out: Result[] = [];
+  const ctx = { cwd, sessionManager: { getBranch: () => [], getSessionId: () => "pi-handoff-test" } };
+  for (const fn of handlers.get(e) ?? []) {
+    const result = await fn({ reason: "startup" }, ctx);
+    if (result) out.push(result);
+  }
+  return out;
 };
 const { default: ext } = await import(modPath);
 ext(pi as never);
 await emit("session_start");
-const res = await emit("before_agent_start");
-const text = res?.message?.content ?? "";
+const [boot, handoff] = await emit("before_agent_start");
+const text = boot?.message?.content ?? "";
+if (handoff?.message?.customType !== "engram-handoff-start" ||
+    !handoff.message.content.startsWith("Engram latest handoff ")) {
+  throw new Error("Pi did not inject a separate whole-handoff block");
+}
 if (!text.includes("Latest handoff ") || !text.includes("  Summary:") || !text.includes("  Next steps:")) {
   throw new Error("Pi lost 1.5 handoff layout when ENGRAM_HANDOFF_START=on: " + text);
 }
