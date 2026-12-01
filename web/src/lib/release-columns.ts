@@ -62,11 +62,11 @@ function olderColumn(folded: readonly Engraved[]): ReleaseColumn {
 
 /**
  * The row, oldest first whatever order the list is in: at most `OWN_COLUMNS` shipped columns,
- * then the planned release.
+ * then the planned release if one is announced.
  */
 export function releaseColumns(
   releases: readonly Release[],
-  planned: PlannedRelease,
+  planned: PlannedRelease | undefined,
 ): readonly ReleaseColumn[] {
   const all = engrave(releases.toSorted(byVersion));
   // The older column takes one of the places, so one release fewer keeps its own.
@@ -74,7 +74,7 @@ export function releaseColumns(
   return [
     ...(folded > 0 ? [olderColumn(all.slice(0, folded))] : []),
     ...all.slice(folded).map((entry): ReleaseColumn => ({ kind: "release", ...entry })),
-    { kind: "planned", planned },
+    ...(planned ? [{ kind: "planned", planned } as const] : []),
   ];
 }
 

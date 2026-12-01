@@ -1,0 +1,48 @@
+/* How-it-works steps. */
+
+.steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 28px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.steps li {
+  min-width: 0;
+}
+.art {
+  height: 128px;
+  display: flex;
+  align-items: center;
+  margin-bottom: 14px;
+}
+.art > canvas {
+  width: 128px;
+  height: 128px;
+}
+.pair {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pair canvas {
+  width: 60px;
+  height: 60px;
+}
+.pair span {
+  font: 300 2rem / 1 var(--display);
+  color: var(--warn);
+}
+.steps p {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 0.93rem;
+}
+.steps code {
+  display: block;
+  margin-top: 10px;
+  font-size: 0.76rem;
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}
