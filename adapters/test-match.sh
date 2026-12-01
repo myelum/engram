@@ -368,6 +368,18 @@ test_logs_one_line_per_run() {
     >/dev/null || fail "empty log line: $(tail -n 1 "$log")"
 }
 
+# An engram that ignores TERM is killed, so it cannot hold the hook. The cwd has no `.git`, so the
+# hook first asks `engram status` for the root.
+test_term_ignoring_engram_cannot_outlast_the_hook() {
+  local start out
+  printf '%s\n' '#!/usr/bin/env bash' "trap '' TERM" 'exec sleep 20' >"$tmp/stubborn"
+  chmod +x "$tmp/stubborn"
+  start="$SECONDS"
+  out="$(ENGRAM_BIN="$tmp/stubborn" hook s-stubborn "$REPO/src" "$REPO/src/a.rs")"
+  expect_empty "$out" "stubborn status"
+  ((SECONDS - start <= 10)) || fail "TERM-ignoring status held the hook $((SECONDS - start))s"
+}
+
 main() {
   command -v jq >/dev/null || fail "jq missing"
   make_stub
@@ -386,6 +398,7 @@ main() {
   test_paths_are_rebased_on_the_registered_root
   test_lib_runs_as_a_command
   test_logs_one_line_per_run
+  test_term_ignoring_engram_cannot_outlast_the_hook
   printf 'PASS: match hook checks passed\n'
 }
 

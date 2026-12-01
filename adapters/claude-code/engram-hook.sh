@@ -4,7 +4,12 @@
 # unless ENGRAM_AUTO_CHECKPOINT=off. Never injects model context, never guesses story IDs.
 set -euo pipefail
 
+# Deadline of one claim or heartbeat; one that ignores TERM is killed after the grace.
+readonly REQUEST_TIMEOUT_SECS=5
+readonly REQUEST_KILL_AFTER_SECS=0.5
 readonly CHECKPOINT_TIMEOUT_SECS=5
+# A checkpoint that ignores TERM is killed this much later.
+readonly CHECKPOINT_KILL_AFTER_SECS=0.5
 # TERM then KILL for the release attempts; with the 1 s lock wait, release takes at most 3 s.
 readonly RELEASE_TIMEOUT_SECS=1.5
 readonly RELEASE_KILL_AFTER_SECS=0.5
@@ -63,7 +68,8 @@ auto_checkpoint() {
   args=(--root "$root" handoff save --auto "--session=$SESSION_ID")
   [ -z "${ENGRAM_STORY-}" ] || args+=("--story=$ENGRAM_STORY")
   out="$(ENGRAM_SESSION="$SESSION_ID" ENGRAM_HARNESS=claude-code \
-    timeout "$CHECKPOINT_TIMEOUT_SECS" "$ENGRAM_BIN" "${args[@]}" 2>/dev/null </dev/null)" || rc=$?
+    timeout -k "$CHECKPOINT_KILL_AFTER_SECS" "$CHECKPOINT_TIMEOUT_SECS" "$ENGRAM_BIN" "${args[@]}" \
+    2>/dev/null </dev/null)" || rc=$?
   if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
     LOG_REASON="timeout"
   elif ! jq -e '.ok == true' <<<"$out" >/dev/null 2>&1; then
@@ -132,6 +138,17 @@ run_engram_req() {
   printf '%s' "$req_json" | "$ENGRAM_BIN" --root "$ROOT_DIR" request 2>/dev/null || true
 }
 
+# `run_engram_req` under its own deadline, for claim and heartbeat; unbounded without `timeout`.
+# Release must not use it: a nested `timeout` would leave release_fence's process group.
+run_bounded_req() {
+  if ! command -v timeout >/dev/null 2>&1; then
+    run_engram_req "$1"
+    return 0
+  fi
+  printf '%s' "$1" | timeout -k "$REQUEST_KILL_AFTER_SECS" "$REQUEST_TIMEOUT_SECS" \
+    "$ENGRAM_BIN" --root "$ROOT_DIR" request 2>/dev/null || true
+}
+
 do_heartbeat() {
   local state="$1"
   local now="$2"
@@ -166,7 +183,7 @@ do_heartbeat() {
   req="$(jq -cn --arg st "$STORY" --arg cid "$claim_id" --arg r "$run_id" \
     --argjson seq "$send_seq" --arg m "$send_model" \
     '{v:1,op:"heartbeat",args:{story:$st,claimId:$cid,run:$r,beatSeq:$seq,model:$m}}')"
-  resp="$(run_engram_req "$req")"
+  resp="$(run_bounded_req "$req")"
   ok="$(printf '%s' "$resp" | jq -r '.ok // false' 2>/dev/null || echo false)"
   if [ "$ok" = "true" ]; then
     state="$(printf '%s' "$state" | jq -c --argjson seq "$send_seq" --argjson t "$now" --arg m "$send_model" \
@@ -250,7 +267,7 @@ handle_event() {
         req="$(jq -cn --arg st "$STORY" --arg rid "$req_id" --arg r "$run_id" \
           --arg t "$turn_id" --arg s "$SESSION_ID" --arg m "$MODEL_VAL" \
           '{v:1,op:"claim",args:{story:$st,requestId:$rid,run:$r,turn:$t,session:$s,harness:"claude",model:$m,leaseMode:"event"}}')"
-        resp="$(run_engram_req "$req")"
+        resp="$(run_bounded_req "$req")"
         if [ "$(printf '%s' "$resp" | jq -r '.ok // false' 2>/dev/null || echo false)" = "true" ]; then
           new_cid="$(printf '%s' "$resp" | jq -r '.data.claimId')"
           state="$(printf '%s' "$state" | jq -c --arg cid "$new_cid" --argjson t "$now" \
