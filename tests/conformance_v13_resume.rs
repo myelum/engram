@@ -1,6 +1,13 @@
 //! End-to-end conformance tests for `engram resume --story ID`, handoff baselines,
 //! live worktree drift detection, dependency diffs, legacy handoffs, and read-only MCP `engram_resume`.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "integration test helpers may panic on failure"
+)]
+
 use std::fs;
 use std::io::Write;
 use std::path::Path;

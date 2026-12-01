@@ -1,6 +1,11 @@
 //! v1.6 CLI shape (FD6): agent verbs, the `engram admin` namespace, and hidden 1.5 spellings
 //! that must keep byte-identical output.
 
+#![allow(
+    clippy::expect_used,
+    reason = "integration test helpers may panic on failure"
+)]
+
 use std::fs;
 use std::io::Write;
 use std::path::Path;

@@ -2,6 +2,11 @@
 //! `details.allowed` and (where specified) `details.hint`, while code, message and exit
 //! code stay exactly as in 1.5.
 
+#![allow(
+    clippy::expect_used,
+    reason = "integration test helpers may panic on failure"
+)]
+
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};

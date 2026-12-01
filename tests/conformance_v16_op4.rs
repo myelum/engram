@@ -1,6 +1,11 @@
 //! v1.6 OP4 conformance: the opt-in command log (`ENGRAM_CMDLOG=on`) is off by default, content-free
 //! and never changes stdout, stderr or the exit code.
 
+#![allow(
+    clippy::expect_used,
+    reason = "integration test helpers may panic on failure"
+)]
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
