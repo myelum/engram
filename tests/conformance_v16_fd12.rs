@@ -1,4 +1,4 @@
-//! Conformance tests for FD12: v1.6 operation wire decoding, validation, and app stubs.
+//! Conformance tests for FD12: v1.6 operation wire decoding and validation.
 
 #![allow(
     clippy::unwrap_used,
@@ -45,17 +45,8 @@ fn run_cli(root: &Path, data: &Path, args: &[&str], stdin_bytes: Option<&[u8]>) 
     (parsed, code)
 }
 
-fn v16_op_fixtures() -> [(&'static str, Value, bool); 1] {
-    let rev_hex = "a".repeat(64);
-    [(
-        "match",
-        json!({ "path": "src/lib.rs", "exclude": [rev_hex] }),
-        false,
-    )]
-}
-
 #[test]
-fn v16_new_ops_decode_and_report_not_available() {
+fn v16_review_limit_is_validated_before_dispatch() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("proj");
     let data = tmp.path().join("data");
@@ -63,36 +54,6 @@ fn v16_new_ops_decode_and_report_not_available() {
 
     let (init_val, init_code) = run_cli(&root, &data, &["init"], None);
     assert_eq!(init_code, 0, "init failed: {init_val}");
-
-    for (op_name, args, is_write) in v16_op_fixtures() {
-        let req = json!({ "v": 1, "op": op_name, "args": args }).to_string();
-        let expected_msg = format!("{op_name} is not available in this build");
-
-        let (resp, code) = run_cli(&root, &data, &["request"], Some(req.as_bytes()));
-        assert_eq!(code, 2, "op={op_name} resp={resp}");
-        assert_eq!(resp["v"], 1, "op={op_name}");
-        assert_eq!(resp["ok"], false, "op={op_name}");
-        assert_eq!(resp["error"]["code"], "invalid_input", "op={op_name}");
-        assert_eq!(resp["error"]["message"], expected_msg, "op={op_name}");
-
-        let (ro_resp, ro_code) = run_cli(
-            &root,
-            &data,
-            &["--read-only", "request"],
-            Some(req.as_bytes()),
-        );
-        if is_write {
-            assert_ne!(ro_code, 0, "read-only write op={op_name}");
-            assert_eq!(
-                ro_resp["error"]["code"], "permission_denied",
-                "read-only write op={op_name} resp={ro_resp}"
-            );
-        } else {
-            assert_eq!(ro_code, 2, "read-only read op={op_name} resp={ro_resp}");
-            assert_eq!(ro_resp["error"]["code"], "invalid_input", "op={op_name}");
-            assert_eq!(ro_resp["error"]["message"], expected_msg, "op={op_name}");
-        }
-    }
 
     // Invalid review input is rejected at the wire boundary before dispatch (AW7 implemented it).
     let bad_review = json!({ "v": 1, "op": "review", "args": { "limit": 201 } }).to_string();
