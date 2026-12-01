@@ -202,9 +202,13 @@ pub(super) struct CliHandoffSaveArgs {
     #[arg(long)]
     pub(super) supersedes_id: Option<String>,
     /// Resolve the newest open handoff matching story, branch and session (v1.6).
-    #[arg(long, conflicts_with = "supersedes_id")]
+    #[arg(long, conflicts_with_all = ["supersedes_id", "stdin"])]
     pub(super) supersede_latest: bool,
     /// Prior session this checkpoint continues; widens --supersede-latest session matching (v1.6).
-    #[arg(long = "continues-session", value_name = "SESSION")]
+    #[arg(
+        long = "continues-session",
+        value_name = "SESSION",
+        conflicts_with = "stdin"
+    )]
     pub(super) continues_session: Option<String>,
 }

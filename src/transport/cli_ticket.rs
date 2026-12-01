@@ -36,9 +36,21 @@ pub(super) enum TicketCommand {
 pub(super) enum TicketRead {
     /// List actionable unblocked todo stories.
     Ready {
+        /// Snapshot SHA-256 hash (defaults to HEAD).
+        #[arg(long)]
+        snapshot: Option<String>,
+        /// Filter to stories under one epic ID.
+        #[arg(long)]
+        epic: Option<String>,
+        /// Dependency graph depth (0..=2).
+        #[arg(long)]
+        depth: Option<u8>,
         /// Maximum stories per page (1..=100).
         #[arg(long)]
         limit: Option<usize>,
+        /// Opaque continuation cursor from a prior page.
+        #[arg(long)]
+        cursor: Option<String>,
     },
     /// Show one ticket; a story comes with its dependencies, linked memories and live claim.
     Show {
@@ -122,9 +134,18 @@ impl TicketRead {
     /// The v1 operation this verb stands for.
     fn into_op(self) -> OperationV1 {
         match self {
-            Self::Ready { limit } => OperationV1::Ready(ReadyArgs {
+            Self::Ready {
+                snapshot,
+                epic,
+                depth,
                 limit,
-                ..ReadyArgs::default()
+                cursor,
+            } => OperationV1::Ready(ReadyArgs {
+                snapshot,
+                epic,
+                depth,
+                limit,
+                cursor,
             }),
             Self::Show { id } => inspect_ticket(id, None, InspectView::Story),
         }
@@ -273,7 +294,8 @@ fn run_write(
 }
 
 /// Commits at the HEAD `read_head` reports, with a fresh request id. `new` first refuses an id that
-/// this HEAD holds. If HEAD moved (nothing was written), all of it runs exactly once more.
+/// this HEAD holds, then a story that lacks flags. If HEAD moved (nothing was written), all of it
+/// runs exactly once more.
 fn commit_with_retry(
     dispatcher: &mut AppDispatcher,
     commit: &TicketCommit,
@@ -287,6 +309,7 @@ fn commit_with_retry(
         {
             return Ok(failed);
         }
+        require_story_flags(&commit.change)?;
         let req = validate_request(RequestV1 {
             v: WIRE_VERSION,
             op: OperationV1::Commit(CommitArgs {
@@ -307,6 +330,46 @@ fn commit_with_retry(
         return attempt(dispatcher);
     }
     Ok(first)
+}
+
+/// `new` names every flag a story lacks at once; the wire validator, whose messages `commit` keeps,
+/// stops at the first.
+fn require_story_flags(change: &ChangeOp) -> Result<(), DomainError> {
+    let ChangeOp::TicketPut {
+        kind: TicketKind::Story,
+        epic,
+        status,
+        priority,
+        owner,
+        acceptance,
+        ..
+    } = change
+    else {
+        return Ok(());
+    };
+    let missing: Vec<&str> = [
+        ("--epic", epic.is_none()),
+        ("--status", status.is_none()),
+        ("--priority", priority.is_none()),
+        (
+            "--owner",
+            *status == Some(StoryStatus::Doing) && owner.is_none(),
+        ),
+        (
+            "--acceptance",
+            *status == Some(StoryStatus::Done) && acceptance.is_none(),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(flag, is_missing)| is_missing.then_some(flag))
+    .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(DomainError::new(
+        ErrorCode::InvalidInput,
+        format!("a story needs {}", missing.join(", ")),
+    ))
 }
 
 /// `ticket.put` replaces a record, so `new` looks for `id` in snapshot `head`, which its commit
