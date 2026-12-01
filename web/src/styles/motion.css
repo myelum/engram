@@ -44,17 +44,3 @@
 .shelf[data-motion="go"] em {
   animation: fade 0.35s ease-out calc(var(--t) * 2.4s) backwards;
 }
-.plot svg.wait .pt,
-.plot svg.wait .front,
-.plot svg.wait .lab {
-  visibility: hidden;
-}
-.plot svg.play .pt {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: pop 0.45s cubic-bezier(0.3, 1.4, 0.5, 1) var(--delay, 0s) backwards;
-}
-.plot svg.play .front,
-.plot svg.play .lab {
-  animation: fade 0.5s ease-out 1.1s backwards;
-}

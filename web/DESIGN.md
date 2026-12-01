@@ -19,7 +19,7 @@ Engram verifies by bytes: same content, same hash. The page makes that visible.
 | Hero | Headline, the seal, the editable demo file and its verdict |
 | Figures | Three headline numbers against starting from scratch |
 | `#how` | A handoff in four steps, each with its seal |
-| `#results` | Task and model filters, takeaway, token squares, scatter, table, earlier releases, speed, losses, method |
+| `#results` | Task and model filters, the picked model's three answers and two charts, table, earlier releases, speed, losses, method |
 | `#trust` | Three guarantees and "How long a note can stay in the briefing" |
 | `#install` | Four commands, harnesses, what is new |
 | Footer | One engraved band per release |
@@ -54,7 +54,7 @@ and `public/theme-init.js` applies it before first paint. `index.html`, `theme.t
 - On load the hero seal is engraved. Its layers then turn slowly and lean towards a mouse.
 - After 4.2 s the demo file changes once, unless the reader has already touched it.
 - Each other block plays once, when first seen: counted numbers, engraved step seals, token
-  squares, scatter points, release bars, the briefing bars and the footer disc.
+  squares, release bars, the briefing bars and the footer disc.
 - Nothing flashes. Large areas never switch quickly between bright and dark.
 - `prefers-reduced-motion`: everything is drawn at rest, and the demo waits for the reader.
 
@@ -65,8 +65,8 @@ and `public/theme-init.js` applies it before first paint. `index.html`, `theme.t
 - The round before is `lib/release-benchmark-data.ts` (checked against the report by its test);
   the earlier setup is `lib/benchmark-data.ts`. `lib/rounds.ts` joins the two rounds.
 - Numbers written into `index.html` are checked against the data by `page.test.ts`; the briefing
-  times come from `lib/heat-model.ts`. The takeaway, verdicts and most losses are written from the
-  data (`results/reading.ts`), so they cannot drift.
+  times come from `lib/heat-model.ts`. The answers and most losses are written from the data
+  (`results/reading.ts`), so they cannot drift.
 - Rounds never mix: each model is compared only with its own runs, in its own round.
 - A task's baseline is a fresh start; for Hand over it is the notes file the first agent leaves.
 - Medians include failed and timed-out runs. A round that is still running says how far it is.
@@ -75,17 +75,14 @@ and `public/theme-init.js` applies it before first paint. `index.html`, `theme.t
 
 ## Charts
 
-- Left: the picked model's setups as squares. Twenty squares are what the baseline reads. They
-  fill at one pace, so the cheapest setup stops first.
-- Right: every model's newest engram (filled) and written handoff (outline) as shares of its own
-  baseline, prompt tokens across and wall time up, log axes. Circle is the current round, diamond
-  the one before. Lower left is better; the shaded corner says so.
-- The picked model is larger, named first, and a dashed line joins its handoff to its engram.
-- Points are buttons: a click, Enter or Space picks the model, and focus stays on the point.
-- A name is drawn only where it touches its own point and covers no other. The picked model is
-  always named; picking any other point names it.
-- Colour is never the only signal: shape marks the round, fill the setup, words the model.
-- Every chart has a table or states its values as text.
+- Everything under the filters is about one model and one task. Models never share a chart.
+- Each model button carries its number: tokens read with engram against its own baseline.
+- Three answers come first, in plain words: tokens read, time taken, runs passed. Green is
+  better and amber worse; the words "less" and "more" say it too.
+- Then two charts with the same rows and the same rule: 20 squares are the baseline, fewer is
+  better. One counts tokens, one counts time. Side by side, their rows stay level.
+- A median at the time limit says so. Every setup shows its runs and how many passed.
+- Every chart states its values as text, and a table holds all models of the task.
 
 ## Code
 
@@ -94,7 +91,7 @@ and `public/theme-init.js` applies it before first paint. `index.html`, `theme.t
 | `main.ts` | Wires everything; redraws on theme and width changes |
 | `hero/` | The seal in the hero, the editor and its git blob hash |
 | `seal/figure.ts` | Draws a figure from a hash: layers, rim, small seals, release disc |
-| `results/` | Filters, takeaway, token squares, scatter, table and release bars |
+| `results/` | Filters, answers, token and time squares, table and release bars |
 | `scripts/bench-data.ts` | Reduces the benchmark's runs to the medians the page ships |
 | `motion.ts` | Play-once-on-view and tweening |
 | `styles/` | Tokens first, then one file per part; `responsive.css` last |
