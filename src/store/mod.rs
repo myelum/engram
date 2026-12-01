@@ -43,6 +43,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use self::ledger_init::sidecar_path;
 pub use self::roots::{
     RegisteredRootEntry, RootRegistryFile, load_root_registry, resolve_registered_root,
     save_root_registry, update_root_registry,
@@ -73,8 +74,9 @@ pub struct ProjectPaths {
 
 /// Resolves the OS user's private application-data directory (`ENGRAM_DATA_DIR` overrides for isolation).
 pub fn resolve_data_dir() -> Result<PathBuf, DomainError> {
-    if let Ok(override_dir) = std::env::var("ENGRAM_DATA_DIR")
-        && !override_dir.trim().is_empty()
+    // `var_os`: a non-UTF-8 override must be used as is, never replaced by the platform ledger.
+    if let Some(override_dir) = std::env::var_os("ENGRAM_DATA_DIR")
+        && !override_dir.to_str().is_some_and(|s| s.trim().is_empty())
     {
         return Ok(PathBuf::from(override_dir));
     }
@@ -338,7 +340,7 @@ pub fn verify_private_path(path: &Path, expect_dir: bool) -> Result<(), DomainEr
 pub fn verify_db_and_sidecars(db_path: &Path) -> Result<(), DomainError> {
     verify_private_path(db_path, false)?;
     for suffix in ["-wal", "-shm"] {
-        let sidecar = PathBuf::from(format!("{}{}", db_path.to_string_lossy(), suffix));
+        let sidecar = sidecar_path(db_path, suffix);
         match fs::symlink_metadata(&sidecar) {
             Ok(_) => verify_private_path(&sidecar, false)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

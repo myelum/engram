@@ -2,7 +2,6 @@
 //! bucket existence & partition checks, blocked-story verification, and hash chain recomputation).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -22,6 +21,7 @@ use crate::store::ledger::{
 };
 use crate::store::ledger_boot::load_blocked_stories;
 use crate::store::ledger_commit::preimage_from_stored;
+use crate::store::ledger_init::sidecar_path;
 use crate::store::ledger_sets::{
     IdSetKind, blob_to_hash, load_edge_set, load_id_set_map, load_memory_rev, load_ticket_rev,
     unpack_buckets,
@@ -70,10 +70,8 @@ impl LedgerStore {
             queue,
         });
         let roots = list_registered_roots(&self.conn)?;
-        let ledger_wal =
-            Path::new(&format!("{}-wal", self.paths.ledger_db.to_string_lossy())).to_path_buf();
-        let cache_wal =
-            Path::new(&format!("{}-wal", self.paths.cache_db.to_string_lossy())).to_path_buf();
+        let ledger_wal = sidecar_path(&self.paths.ledger_db, "-wal");
+        let cache_wal = sidecar_path(&self.paths.cache_db, "-wal");
 
         Ok(StatusData {
             project_id: self.project_id.clone(),

@@ -1,7 +1,7 @@
 //! Lifecycle of a worktree `cache.db`: lock-fenced open, health recheck and quiesced rebuild.
 
 use std::fs::{self, File, OpenOptions};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, params};
@@ -13,6 +13,7 @@ use crate::store::cache::{
 };
 use crate::store::cache_rows::CACHE_SCHEMA_SQL;
 use crate::store::ledger::SidecarKeeper;
+use crate::store::ledger_init::sidecar_path;
 use crate::store::{
     ensure_private_dir, open_private_file_create, verify_db_and_sidecars, verify_private_path,
 };
@@ -110,7 +111,7 @@ impl WorktreeCache {
 
         // Safe to replace because exclusive `cache.lock` proves no live handles exist.
         for suffix in ["", "-wal", "-shm"] {
-            let p = PathBuf::from(format!("{}{}", db_path.to_string_lossy(), suffix));
+            let p = sidecar_path(db_path, suffix);
             if p.exists() {
                 let _ = fs::remove_file(&p);
             }
@@ -336,10 +337,9 @@ fn is_missing_sidecar_block(err: &rusqlite::Error, db_path: &Path) -> bool {
     if !matches!(err.sqlite_error_code(), Some(CannotOpen | ReadOnly)) {
         return false;
     }
-    ["-wal", "-shm"].iter().any(|suffix| {
-        let sidecar = PathBuf::from(format!("{}{}", db_path.to_string_lossy(), suffix));
-        !sidecar.exists()
-    })
+    ["-wal", "-shm"]
+        .iter()
+        .any(|suffix| !sidecar_path(db_path, suffix).exists())
 }
 
 /// Maps a failed open or first read: contention is `Busy`; a read-only open blocked by the
@@ -416,6 +416,7 @@ fn open_cache_lock_file(lock_path: &Path, read_only: bool) -> Result<File, Domai
 mod tests {
     use super::*;
     use std::cell::Cell;
+    use std::path::PathBuf;
 
     /// A `SQLITE_CANTOPEN` failure wrapped as the open-check error (a missing-sidecar block).
     fn cantopen() -> OpenCheckErr {
