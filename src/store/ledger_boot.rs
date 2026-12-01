@@ -91,7 +91,10 @@ impl LedgerStore {
             }
         };
 
-        let active_memories = load_boot_candidates(&tx, &active_map, as_of_secs)?;
+        let active_memories = load_live_memories(&tx, &active_map, as_of_secs)?
+            .into_iter()
+            .map(boot_candidate)
+            .collect();
 
         let latest_handoff = if args.snapshot.is_none() {
             let epoch = load_current_epoch_tx(&tx)?;
@@ -202,13 +205,19 @@ impl LedgerStore {
     }
 }
 
-/// Loads the active memories boot may offer: never drafts, never rows expired at `asOf`, never one
-/// that another of these memories supersedes.
-fn load_boot_candidates(
+/// An active memory a reader may offer, with the live memories that contradict it.
+pub(crate) struct LiveMemory {
+    pub(crate) memory: StoredMemoryRev,
+    pub(crate) contradicted_by: Vec<String>,
+}
+
+/// Loads the active memories `boot` and `match` may offer, in id order: never drafts, never rows
+/// expired at `asOf`, never one that another of these memories supersedes.
+pub(crate) fn load_live_memories(
     conn: &Connection,
     active_map: &BTreeMap<String, [u8; 32]>,
     as_of_secs: i64,
-) -> Result<Vec<BootCandidate>, DomainError> {
+) -> Result<Vec<LiveMemory>, DomainError> {
     let mut live = Vec::with_capacity(active_map.len());
     for rev in active_map.values() {
         let m = load_memory_rev(conn, rev)?;
@@ -245,14 +254,14 @@ fn linked_wordings(
     Ok(out)
 }
 
-/// Honours the links among boot-eligible memories, given in id order: a superseded memory is dropped
+/// Honours the links among eligible memories, given in id order: a superseded memory is dropped
 /// (a pinned one only by a pinned superseder, none by a member of its own supersede cycle) and a
 /// contradicted one names its first contradictors.
-/// Drafts and expired memories are already gone, so a row boot never shows cannot remove another.
+/// Drafts and expired memories are already gone, so a row never shown cannot remove another.
 fn apply_revision_links(
     conn: &Connection,
     live: Vec<StoredMemoryRev>,
-) -> Result<Vec<BootCandidate>, DomainError> {
+) -> Result<Vec<LiveMemory>, DomainError> {
     let position: BTreeMap<Wording, usize> = live.iter().map(wording).zip(0..).collect();
     // Per live memory, the positions of the live memories it supersedes.
     let mut supersedes: Vec<Vec<usize>> = Vec::with_capacity(live.len());
@@ -286,15 +295,22 @@ fn apply_revision_links(
         .into_iter()
         .zip(hidden)
         .filter(|(_, hidden)| !hidden)
-        .map(|(m, _)| {
-            let contradicted_by = contradictors.remove(&wording(&m)).unwrap_or_default();
-            boot_candidate(m, contradicted_by)
+        .map(|(memory, _)| {
+            let contradicted_by = contradictors.remove(&wording(&memory)).unwrap_or_default();
+            LiveMemory {
+                memory,
+                contradicted_by,
+            }
         })
         .collect())
 }
 
-/// Projects one stored memory revision into the pure boot candidate shape.
-fn boot_candidate(m: StoredMemoryRev, contradicted_by: Vec<String>) -> BootCandidate {
+/// Projects one live memory into the pure boot candidate shape.
+fn boot_candidate(live: LiveMemory) -> BootCandidate {
+    let LiveMemory {
+        memory: m,
+        contradicted_by,
+    } = live;
     BootCandidate {
         id: m.id,
         kind: m.kind,
