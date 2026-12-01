@@ -174,10 +174,10 @@ fn ledger_read_tool_specs() -> Vec<McpToolSpec> {
         ),
         tool(
             "engram_brief",
-            "Use before delegating a story to get a work brief with scoped rules and expected evidence.",
+            "Use before delegating a story, or with a free-text task, to get a work brief with scoped rules, symbols and evidence.",
             obj(
-                json!({"story":{"type":"string"},"snapshot":{"type":"string"},"asOf":{"type":"string"},"markdown":{"type":"boolean"}}),
-                &["story"],
+                json!({"story":{"type":"string"},"task":{"type":"string"},"body":{"type":"boolean"},"snapshot":{"type":"string"},"asOf":{"type":"string"},"markdown":{"type":"boolean"}}),
+                &[],
             ),
         ),
         tool(

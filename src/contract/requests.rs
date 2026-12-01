@@ -520,15 +520,23 @@ pub struct ResumeArgs {
     pub as_of: Option<String>,
 }
 
-/// Arguments for `brief` (subagent work brief derived from the parent story's resume state).
+/// Arguments for `brief`: a subagent work brief derived from a story's resume state, or a task
+/// brief read from the live worktree. Exactly one of `story` and `task` is set.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BriefArgs {
-    pub story: String,
+    #[serde(default)]
+    pub story: Option<String>,
     #[serde(default)]
     pub snapshot: Option<String>,
     #[serde(default)]
     pub as_of: Option<String>,
     #[serde(default)]
     pub markdown: bool,
+    /// Free-text task of a task brief, 1..=512 UTF-8 bytes (RT5).
+    #[serde(default)]
+    pub task: Option<String>,
+    /// Attach verified source bodies to a task brief's symbols (RT5).
+    #[serde(default)]
+    pub body: bool,
 }

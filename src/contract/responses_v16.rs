@@ -91,7 +91,7 @@ impl PredicateStatus {
     }
 }
 
-/// Reason a memory matched a target path in `match`.
+/// Reason a memory matched a target path in `match`; `search`: task-brief text hit only (RT5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MatchReason {
@@ -99,6 +99,7 @@ pub enum MatchReason {
     Anchor,
     DeadEnd,
     Invariant,
+    Search,
 }
 
 impl MatchReason {
@@ -110,6 +111,7 @@ impl MatchReason {
             Self::Anchor => "anchor",
             Self::DeadEnd => "deadEnd",
             Self::Invariant => "invariant",
+            Self::Search => "search",
         }
     }
 }
@@ -442,6 +444,7 @@ mod tests {
             (MatchReason::Anchor, "anchor"),
             (MatchReason::DeadEnd, "deadEnd"),
             (MatchReason::Invariant, "invariant"),
+            (MatchReason::Search, "search"),
         ] {
             assert_eq!(reason.as_str(), expected);
             assert_eq!(to_json(&reason), serde_json::json!(expected));

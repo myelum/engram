@@ -60,10 +60,12 @@ fn map_story_cmd(command: Command) -> Result<OperationV1, DomainError> {
             })
         } else {
             OperationV1::Brief(BriefArgs {
-                story,
+                story: Some(story),
                 snapshot,
                 as_of,
                 markdown,
+                task: None,
+                body: false,
             })
         }),
         _ => Err(DomainError::new(

@@ -40,7 +40,10 @@ impl LedgerStore {
         Ok(candidates)
     }
 
-    fn head_live_memories(&mut self, as_of_secs: i64) -> Result<Vec<LiveMemory>, DomainError> {
+    pub(crate) fn head_live_memories(
+        &mut self,
+        as_of_secs: i64,
+    ) -> Result<Vec<LiveMemory>, DomainError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Deferred)
@@ -54,7 +57,7 @@ impl LedgerStore {
 
 /// Why a memory speaks about `path`, with the live verdict of a predicate on that path. `None`
 /// when it does not, or when it is a dead end whose code no longer stands.
-fn match_reason<F, P>(
+pub(crate) fn match_reason<F, P>(
     m: &StoredMemoryRev,
     path: &str,
     evidence_fn: &mut F,
@@ -91,7 +94,7 @@ where
     scoped.then_some((MatchReason::Scope, None))
 }
 
-fn candidate(
+pub(crate) fn candidate(
     m: StoredMemoryRev,
     reason: MatchReason,
     status: Option<PredicateStatus>,
