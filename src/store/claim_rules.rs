@@ -26,13 +26,18 @@ pub(crate) fn verify_story_claimable_at_head(
         return Err(DomainError::new(
             ErrorCode::InvalidTransition,
             "target ticket is an epic, not a claimable story",
-        ));
+        )
+        .with_transition("kind=epic", Vec::new(), None));
     }
     if t.status == Some(StoryStatus::Done) {
-        return Err(DomainError::new(
-            ErrorCode::InvalidTransition,
-            "done story cannot be claimed",
-        ));
+        return Err(
+            DomainError::new(ErrorCode::InvalidTransition, "done story cannot be claimed")
+                .with_transition(
+                    "status=done",
+                    Vec::new(),
+                    Some("reopen the story to todo first"),
+                ),
+        );
     }
     let blocked: Option<i64> = conn
         .query_row(
@@ -50,6 +55,11 @@ pub(crate) fn verify_story_claimable_at_head(
         return Err(DomainError::new(
             ErrorCode::InvalidTransition,
             "story is blocked by unsatisfied prerequisites",
+        )
+        .with_transition(
+            "blocked by prerequisites",
+            Vec::new(),
+            Some(&format!("engram ticket show {story_id}")),
         ));
     }
     Ok(())

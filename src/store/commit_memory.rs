@@ -122,7 +122,8 @@ pub(crate) fn apply_memory_put(
         return Err(DomainError::new(
             ErrorCode::InvalidTransition,
             "memory is archived; use memory.restore explicitly",
-        ));
+        )
+        .with_transition("archived", vec!["memory.restore".to_owned()], None));
     }
     let expires_at_secs = match expires_at {
         Some(exp) => {
