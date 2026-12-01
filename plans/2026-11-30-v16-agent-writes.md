@@ -30,7 +30,7 @@ index. New commit rules live in `src/store/commit_v16.rs`; memory apply code in 
 | AW5b | boot honours supersedes/contradicts (B1) | api-builder (gemini-4-neon via agy) | medium | AW1a, AW4b | worker gate | done aee7a60 |
 | AW6a | apply memory.outcome + memory.promote (B1, W2) | api-builder (gemini-4-neon via agy) | high | AW3a | worker gate | done 3f92181 |
 | AW6b | outcome heat (B1) | api-builder (gemini-4-neon via agy) | high | AW1a, AW6a | worker gate | done fbd905c |
-| AW7 | review op (W2, W6) | api-builder (gemini-4-neon via agy) | high | AW4a, AW6a, FD13 | worker gate | todo |
+| AW7 | review op (W2, W6) | api-builder (gemini-4-neon via agy) | high | AW4a, AW6a, FD13 | worker gate | done c3294b8 |
 | RM1 | remember flags: session, outcome, anchor, predicate (W5, R7, B4) | api-builder (gemini-4-neon via agy) | high | AW1b, AW3a, AW4a, AW6a, RT2a, RT3a | worker gate | todo |
 
 ### AW1a — boot row fields and scoped-pin omission
