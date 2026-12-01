@@ -9,6 +9,7 @@ use crate::contract::{
     DirtyBriefData, DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ErrorDetails, MatchReason,
     TaskBriefData, WIRE_VERSION, encode_envelope_with_lf, fits,
 };
+use crate::core::markdown::neutralise_active_markdown;
 
 /// Memories and symbols (task brief) or files (zero-arg brief) that budget trimming never drops.
 const KEPT_ROWS: usize = 3;
@@ -222,7 +223,8 @@ pub fn render_dirty_brief_markdown(envelope: &Value) -> String {
 /// The machine quirks of a live brief, or why they could not be read.
 fn push_quirks(out: &mut String, data: &Value) {
     push_section(out, "Machine Quirks", rows(data, "quirks"), |out, q| {
-        let _ = writeln!(out, "- [{}] {}", text(q, "id"), indented(text(q, "text")));
+        let line = format!("- [{}] {}", text(q, "id"), indented(text(q, "text")));
+        let _ = writeln!(out, "{}", neutralise_active_markdown(&line));
     });
     if let Some(error) = data["quirksError"].as_str() {
         let _ = writeln!(out, "\nMachine quirks unavailable: {error}");
@@ -247,6 +249,7 @@ fn push_handoff(out: &mut String, handoff: &Value) {
     if handoff.is_null() {
         return;
     }
+    let start = out.len();
     let _ = writeln!(
         out,
         "\n## Latest Handoff\n- {}: {}",
@@ -263,6 +266,13 @@ fn push_handoff(out: &mut String, handoff: &Value) {
     if let Some(verification) = handoff["verification"].as_str() {
         let _ = writeln!(out, "- Verification: {}", indented(verification));
     }
+    neutralise_from(out, start);
+}
+
+/// Defuses images and raw HTML in the stored text that `out` gained from `start` on.
+fn neutralise_from(out: &mut String, start: usize) {
+    let added = out.split_off(start);
+    out.push_str(&neutralise_active_markdown(&added));
 }
 
 fn text<'a>(row: &'a Value, key: &str) -> &'a str {
@@ -336,6 +346,7 @@ fn push_fenced(out: &mut String, body: &str) {
 }
 
 fn push_memory(out: &mut String, memory: &Value) {
+    let start = out.len();
     let _ = write!(
         out,
         "- [{}] {}, {}",
@@ -351,6 +362,7 @@ fn push_memory(out: &mut String, memory: &Value) {
         let _ = write!(out, "{title}: ");
     }
     let _ = writeln!(out, "{}", indented(text(memory, "text")));
+    neutralise_from(out, start);
 }
 
 fn push_test(out: &mut String, test: &Value) {

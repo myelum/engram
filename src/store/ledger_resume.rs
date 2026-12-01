@@ -18,10 +18,9 @@ use crate::core::resume::{ResumePackInput, evaluate_resume_checks, pack_resume};
 use crate::core::tickets::TicketRecord;
 use crate::store::handoff_store::load_latest_story_handoff_tx;
 use crate::store::ledger::{LedgerStore, load_current_epoch_tx};
+use crate::store::ledger_boot::load_live_memories;
 use crate::store::ledger_read::resolve_snapshot_tx;
-use crate::store::ledger_sets::{
-    IdSetKind, load_edge_set, load_id_set_map, load_memory_rev, load_ticket_rev,
-};
+use crate::store::ledger_sets::{IdSetKind, load_edge_set, load_id_set_map, load_ticket_rev};
 
 struct StoryReadQuery<'a> {
     story_id: &'a str,
@@ -393,15 +392,17 @@ where
     F: FnMut(&str, &str) -> EvidenceFreshness,
 {
     let (active_map, _) = load_id_set_map(tx, IdSetKind::ActiveMemory, active_memory_set)?;
-    let mut loaded = Vec::with_capacity(active_map.len());
-    for rev in active_map.values() {
-        let m = load_memory_rev(tx, rev)?;
+    // The `boot` and `match` eligibility rule, applied before any story path or packet row.
+    let loaded: Vec<_> = load_live_memories(tx, &active_map, as_of_secs)?
+        .into_iter()
+        .map(|live| live.memory)
+        .collect();
+    for m in &loaded {
         if m.story.as_deref() == Some(story_id)
             && let Some(ev) = &m.evidence
         {
             story_paths.insert(ev.path.clone());
         }
-        loaded.push(m);
     }
 
     let mut constraints = Vec::new();
