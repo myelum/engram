@@ -1,5 +1,5 @@
 //! Memory commit change handlers (put, touch, archive, restore, pin, outcome, promote), revision
-//! preimage reconstruction, link validation, and commit-time pin admission.
+//! preimage reconstruction, link resolution, and commit-time pin admission.
 
 use std::collections::BTreeMap;
 
@@ -8,10 +8,13 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use crate::contract::{
     BootHotItem, ChangeOp, DomainError, ErrorCode, ErrorDetails, MemoryKind, MemoryOutcome,
     OutcomeCounts, PIN_ADMISSION_MAX_BYTES, PIN_ADMISSION_MAX_TOKENS, VerificationStatus,
-    check_pin_admission, parse_utc_timestamp,
+    check_pin_admission, parse_utc_timestamp, validate_sha256_hex,
 };
 use crate::core::heat::PIN_HEAT;
 use crate::core::ledger::{MemoryRevPreimage, bucket_index};
+use crate::store::commit_v16::{
+    confirmed_refusal, dedup_target, dedups_puts, find_duplicate, record_duplicate, report_similar,
+};
 use crate::store::ledger::decode_hex_hash;
 use crate::store::ledger_commit::CommitMutState;
 use crate::store::ledger_sets::{
@@ -30,18 +33,15 @@ pub(crate) fn apply_memory_lifecycle(
 ) -> Result<(), DomainError> {
     match op {
         ChangeOp::MemoryTouch { id } => {
-            let prev_rev =
-                st.active_map.get(id).copied().ok_or_else(|| {
-                    DomainError::new(ErrorCode::NotFound, "active memory not found")
-                })?;
+            let (id, prev_rev) = find_active(st, id)?;
             let prev = load_memory_rev(tx, &prev_rev)?;
             let rev = insert_memory_rev(
                 tx,
                 &preimage_from_stored(&prev, false, now_secs),
                 prev.text_id,
             )?;
-            st.active_map.insert(id.clone(), rev);
-            st.touched_active.insert(bucket_index(id));
+            st.touched_active.insert(bucket_index(&id));
+            st.active_map.insert(id, rev);
             st.applied.memories_touched = st.applied.memories_touched.saturating_add(1);
         }
         ChangeOp::MemoryArchive { id } => {
@@ -89,7 +89,8 @@ pub(crate) fn apply_memory_lifecycle(
     Ok(())
 }
 
-/// Applies a `memory.put` commit change after checking archive status and revision links.
+/// Applies a `memory.put` commit change after checking archive status and resolving its links.
+/// Under the provisional rule, a new id that repeats an active memory only touches that memory.
 pub(crate) fn apply_memory_put(
     tx: &Transaction<'_>,
     op: &ChangeOp,
@@ -125,51 +126,82 @@ pub(crate) fn apply_memory_put(
         )
         .with_transition("archived", vec!["memory.restore".to_owned()], None));
     }
-    let expires_at_secs = match expires_at {
-        Some(exp) => {
-            let secs = parse_utc_timestamp(exp, "memory.expiresAt")?;
-            if secs <= now_secs {
-                return Err(DomainError::new(
-                    ErrorCode::InvalidInput,
-                    "expiresAt is in the past",
-                ));
-            }
-            Some(secs)
-        }
-        None => None,
-    };
-    verify_revision_links_exist(tx, supersedes, contradicts)?;
+    let expires_at_secs = parse_future_expiry(expires_at.as_deref(), now_secs)?;
+    let supersedes = resolve_links(tx, st, supersedes)?;
+    let contradicts = resolve_links(tx, st, contradicts)?;
     let (text_id, text_hash) = intern_memory_text(tx, text)?;
-    let rev = insert_memory_rev(
-        tx,
-        &MemoryRevPreimage {
-            id: id.clone(),
-            kind: *kind,
-            text_hash,
-            story: story.clone(),
-            archived: false,
-            pinned: *pinned,
-            last_touch: now_secs,
-            origin: origin.clone(),
-            verification_status: *verification_status,
-            evidence: evidence.clone(),
-            supersedes: supersedes.clone(),
-            contradicts: contradicts.clone(),
-            scope_paths: crate::core::ledger::normalize_scope_paths(scope_paths),
-            title: title.clone(),
-            extra_evidence: extra_evidence.clone(),
-            draft: *draft,
-            expires_at: expires_at_secs,
-            session: session.clone(),
-            outcomes: OutcomeCounts::default(),
-            predicate: predicate.clone(),
-        },
-        text_id,
-    )?;
-    st.active_map.insert(id.clone(), rev);
-    st.touched_active.insert(bucket_index(id));
+    let next = MemoryRevPreimage {
+        id: id.clone(),
+        kind: *kind,
+        text_hash,
+        story: story.clone(),
+        archived: false,
+        pinned: *pinned,
+        last_touch: now_secs,
+        origin: origin.clone(),
+        verification_status: *verification_status,
+        evidence: evidence.clone(),
+        supersedes,
+        contradicts,
+        scope_paths: crate::core::ledger::normalize_scope_paths(scope_paths),
+        title: title.clone(),
+        extra_evidence: extra_evidence.clone(),
+        draft: *draft,
+        expires_at: expires_at_secs,
+        session: session.clone(),
+        outcomes: OutcomeCounts::default(),
+        predicate: predicate.clone(),
+    };
+    if dedups_puts(&st.applied)
+        && !st.active_map.contains_key(id)
+        && let Some(existing) = find_duplicate(tx, st.active_map, &next, now_secs)?
+    {
+        record_duplicate(&mut st.applied, id, existing.clone());
+        let touch = ChangeOp::MemoryTouch { id: existing };
+        return apply_memory_lifecycle(tx, &touch, now_secs, st);
+    }
+    store_put(tx, st, &next, (text_id, text))
+}
+
+/// Stores a put's revision and adds its receipt rows: the draft listing and similar ids.
+fn store_put(
+    tx: &Transaction<'_>,
+    st: &mut CommitMutState<'_>,
+    next: &MemoryRevPreimage,
+    (text_id, text): (i64, &str),
+) -> Result<(), DomainError> {
+    let rev = insert_memory_rev(tx, next, text_id)?;
+    st.active_map.insert(next.id.clone(), rev);
+    st.touched_active.insert(bucket_index(&next.id));
     st.applied.memories_put = st.applied.memories_put.saturating_add(1);
-    Ok(())
+    if dedups_puts(&st.applied) {
+        // An earlier duplicate put of this id moved it to `deduplicated`; now it is stored.
+        st.applied
+            .deduplicated
+            .retain(|row| row.requested != next.id);
+        if !st.applied.drafted.contains(&next.id) {
+            st.applied.drafted.push(next.id.clone());
+        }
+    }
+    report_similar(tx, st.active_map, &mut st.applied, (&next.id, text))
+}
+
+/// Parses a put's `expiresAt`, which must lie after `now_secs`.
+fn parse_future_expiry(
+    expires_at: Option<&str>,
+    now_secs: i64,
+) -> Result<Option<i64>, DomainError> {
+    let Some(exp) = expires_at else {
+        return Ok(None);
+    };
+    let secs = parse_utc_timestamp(exp, "memory.expiresAt")?;
+    if secs <= now_secs {
+        return Err(DomainError::new(
+            ErrorCode::InvalidInput,
+            "expiresAt is in the past",
+        ));
+    }
+    Ok(Some(secs))
 }
 
 /// Applies `memory.pin`: a new revision of an active memory that differs only in `pinned` and
@@ -189,6 +221,11 @@ pub(crate) fn apply_memory_pin(
             ErrorCode::InvalidInput,
             "drafts cannot be pinned",
         ));
+    }
+    // Reached through a deduplicated put: the target is confirmed, and the pre-write pin policy
+    // only saw the requested id.
+    if prev.id != *id {
+        return Err(confirmed_refusal());
     }
     let mut next = preimage_from_stored(&prev, false, now_secs);
     next.pinned = *pinned;
@@ -258,17 +295,28 @@ fn check_promoted_shape(next: &MemoryRevPreimage) -> Result<(), DomainError> {
     Ok(())
 }
 
-/// Loads the revision the in-commit state holds for an active memory.
+/// The active memory `id` names in the in-commit state, as `(its id, revision)`: `id` itself, else
+/// the memory a deduplicated put of `id` landed on earlier in this commit.
+fn find_active(st: &CommitMutState<'_>, id: &str) -> Result<(String, [u8; 32]), DomainError> {
+    let named = match dedup_target(&st.applied, id) {
+        Some(existing) if !st.active_map.contains_key(id) => existing,
+        _ => id,
+    };
+    let rev = st
+        .active_map
+        .get(named)
+        .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "active memory not found"))?;
+    Ok((named.to_owned(), *rev))
+}
+
+/// Loads the revision of the active memory `id` names; its `id` differs after a dedup redirect.
 fn load_active_memory(
     tx: &Transaction<'_>,
     st: &CommitMutState<'_>,
     id: &str,
 ) -> Result<StoredMemoryRev, DomainError> {
-    let rev = st
-        .active_map
-        .get(id)
-        .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "active memory not found"))?;
-    load_memory_rev(tx, rev)
+    let (_, rev) = find_active(st, id)?;
+    load_memory_rev(tx, &rev)
 }
 
 /// Stores `next` as its memory's active revision and counts it as touched.
@@ -316,29 +364,57 @@ pub fn preimage_from_stored(
     }
 }
 
-fn verify_revision_links_exist(
+/// Turns `supersedes`/`contradicts` values into the revision hashes the preimage stores (B1).
+fn resolve_links(
     tx: &Transaction<'_>,
-    supersedes: &[String],
-    contradicts: &[String],
-) -> Result<(), DomainError> {
-    for rev_hex in supersedes.iter().chain(contradicts.iter()) {
-        let rev_hash = decode_hex_hash(rev_hex)?;
-        let exists: Option<i64> = tx
-            .query_row(
-                "SELECT 1 FROM memory_rev WHERE rev = ?1",
-                params![rev_hash.as_slice()],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "revision link lookup failed"))?;
-        if exists.is_none() {
-            return Err(DomainError::new(
-                ErrorCode::NotFound,
-                "referenced memory revision does not exist",
-            ));
-        }
+    st: &mut CommitMutState<'_>,
+    links: &[String],
+) -> Result<Vec<String>, DomainError> {
+    links
+        .iter()
+        .map(|link| resolve_link(tx, st, link))
+        .collect()
+}
+
+/// A 64-hex value naming a stored revision stays. Anything else is a memory id and resolves to its
+/// current revision, active or archived, in the in-commit state.
+fn resolve_link(
+    tx: &Transaction<'_>,
+    st: &mut CommitMutState<'_>,
+    link: &str,
+) -> Result<String, DomainError> {
+    if is_stored_revision(tx, link)? {
+        return Ok(link.to_owned());
     }
-    Ok(())
+    let current = match st.active_map.get(link) {
+        Some(rev) => Some(*rev),
+        None => {
+            let bucket = st.archived.ensure_bucket_mut(tx, bucket_index(link))?;
+            bucket.get(link).copied()
+        }
+    };
+    current.map(hex::encode).ok_or_else(|| {
+        DomainError::new(
+            ErrorCode::NotFound,
+            "referenced memory revision does not exist",
+        )
+    })
+}
+
+fn is_stored_revision(tx: &Transaction<'_>, link: &str) -> Result<bool, DomainError> {
+    if validate_sha256_hex(link, "memory link").is_err() {
+        return Ok(false);
+    }
+    let rev_hash = decode_hex_hash(link)?;
+    let exists: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM memory_rev WHERE rev = ?1",
+            params![rev_hash.as_slice()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "revision link lookup failed"))?;
+    Ok(exists.is_some())
 }
 
 /// Enforces the commit-time global pin token and byte admission ceiling.

@@ -335,7 +335,7 @@ fn query_memory_fts_phrase_ids(
     memory_fts_ids(conn, &phrase_expr)
 }
 
-fn query_memory_fts_text_ids(
+pub(crate) fn query_memory_fts_text_ids(
     conn: &Connection,
     tokens: &[String],
 ) -> Result<BTreeSet<i64>, DomainError> {

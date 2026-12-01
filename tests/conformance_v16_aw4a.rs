@@ -199,8 +199,10 @@ fn dispatch(app: &mut AppDispatcher, request: &Value) -> (Value, u8) {
     )
 }
 
+/// Each id gets its own text, so exact dedup (AW5a) never folds one fixture into another.
 fn put(id: &str) -> Value {
-    json!({"type": "memory.put", "id": id, "kind": "invariant", "text": "AW4a memory text."})
+    let text = format!("AW4a memory text for {id}.");
+    json!({"type": "memory.put", "id": id, "kind": "invariant", "text": text})
 }
 
 fn with(mut change: Value, key: &str, value: Value) -> Value {
