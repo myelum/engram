@@ -3,9 +3,9 @@
 use crate::contract::{
     ActivityArgs, BootArgs, BriefArgs, ClaimArgs, ClaimState, ClaimsArgs, CommitArgs, DecayArgs,
     DiffArgs, DomainError, ErrorCode, HandoffArgs, HandoffResolveArgs, HandoffSaveArgs,
-    HeartbeatArgs, HistoryArgs, IndexArgs, InspectArgs, InspectKind, InspectView, LeaseMode,
-    MemorySearchArgs, MemorySetStatus, OperationV1, OutlineArgs, ReadyArgs, RecallArgs,
-    ReleaseArgs, ReleaseClaimSpec, ResumeArgs, RollbackArgs,
+    HeartbeatArgs, HistoryArgs, ImpactArgs, IndexArgs, InspectArgs, InspectKind, InspectView,
+    LeaseMode, MatchArgs, MemorySearchArgs, MemorySetStatus, OperationV1, OutlineArgs, ReadyArgs,
+    RecallArgs, ReleaseArgs, ReleaseClaimSpec, ResumeArgs, RollbackArgs,
 };
 use crate::transport::cli_args::{
     CliClaimState, CliInspectKind, CliInspectView, CliLeaseMode, CliMemStatus, Command,
@@ -25,6 +25,8 @@ pub(super) fn command_to_operation(command: Command) -> Result<OperationV1, Doma
         | Command::Decay { .. }
         | Command::Ready { .. } => map_ledger_read_cmd(command),
         Command::Recall { .. } => map_recall_cmd(command),
+        Command::Match { path, exclude } => Ok(OperationV1::Match(MatchArgs { path, exclude })),
+        Command::Impact { paths } => Ok(OperationV1::Impact(ImpactArgs { paths })),
         Command::Outline { .. }
         | Command::Index { .. }
         | Command::Commit { .. }
