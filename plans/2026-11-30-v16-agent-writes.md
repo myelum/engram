@@ -24,7 +24,7 @@ index. New commit rules live in `src/store/commit_v16.rs`; memory apply code in 
 | AW2a | settings ops + operator capability (W3 base) | api-builder (gemini-4-neon via agy) | xhigh | FD8, FD12, FD14 | worker gate | done 468f1d4 |
 | AW2b | admin operator CLI (W3, S3) | api-builder (gemini-4-neon via agy) | high | AW2a, FD9 | worker gate | done f587c8a |
 | AW3a | owner pin policy + memory.pin (W3) | api-builder (gemini-4-neon via agy) | xhigh | FD9, AW2a | worker gate | done d3eb7bc |
-| AW4a | provisional drafts + session cap (W1, W5) | api-builder (gemini-4-neon via agy) | xhigh | AW3a | worker gate | todo |
+| AW4a | provisional drafts + session cap (W1, W5) | api-builder (gemini-4-neon via agy) | xhigh | AW3a | worker gate | done 4abb38b |
 | AW4b | boot and search filters (W1) | api-builder (gemini-4-neon via agy) | high | AW1a, AW2a | worker gate | done 7dea8e5 |
 | AW5a | dedup, links by id, similar (W4, B1) | api-builder (gemini-4-neon via agy) | high | AW4a, FR2b | worker gate | todo |
 | AW5b | boot honours supersedes/contradicts (B1) | api-builder (gemini-4-neon via agy) | medium | AW1a, AW4b | worker gate | todo |
