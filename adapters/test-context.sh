@@ -233,11 +233,50 @@ EOF
   ENGRAM_CONTEXT=off bun run "$harness" off "$tmp/repo" "$link" || fail "pi extension: off"
 }
 
+# Runs the Claude Code hook for session `$1` with CLAUDE_ENV_FILE `$2`; the output stays unchanged.
+env_hook() {
+  jq -cn --arg s "$1" --arg cwd "$tmp/repo" '{hook_event_name:"SessionStart",session_id:$s,cwd:$cwd}' \
+    | CLAUDE_ENV_FILE="$2" "$CLAUDE_HOOK"
+}
+
+# The hook exports the session to later Bash calls, and never writes an unsafe id into that script.
+test_session_env_file() {
+  local file="$tmp/claude-env" out got
+  printf 'export KEEP=1\n' >"$file"
+  out="$(env_hook sess-A_1 "$file")"
+  context_of "$out" >/dev/null
+  # shellcheck disable=SC2016 # the child shell expands after sourcing the env file
+  got="$(bash -c 'source "$1"; bash -c '\''printf "%s %s %s" "$KEEP" "$ENGRAM_SESSION" "$ENGRAM_HARNESS"'\''' \
+    _ "$file")"
+  [[ "$got" == "1 sess-A_1 claude-code" ]] || fail "env file exports: $got"
+  # An env file that lacks a trailing newline keeps its last line intact.
+  printf 'export KEEP=1' >"$tmp/env-noeol"
+  env_hook sess-D "$tmp/env-noeol" >/dev/null
+  # shellcheck disable=SC2016 # the child shell expands after sourcing the env file
+  got="$(bash -c 'source "$1"; printf "%s %s" "$KEEP" "${ENGRAM_SESSION:-}"' _ "$tmp/env-noeol")"
+  [[ "$got" == "1 sess-D" ]] || fail "env file without a trailing newline: $got"
+  ENGRAM_CONTEXT=off env_hook sess-B "$file" >/dev/null
+  grep -qx 'export ENGRAM_SESSION=sess-B' "$file" || fail "ENGRAM_CONTEXT=off dropped the session"
+  cp "$file" "$tmp/claude-env.before"
+  env_hook "x'; touch $tmp/pwned; '" "$file" >/dev/null
+  env_hook "$(printf 'a%.0s' {1..129})" "$file" >/dev/null
+  env_hook "" "$file" >/dev/null
+  cmp -s "$file" "$tmp/claude-env.before" || fail "unsafe session id reached the env file"
+  context_of "$(env_hook sess-C "$tmp/no-such-dir/env")" >/dev/null
+  mkdir -p "$tmp/env-is-dir"
+  context_of "$(env_hook sess-C "$tmp/env-is-dir")" >/dev/null
+  : >"$tmp/env-readonly"
+  chmod 400 "$tmp/env-readonly"
+  context_of "$(env_hook sess-C "$tmp/env-readonly")" >/dev/null
+  [[ ! -s "$tmp/env-readonly" ]] || fail "wrote a read-only env file"
+}
+
 main() {
   command -v jq >/dev/null || fail "jq missing"
   test_failures_are_silent
   test_empty_ledger
   seed_repo
+  test_session_env_file
   test_packet_and_hostile_text
   test_pins_over_budget_retry
   test_unicode_controls_are_stripped

@@ -1,40 +1,92 @@
 #!/usr/bin/env bash
 # Opt-in Claude Code lifecycle hook adapter for Engram (`docs/ARCHITECTURE.md:119-129`).
-# Strict no-op unless ENGRAM_STORY is set. Never injects model context, never guesses story IDs.
+# Leases are a strict no-op unless ENGRAM_STORY is set; SessionEnd also saves a tier-auto checkpoint
+# unless ENGRAM_AUTO_CHECKPOINT=off. Never injects model context, never guesses story IDs.
 set -euo pipefail
+
+readonly CHECKPOINT_TIMEOUT_SECS=5
+# TERM then KILL for the release attempts; with the 1 s lock wait, release takes at most 3 s.
+readonly RELEASE_TIMEOUT_SECS=1.5
+readonly RELEASE_KILL_AFTER_SECS=0.5
+
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# Optional hook logger (OP5); a missing logger must never change hook behaviour.
+# shellcheck source-path=SCRIPTDIR source=../lib/engram-log.sh
+source "$script_dir/../lib/engram-log.sh" 2>/dev/null || true
+
+EVENT_NAME=""
+SESSION_ID=""
+# Why this run did less than asked, for the hook log; empty for a normal run.
+LOG_REASON=""
+
+# Logs this run once (reason `$1` when given), prints the empty hook result and exits 0.
+finish() {
+  [ -z "${1-}" ] || LOG_REASON="$1"
+  if declare -F engram_log_hook >/dev/null 2>&1; then
+    ENGRAM_LOG_SESSION="$SESSION_ID" engram_log_payload="$RAW_PAYLOAD" \
+      engram_log_hook claude-code "${EVENT_NAME:-unknown}:lifecycle" 0 "$LOG_REASON" none "" || true
+  fi
+  printf '{}\n'
+  exit 0
+}
 
 # Drain stdin bounded to 64 KiB cleanly even on no-op exit.
 RAW_PAYLOAD="$(head -c 65536 || true)"
-if [ -z "${ENGRAM_STORY-}" ]; then
-  printf '{}\n'
-  exit 0
+if [ -z "${ENGRAM_STORY-}" ] && [ "${ENGRAM_AUTO_CHECKPOINT-}" = "off" ]; then
+  finish off
 fi
 
 ENGRAM_BIN="${ENGRAM_BIN:-engram}"
-if ! command -v "$ENGRAM_BIN" >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
-  printf '{}\n'
-  exit 0
-fi
+command -v "$ENGRAM_BIN" >/dev/null 2>&1 || finish no_binary
+command -v jq >/dev/null 2>&1 || finish no_jq
 
 # Extract ONLY minimal lifecycle fields; drop prompts, tool inputs, and unrelated vendor fields.
 EVENT_NAME="$(printf '%s' "$RAW_PAYLOAD" | jq -r '.hook_event_name // .event // ""' 2>/dev/null || true)"
 SESSION_ID="$(printf '%s' "$RAW_PAYLOAD" | jq -r '.session_id // ""' 2>/dev/null || true)"
+SESSION_ID="${SESSION_ID:-${CLAUDE_SESSION_ID:-}}"
+# Without the lease opt-in only SessionEnd (the checkpoint) has anything to do.
+[ -n "${ENGRAM_STORY-}" ] || [ "$EVENT_NAME" = "SessionEnd" ] || finish off
 CWD_VAL="$(printf '%s' "$RAW_PAYLOAD" | jq -r '.cwd // ""' 2>/dev/null || true)"
 MODEL_VAL="$(printf '%s' "$RAW_PAYLOAD" | jq -r '.model // ""' 2>/dev/null || true)"
 TURN_VAL="$(printf '%s' "$RAW_PAYLOAD" | jq -r '.turn_id // ""' 2>/dev/null || true)"
 
+# SessionEnd: saves a tier-auto checkpoint of the dirty worktree (H7). The worktree must be named by
+# ENGRAM_ROOT or the payload, so a stray PWD never writes another project's ledger. Never fails.
+auto_checkpoint() {
+  local root="${ENGRAM_ROOT:-$CWD_VAL}" out="" rc=0 args
+  [ "${ENGRAM_AUTO_CHECKPOINT-}" != "off" ] || return 0
+  if [ -z "$root" ] || [[ ! "$SESSION_ID" =~ ^[A-Za-z0-9_-]{1,128}$ ]]; then
+    LOG_REASON="no_data"
+    return 0
+  fi
+  command -v timeout >/dev/null 2>&1 || { LOG_REASON="no_binary" && return 0; }
+  args=(--root "$root" handoff save --auto "--session=$SESSION_ID")
+  [ -z "${ENGRAM_STORY-}" ] || args+=("--story=$ENGRAM_STORY")
+  out="$(ENGRAM_SESSION="$SESSION_ID" ENGRAM_HARNESS=claude-code \
+    timeout "$CHECKPOINT_TIMEOUT_SECS" "$ENGRAM_BIN" "${args[@]}" 2>/dev/null </dev/null)" || rc=$?
+  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+    LOG_REASON="timeout"
+  elif ! jq -e '.ok == true' <<<"$out" >/dev/null 2>&1; then
+    LOG_REASON="$(declare -F engram_log_classify_error >/dev/null 2>&1 \
+      && engram_log_classify_error "$out" || printf 'error:unknown')"
+  fi
+}
+
+if [ -z "${ENGRAM_STORY-}" ]; then
+  auto_checkpoint
+  finish
+fi
+
 STORY="$ENGRAM_STORY"
 ROOT_DIR="${ENGRAM_ROOT:-${CWD_VAL:-$PWD}}"
-SESSION_ID="${SESSION_ID:-${CLAUDE_SESSION_ID:-}}"
 MODEL_VAL="${MODEL_VAL:-${ENGRAM_MODEL:-unknown}}"
 [ -n "$MODEL_VAL" ] || MODEL_VAL="unknown"
-[ -n "$SESSION_ID" ] || { printf '{}\n'; exit 0; }
+[ -n "$SESSION_ID" ] || finish no_data
 
 STATE_ROOT="${ENGRAM_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/engram}/adapter-state"
-(umask 077 && mkdir -p "$STATE_ROOT") 2>/dev/null || { printf '{}\n'; exit 0; }
+(umask 077 && mkdir -p "$STATE_ROOT") 2>/dev/null || finish error:state
 if [ ! -d "$STATE_ROOT" ] || [ -L "$STATE_ROOT" ] || [ ! -O "$STATE_ROOT" ]; then
-  printf '{}\n'
-  exit 0
+  finish error:state
 fi
 chmod 0700 "$STATE_ROOT" 2>/dev/null || true
 
@@ -130,21 +182,34 @@ do_heartbeat() {
   fi
 }
 
-release_fence() {
-  local claim_id="$1"
-  local run_id="$2"
-  local req_id req resp ok retryable attempt
-  req_id="$(deterministic_uuid "claude:release:${run_id}:${claim_id}")"
-  req="$(jq -cn --arg st "$STORY" --arg cid "$claim_id" --arg r "$run_id" --arg rid "$req_id" \
-    '{v:1,op:"release",args:{story:$st,claimId:$cid,run:$r,requestId:$rid}}')"
+# Sends release request `$1`, retrying a retryable failure twice. Always succeeds: the lease expires
+# by TTL, and SessionEnd must go on to the checkpoint.
+release_attempts() {
+  local resp retryable attempt
   for attempt in 1 2 3; do
-    resp="$(run_engram_req "$req")"
-    ok="$(printf '%s' "$resp" | jq -r '.ok // false' 2>/dev/null || echo false)"
-    [ "$ok" = "true" ] && return 0
+    resp="$(run_engram_req "$1")"
     retryable="$(printf '%s' "$resp" | jq -r '.error.retryable // false' 2>/dev/null || echo false)"
     [ "$retryable" = "true" ] || return 0
     [ "$attempt" -lt 3 ] && sleep 0.1
   done
+  return 0
+}
+
+release_fence() {
+  local claim_id="$1" run_id="$2" req_id req
+  req_id="$(deterministic_uuid "claude:release:${run_id}:${claim_id}")"
+  req="$(jq -cn --arg st "$STORY" --arg cid "$claim_id" --arg r "$run_id" --arg rid "$req_id" \
+    '{v:1,op:"release",args:{story:$st,claimId:$cid,run:$r,requestId:$rid}}')"
+  if ! command -v timeout >/dev/null 2>&1; then
+    release_attempts "$req"
+    return 0
+  fi
+  # One deadline for every attempt: timeout signals its whole process group, engram included.
+  export -f release_attempts run_engram_req
+  # shellcheck disable=SC2016 # the child shell expands its own argument
+  ENGRAM_BIN="$ENGRAM_BIN" ROOT_DIR="$ROOT_DIR" \
+    timeout -k "$RELEASE_KILL_AFTER_SECS" "$RELEASE_TIMEOUT_SECS" \
+    "$BASH" -c 'release_attempts "$1"' release "$req" >/dev/null 2>&1 || true
 }
 
 handle_event() {
@@ -218,9 +283,12 @@ handle_event() {
 }
 
 # Serialize callbacks per (harness, session, story) fence via flock (or mkdir lock on macOS).
+# SessionEnd's wait is part of its release budget, so it is shorter.
+LOCK_WAIT_SECS=4
+[ "$EVENT_NAME" != "SessionEnd" ] || LOCK_WAIT_SECS=1
 if command -v flock >/dev/null 2>&1; then
   (
-    flock -w 4 9 || exit 0
+    flock -w "$LOCK_WAIT_SECS" 9 || exit 0
     handle_event
   ) 9>"$LOCK_FILE"
 else
@@ -228,9 +296,9 @@ else
   TRIES=0
   while ! mkdir "$LOCK_DIR" 2>/dev/null; do
     TRIES=$((TRIES + 1))
-    if [ "$TRIES" -ge 40 ]; then
-      printf '{}\n'
-      exit 0
+    if [ "$TRIES" -ge $((LOCK_WAIT_SECS * 10)) ]; then
+      [ "$EVENT_NAME" != "SessionEnd" ] || auto_checkpoint
+      finish timeout
     fi
     sleep 0.1
   done
@@ -240,4 +308,6 @@ else
   trap - EXIT
 fi
 
-printf '{}\n'
+# After the fenced release, outside the fence lock.
+[ "$EVENT_NAME" != "SessionEnd" ] || auto_checkpoint
+finish
