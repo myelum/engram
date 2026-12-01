@@ -195,6 +195,7 @@ fn packed(budget_bytes: usize) -> Value {
     };
     let data = TaskBriefData {
         task: TASK.to_owned(),
+        relaxed: false,
         symbols: Vec::new(),
         memories: (0..4).map(memory).collect(),
         test: None,

@@ -388,3 +388,47 @@ fn v16_recall_graph_and_body_flags() {
         );
     }
 }
+
+#[test]
+fn v16_task_brief_says_when_matches_are_loose() {
+    const NOTE: &str = "Includes loose matches: some results match only part of the task.";
+    let seen = json!({"type": "memory.put", "id": "CI", "kind": "finding",
+                      "text": "The dims are checked in CI."});
+    let p = Project::seeded(&[seen]);
+
+    // (task, symbol search retried, memory search retried)
+    for (task, symbols, memories) in [
+        (TASK, true, true),
+        ("compute_size contract", true, false),
+        ("dims_are_fixed", false, true),
+        ("compute_size", false, false),
+    ] {
+        let retried =
+            |op: &str| p.request(op, &json!({"query": task})).json()["data"]["relaxed"] == true;
+        assert_eq!(retried("recall"), symbols, "{task}");
+        assert_eq!(retried("memory_search"), memories, "{task}");
+
+        let loose = symbols || memories;
+        let brief = p.read(&["brief", task]).json();
+        let flag = brief["data"].get("relaxed");
+        assert_eq!(flag, loose.then_some(&json!(true)), "{task}: {brief}");
+        // The note stands right under the title.
+        let next = if loose { NOTE } else { "## Symbols" };
+        let md = p.read(&["brief", task, "--format", "md"]);
+        let head = format!("# Brief: {task}\n\n{next}\n");
+        assert!(md.stdout.starts_with(&head), "{md:?}");
+        assert_eq!(md.stdout.contains(NOTE), loose, "{md:?}");
+    }
+
+    // A retry that found nothing marks nothing: here only the literal symbol hit is shown.
+    let p = Project::seeded(&[]);
+    let data = &p
+        .request("memory_search", &json!({"query": "dims_are_fixed"}))
+        .json()["data"];
+    assert_eq!(
+        (&data["relaxed"], &data["items"]),
+        (&json!(true), &json!([]))
+    );
+    let brief = p.read(&["brief", "dims_are_fixed"]).json();
+    assert!(brief["data"].get("relaxed").is_none(), "{brief}");
+}

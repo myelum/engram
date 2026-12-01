@@ -265,6 +265,9 @@ impl TaskBriefOmitted {
 #[serde(rename_all = "camelCase")]
 pub struct TaskBriefData {
     pub task: String,
+    /// True when symbol or memory hits come from a relaxed retry, so matches are loose.
+    #[serde(skip_serializing_if = "is_false")]
+    pub relaxed: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub symbols: Vec<SymbolHit>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -607,6 +610,7 @@ mod tests {
 
         let task_min = TaskBriefData {
             task: "find parser".to_owned(),
+            relaxed: false,
             symbols: vec![],
             memories: vec![],
             test: None,
@@ -622,6 +626,7 @@ mod tests {
 
         let task_omitted = TaskBriefData {
             task: "find parser".to_owned(),
+            relaxed: false,
             symbols: vec![],
             memories: vec![],
             test: Some(TaskBriefTest {

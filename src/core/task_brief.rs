@@ -152,6 +152,9 @@ fn drop_next_dirty(data: &mut DirtyBriefData) -> bool {
 pub fn render_task_brief_markdown(envelope: &Value) -> String {
     let data = &envelope["data"];
     let mut out = format!("# Brief: {}\n", text(data, "task"));
+    if data["relaxed"] == true {
+        out.push_str("\nIncludes loose matches: some results match only part of the task.\n");
+    }
     push_section(&mut out, "Symbols", rows(data, "symbols"), push_symbol);
     push_section(&mut out, "Memories", rows(data, "memories"), push_memory);
     push_test(&mut out, &data["test"]);
@@ -415,6 +418,7 @@ mod tests {
     fn brief(symbols: usize, memories: usize) -> TaskBriefData {
         TaskBriefData {
             task: "task".to_owned(),
+            relaxed: false,
             symbols: (0..symbols).map(symbol).collect(),
             memories: (0..memories).map(memory).collect(),
             test: None,

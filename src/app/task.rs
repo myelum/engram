@@ -56,6 +56,8 @@ struct SearchPage {
 #[derive(Deserialize)]
 struct SearchData {
     items: Vec<SearchRow>,
+    #[serde(default)]
+    relaxed: bool,
 }
 
 #[derive(Deserialize)]
@@ -102,8 +104,9 @@ impl AppDispatcher {
         budget: EffectiveBudget,
     ) -> Result<String, DomainError> {
         let now_secs = self.clock.now_utc_secs();
-        let (symbols, unread) = self.task_symbols(&task, body, now_secs)?;
-        let (candidates, probes_skipped) = self.task_memories(&task, &symbols, now_secs)?;
+        let (symbols, unread, loose_symbols) = self.task_symbols(&task, body, now_secs)?;
+        let (candidates, probes_skipped, loose_memories) =
+            self.task_memories(&task, &symbols, now_secs)?;
         let ranked = rank_matches(candidates, &[]);
         let paths = hit_paths(&symbols);
         let (commits, commits_cut) = if with_commits && !paths.is_empty() {
@@ -115,6 +118,7 @@ impl AppDispatcher {
         let (quirks, quirks_error) = self.delivered_quirks(&paths)?;
         let data = TaskBriefData {
             task,
+            relaxed: loose_symbols || loose_memories,
             test: self.task_test(&symbols),
             symbols,
             memories: ranked.items,
@@ -129,14 +133,15 @@ impl AppDispatcher {
         pack_task_brief(data, unread || probes_skipped || commits_cut, budget)
     }
 
-    /// The verified symbol hits for the task text. The flag is true when the code index was cold,
-    /// busy, out of time or unreadable, so hits may be missing.
+    /// The verified symbol hits for the task text. The first flag is true when the code index was
+    /// cold, busy, out of time or unreadable, so hits may be missing; the second when the hits come
+    /// from a relaxed retry.
     fn task_symbols(
         &self,
         task: &str,
         body: bool,
         now_secs: i64,
-    ) -> Result<(Vec<SymbolHit>, bool), DomainError> {
+    ) -> Result<(Vec<SymbolHit>, bool, bool), DomainError> {
         let recall = RecallArgs {
             query: task.to_owned(),
             path: None,
@@ -155,28 +160,29 @@ impl AppDispatcher {
                 let skipped = &page.skipped;
                 let unread =
                     skipped.busy > 0 || skipped.discovery_limit > 0 || skipped.needs_index > 0;
-                Ok((page.items, unread))
+                let loose = page.relaxed && !page.items.is_empty();
+                Ok((page.items, unread, loose))
             }
             // A code index fault is not a ledger fault: passed on, it would make the dispatcher
             // drop and reopen the ledger.
             Err(e) if matches!(e.code, ErrorCode::IoError | ErrorCode::Corrupt) => {
-                Ok((Vec::new(), true))
+                Ok((Vec::new(), true, false))
             }
             Err(e) => Err(e),
         }
     }
 
     /// What `match` says about each hit file, plus the top live search hits for the task text.
-    /// Drafts, expired and superseded rows are out of both. The flag is true when the shared probe
-    /// deadline skipped a check.
+    /// Drafts, expired and superseded rows are out of both. The first flag is true when the shared
+    /// probe deadline skipped a check; the second when a search hit comes from a relaxed retry.
     fn task_memories(
         &mut self,
         task: &str,
         symbols: &[SymbolHit],
         now_secs: i64,
-    ) -> Result<(Vec<MatchCandidate>, bool), DomainError> {
+    ) -> Result<(Vec<MatchCandidate>, bool, bool), DomainError> {
         let as_of_secs = floor_to_minute_secs(now_secs);
-        let searched = self.search_revs(task, now_secs)?;
+        let searched = self.search_page(task, now_secs)?;
         let live = self.live_memories(as_of_secs)?;
         let probes = Probes::new(&self.source);
         let mut candidates = Vec::new();
@@ -186,10 +192,12 @@ impl AppDispatcher {
         let by_rev: BTreeMap<String, &StoredMemoryRev> =
             live.iter().map(|m| (hex::encode(m.rev), m)).collect();
         let found = searched
+            .items
             .iter()
-            .filter_map(|rev| by_rev.get(rev).copied())
+            .filter_map(|row| by_rev.get(&row.rev).copied())
             .filter(|m| dead_end_stands(m, &mut |ev| probes.evidence(ev)))
             .take(SEARCH_HITS);
+        let linked = candidates.len();
         for m in found {
             let status = m.predicate.as_ref().map(|p| probes.predicate(p));
             candidates.push(candidate(
@@ -199,7 +207,8 @@ impl AppDispatcher {
                 as_of_secs,
             ));
         }
-        Ok((candidates, probes.skipped.get()))
+        let loose = searched.relaxed && candidates.len() > linked;
+        Ok((candidates, probes.skipped.get(), loose))
     }
 
     /// The memories `match` may speak of: no drafts, expired or superseded rows.
@@ -208,9 +217,9 @@ impl AppDispatcher {
         Ok(live.into_iter().map(|l| l.memory).collect())
     }
 
-    /// Revisions on the first `memory_search` page for the task text, best first. The page still
-    /// holds drafts, expired and superseded rows.
-    fn search_revs(&mut self, task: &str, now_secs: i64) -> Result<Vec<String>, DomainError> {
+    /// The first `memory_search` page for the task text, best first. The page still holds drafts,
+    /// expired and superseded rows.
+    fn search_page(&mut self, task: &str, now_secs: i64) -> Result<SearchData, DomainError> {
         let args = MemorySearchArgs {
             query: task.to_owned(),
             snapshot: None,
@@ -225,7 +234,7 @@ impl AppDispatcher {
             .ledger_mut()?
             .memory_search(&args, now_secs, INNER_BUDGET)?;
         let page: SearchPage = decode_page(&encoded)?;
-        Ok(page.data.items.into_iter().map(|row| row.rev).collect())
+        Ok(page.data)
     }
 
     /// The first graph test of the top hit with the `impact` commands for its file; without one,
