@@ -33,6 +33,10 @@ ENGRAM_STORY=S42 pi
 
 Only leases need `ENGRAM_STORY`. The file notes and the auto checkpoint run without it.
 
+The Claude Code hook needs the `timeout` command. Without it the hook sends no claim, heartbeat or
+release, and saves no checkpoint; a held lease expires by its TTL. On macOS, install coreutils and put its
+unprefixed `gnubin` directory on `PATH`, because the hook looks for `timeout`, not `gtimeout`.
+
 ## Claude Code
 
 Merge this into `~/.claude/settings.json` (use your absolute path):
