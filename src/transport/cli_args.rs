@@ -452,7 +452,11 @@ pub(super) enum Command {
     // --- Operator-only CLI commands (never exposed as MCP tools) ---
     /// Initialize project ledger and register trusted worktree root.
     #[command(hide = true)]
-    Init,
+    Init {
+        /// Register the enclosing Git worktree only when eligible; otherwise skip (exit 0).
+        #[arg(long)]
+        auto: bool,
+    },
     /// Show ledger/cache sizes, HEAD, counts, and registered roots.
     #[command(hide = true)]
     Status,

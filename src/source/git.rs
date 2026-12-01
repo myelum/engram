@@ -70,6 +70,21 @@ pub fn inspect_git_worktree(canonical_root: &Path) -> GitWorktreeInfo {
     }
 }
 
+/// Finds the Git worktree containing `path` and returns its canonical top and common dir.
+/// `None` outside Git, in a bare repository, when `path` lies outside the discovered worktree
+/// (`core.worktree`), or when `inspect_git_worktree` would not treat the top as Git.
+#[must_use]
+pub fn discover_worktree_top(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let canonical = fs::canonicalize(path).ok()?;
+    let repo = gix::discover(&canonical).ok()?;
+    let top = fs::canonicalize(repo.workdir()?).ok()?;
+    if !canonical.starts_with(&top) {
+        return None;
+    }
+    let common_dir = inspect_git_worktree(&top).common_dir?;
+    Some((top, common_dir))
+}
+
 /// Computes the exact working-byte blob digest:
 /// `hash("blob " + decimal_length + NUL + bytes)` tagged as `sha1:<hex>` or `sha256:<hex>`.
 /// Never runs clean/smudge filters and never writes Git objects (`ARCHITECTURE.md:155`).
