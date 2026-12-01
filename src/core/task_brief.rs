@@ -13,20 +13,22 @@ use crate::contract::{
 /// Memories and symbols (task brief) or files (zero-arg brief) that budget trimming never drops.
 const KEPT_ROWS: usize = 3;
 
-/// Encodes a task brief inside `budget`, dropping in order: bodies, graphs, memories past the
-/// third, symbols past the third. `omitted` records each drop. Fails with `budget_too_small` when
-/// what is left still does not fit. `truncated` is set for any omission, and when `incomplete` says
-/// a read stopped early and rows may be missing.
+/// Encodes a task brief inside `budget`, dropping in order: bodies, graphs, commits (oldest first),
+/// machine quirks, memories past the third, symbols past the third. `omitted` records each drop but
+/// those of commits and quirks, which it has no field for. Fails with `budget_too_small` when what
+/// is left still does not fit. `truncated` is set for any omission, and when `incomplete` says a
+/// read stopped early and rows may be missing.
 pub fn pack_task_brief(
     mut data: TaskBriefData,
     incomplete: bool,
     budget: EffectiveBudget,
 ) -> Result<String, DomainError> {
+    let mut truncated = incomplete || !data.omitted.is_empty();
     loop {
         let env = EnvelopeOk {
             v: WIRE_VERSION,
             ok: true,
-            truncated: incomplete || !data.omitted.is_empty(),
+            truncated,
             data: &data,
         };
         let (encoded, meas) = encode_envelope_with_lf(&env)
@@ -45,6 +47,7 @@ pub fn pack_task_brief(
                 ..ErrorDetails::default()
             }));
         }
+        truncated = true;
     }
 }
 
@@ -61,6 +64,8 @@ fn drop_next(data: &mut TaskBriefData) -> bool {
             symbol.graph = None;
         }
         data.omitted.graph = true;
+    } else if data.commits.pop().is_some() || data.quirks.pop().is_some() {
+        // Newest-first and best-first lists, so the last row goes. `truncated` alone records it.
     } else if data.memories.len() > KEPT_ROWS {
         data.memories.pop();
         data.omitted.memories = data.omitted.memories.saturating_add(1);
@@ -74,8 +79,8 @@ fn drop_next(data: &mut TaskBriefData) -> bool {
 }
 
 /// Encodes a zero-arg brief inside `budget`, dropping in order: outline names, the handoff's next
-/// steps and verification, memories past each file's first, listed paths, the handoff, files past
-/// the third. Fails with `budget_too_small` when what is left still does not fit. `truncated` is
+/// steps and verification, machine quirks, memories past each file's first, listed paths, the
+/// handoff, files past the third. Fails with `budget_too_small` when what is left still does not fit. `truncated` is
 /// set for any drop, and when `incomplete` says rows may already be missing.
 pub fn pack_dirty_brief(
     mut data: DirtyBriefData,
@@ -125,6 +130,9 @@ fn drop_next_dirty(data: &mut DirtyBriefData) -> bool {
         handoff.verification = None;
         return true;
     }
+    if data.quirks.pop().is_some() {
+        return true;
+    }
     if let Some(file) = data.files.iter_mut().rev().find(|f| f.memories.len() > 1) {
         return file.memories.pop().is_some();
     }
@@ -156,17 +164,7 @@ pub fn render_task_brief_markdown(envelope: &Value) -> String {
             let _ = writeln!(out, "- {id} {time}: {}", text(c, "summary"));
         },
     );
-    push_section(
-        &mut out,
-        "Machine Quirks",
-        rows(data, "quirks"),
-        |out, q| {
-            let _ = writeln!(out, "- [{}] {}", text(q, "id"), indented(text(q, "text")));
-        },
-    );
-    if let Some(error) = data["quirksError"].as_str() {
-        let _ = writeln!(out, "\nMachine quirks unavailable: {error}");
-    }
+    push_quirks(&mut out, data);
     if envelope["truncated"] == true {
         push_truncation(&mut out, &data["omitted"]);
     }
@@ -196,10 +194,21 @@ pub fn render_dirty_brief_markdown(envelope: &Value) -> String {
     }
     push_section(&mut out, "Files", rows(data, "files"), push_dirty_file);
     push_handoff(&mut out, &data["latestHandoff"]);
+    push_quirks(&mut out, data);
     if envelope["truncated"] == true {
         out.push_str("\n## Truncated\n- rows were left out or not read\n");
     }
     out
+}
+
+/// The machine quirks of a live brief, or why they could not be read.
+fn push_quirks(out: &mut String, data: &Value) {
+    push_section(out, "Machine Quirks", rows(data, "quirks"), |out, q| {
+        let _ = writeln!(out, "- [{}] {}", text(q, "id"), indented(text(q, "text")));
+    });
+    if let Some(error) = data["quirksError"].as_str() {
+        let _ = writeln!(out, "\nMachine quirks unavailable: {error}");
+    }
 }
 
 fn push_dirty_file(out: &mut String, file: &Value) {

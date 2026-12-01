@@ -65,25 +65,31 @@ fn trimmed(mut item: MatchItem) -> MatchItem {
     item
 }
 
-/// Encodes the answer, moving the lowest-ranked rows into `omitted` until it fits `budget`.
-/// Fails when not even the first row fits, so a small budget never reads as "nothing to know".
-/// `truncated` is set for omitted rows, and when `probes_skipped` says rows may be missing.
+/// Encodes the answer inside `budget`: machine quirks go first, then the lowest-ranked rows move
+/// into `omitted`. Fails when not even the first row fits, so a small budget never reads as
+/// "nothing to know". `truncated` is set for any drop, and when `incomplete` says rows may be
+/// missing.
 pub fn pack_match_envelope(
     mut data: MatchData,
-    probes_skipped: bool,
+    mut incomplete: bool,
     budget: EffectiveBudget,
 ) -> Result<String, DomainError> {
     loop {
         let env = EnvelopeOk {
             v: WIRE_VERSION,
             ok: true,
-            truncated: probes_skipped || data.omitted > 0,
+            truncated: incomplete || data.omitted > 0,
             data: &data,
         };
         let (encoded, meas) = encode_envelope_with_lf(&env)
             .map_err(|_| DomainError::new(ErrorCode::InternalError, "match encode failed"))?;
         if fits(meas, budget) {
             return Ok(encoded);
+        }
+        // A quirk never displaces a memory row.
+        if data.quirks.pop().is_some() {
+            incomplete = true;
+            continue;
         }
         if data.items.len() <= 1 {
             return Err(DomainError::new(

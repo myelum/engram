@@ -257,8 +257,9 @@ impl AppDispatcher {
             OperationV1::Brief(BriefArgs {
                 task: Some(task),
                 body,
+                commits,
                 ..
-            }) => return self.task_brief_op(task, body, budget),
+            }) => return self.task_brief_op(task, body, commits, budget),
             OperationV1::Brief(BriefArgs { story: None, .. }) => {
                 return self.dirty_brief_op(budget);
             }

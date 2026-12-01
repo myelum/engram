@@ -359,6 +359,9 @@ fn validate_resume(a: &ResumeArgs) -> Result<(), DomainError> {
 
 fn validate_brief(a: &BriefArgs) -> Result<(), DomainError> {
     let invalid = |msg: &str| Err(DomainError::new(ErrorCode::InvalidInput, msg));
+    if a.commits && a.task.is_none() {
+        return invalid("brief commits applies only to a task");
+    }
     match (&a.story, &a.task) {
         (Some(story), None) => {
             validate_logical_id(story, "story")?;
