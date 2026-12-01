@@ -101,6 +101,16 @@ pub(super) fn note_output(text: &str) {
     }
 }
 
+/// Takes the envelope facts for a run that printed a rendering of `envelope` (`brief --format
+/// md`). Bytes stay those that `note_output` counted.
+pub(super) fn note_response(envelope: &str) {
+    if let Ok(mut slot) = PENDING.lock()
+        && let Some(pending) = slot.as_mut()
+    {
+        pending.response = read_response(envelope, pending.op == "boot");
+    }
+}
+
 /// Appends the line of the started run, if any.
 pub(super) fn finish() {
     let pending = PENDING.lock().ok().and_then(|mut slot| slot.take());
