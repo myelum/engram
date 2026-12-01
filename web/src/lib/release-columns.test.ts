@@ -66,6 +66,13 @@ describe("releaseColumns", () => {
   });
 });
 
+describe("no announced release", () => {
+  it("ends the row at the newest release when nothing is planned", () => {
+    const row = releaseColumns(list(...minors(1, 7)), undefined);
+    expect(row.map(label)).toEqual(["older 1.0–1.1", "1.2", "1.3", "1.4", "1.5", "1.6"]);
+  });
+});
+
 describe("version order", () => {
   it("sorts an unsorted list by numeric version, patch versions included", () => {
     const row = columns(["2.0", "1.10", "1.2.1", "1.3", "1.2", "1.0"], "2.1");

@@ -15,7 +15,220 @@
     <script src="/theme-init.js"></script>
   </head>
   <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+<a class="skip-link" href="#main">Skip to content</a>
+<div class="wrap">
+<header>
+  <div class="brand"><canvas id="mark" aria-hidden="true"></canvas>engram</div>
+  <nav aria-label="Page"><a href="#how">How it works</a><a href="#results">Results</a><a href="#install">Install</a><button class="theme" id="theme" type="button" aria-label="Switch theme"><span aria-hidden="true"></span></button></nav>
+</header>
+
+<main id="main">
+<div class="hero">
+  <div class="pitch">
+    <h1>Pick up where the last agent stopped.</h1>
+    <p class="lede">engram is local memory for coding agents. It remembers which test passed on which bytes, and says so when that stops being true.</p>
+  </div>
+
+  <div class="stage">
+    <div class="seal" id="seal" role="img" aria-label="Seal engraved from the hash of src/sync/retry.rs">
+      <div class="halo"></div>
+      <div class="layer" style="--depth:0"><canvas id="rim"></canvas></div>
+      <div class="layer" style="--depth:3; --dur:520s; --dir:reverse"><canvas id="l3"></canvas></div>
+      <div class="layer" style="--depth:6; --dur:330s"><canvas id="l2"></canvas></div>
+      <div class="layer" style="--depth:10; --dur:224s; --dir:reverse"><canvas id="l1"></canvas></div>
+      <div class="layer" style="--depth:14; --dur:90s"><canvas id="l0"></canvas></div>
+    </div>
+    <p class="hash"><span>git blob</span><code id="hash">778a0391 88ddf868 b8868eb5 152f76dc 30623947</code></p>
+    <div class="verdict" id="verdict" data-state="ok">
+      <div aria-live="polite">
+        <p class="v-title" id="v-title">cargo test retry still holds</p>
+        <p class="v-body" id="v-body">The file has the same bytes as when the test passed.</p>
+      </div>
+      <button class="btn" id="toggle" type="button">Change the code</button>
+      <div class="compare">
+        <figure><canvas id="mini-then" aria-hidden="true"></canvas><figcaption>When it passed<code>778a0391</code></figcaption></figure>
+        <span class="eq" id="eq" role="img" aria-label="matches">=</span>
+        <figure><canvas id="mini-now" aria-hidden="true"></canvas><figcaption>The file now<code id="h-now">778a0391</code></figcaption></figure>
+      </div>
+    </div>
+  </div>
+
+  <div class="editor-card">
+    <div class="card-head"><code>src/sync/retry.rs</code><span>Demo repository. Type in it.</span></div>
+    <div class="editor">
+      <pre id="hl" aria-hidden="true"></pre>
+      <textarea id="code" aria-label="Source of src/sync/retry.rs, editable" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off"></textarea>
+    </div>
+    <div class="says" id="says" data-state="ok">engram 1.6.0 brief says<code id="brief">- `cargo test retry`: Pass (Matching) — retry loop</code></div>
+  </div>
+</div>
+
+<dl class="figures">
+  <div><dt>fewer prompt tokens to resume a task</dt><dd>42%</dd></div>
+  <div><dt>fewer prompt tokens to fix a real bug</dt><dd>37%</dd></div>
+  <div><dt>bug fixes passed, against 16/24 from scratch</dt><dd>20/24</dd></div>
+</dl>
+<p class="note">Engram 1.6.0 against starting from scratch, median of four models. Resuming, Hy4 read 60% more; engram passed 34 of 36 runs, as many as from scratch but fewer than 1.5.0 (35) and 1.4.0 (36). A written handoff passed 19 of 24 bug fixes. Handing over, engram read more than a plain notes file with all three models measured there, and passed 16 of 18 runs; the notes file passed all 18. <a href="#results">Method</a></p>
+
+<section class="band" id="how">
+  <div class="intro">
+    <h2>A handoff that checks itself</h2>
+    <p>A new session usually starts by re-reading the code. A written note saves that work, then goes stale without telling anyone. engram keeps the note and compares it with your files.</p>
+  </div>
+  <ol class="steps">
+    <li><div class="art"><canvas data-seal="then" data-sweep="0.62" aria-hidden="true"></canvas></div><h3>An agent works</h3><p>It saves what it decided, what failed and which rules must hold.</p><code>engram remember --kind dead-end …</code></li>
+    <li><div class="art"><canvas data-seal="then" aria-hidden="true"></canvas></div><h3>The session ends</h3><p>The handoff records the next step and each check, sealed to the files it covered.</p><code>engram handoff save …</code></li>
+    <li><div class="art"><canvas data-seal="now" aria-hidden="true"></canvas></div><h3>The code moves on</h3><p>You or another agent edit files. Nothing runs in the background.</p></li>
+    <li><div class="art"><div class="pair"><canvas data-seal="then" aria-hidden="true"></canvas><span role="img" aria-label="does not match">≠</span><canvas data-seal="now" aria-hidden="true"></canvas></div></div><h3>A new session starts</h3><p>It reads one short brief and sees what to run again.</p><code>engram brief --story S1</code></li>
+  </ol>
+</section>
+
+<section class="band" id="results">
+  <div class="intro">
+    <h2>Measured, then graded</h2>
+    <p>Five models in two rounds did the same tasks on one 40-crate Rust workspace, with engram and without it. Pick a task and a model.</p>
+  </div>
+
+  <div class="filters">
+    <div class="seg" role="group" aria-label="Task" data-filter="suite">
+      <button type="button" data-value="resume" aria-pressed="true">Resume</button>
+      <button type="button" data-value="discovery" aria-pressed="false">Find code</button>
+      <button type="button" data-value="coding" aria-pressed="false">Fix a bug</button>
+      <button type="button" data-value="relay" aria-pressed="false">Hand over</button>
+    </div>
+    <p class="task-says" id="task-says"></p>
+    <div class="seg models" role="group" aria-label="Model" data-filter="model"></div>
+    <p class="fine">Under each model: tokens read with engram, against its own runs without it. Models marked 1.5 are from the round before.</p>
+  </div>
+
+  <div class="answer" aria-live="polite" aria-atomic="true">
+    <h3 id="answer-title"></h3>
+    <dl class="facts" id="facts"></dl>
+  </div>
+
+  <div class="duo" id="charts">
+    <figure class="panel">
+      <figcaption><h3>Tokens read</h3><span id="unit-tokens"></span></figcaption>
+      <div class="tapes" id="tapes"></div>
+    </figure>
+    <figure class="panel">
+      <figcaption><h3>Time taken</h3><span id="unit-time"></span></figcaption>
+      <div class="tapes" id="tapes-time"></div>
+    </figure>
+  </div>
+  <p class="fine">Fewer squares is better. Each number is a median, failed runs included.</p>
+  <details>
+    <summary>Every model on this task, as a table</summary>
+    <div class="scroll"><table id="points"></table></div>
+  </details>
+
+  <div class="sub">
+    <h3>Each release read less</h3>
+    <p>Median prompt tokens for the same three read-only tasks in the earlier setup: 105 runs on engram 1.0 to 1.4, not isolated. Do not compare them with the numbers above.</p>
+  </div>
+  <div class="progress" id="progress"></div>
+  <details>
+    <summary>Bug fixes in the earlier setup, on 1.4</summary>
+    <div class="scroll">
+      <table>
+        <thead><tr><th scope="col">Model</th><th scope="col">engram 1.4</th><th scope="col">Written handoff</th><th scope="col">From scratch</th></tr></thead>
+        <tbody>
+          <tr><td>DeepSeek v4.1 Flash</td><td>171,395<small>4/4 · 68.7 s</small></td><td>381,315<small>4/4 · 114.2 s</small></td><td>370,566<small>4/4 · 94.3 s</small></td></tr>
+          <tr><td>Qwen 4 Max</td><td>212,141<small>3/4 · 136.5 s</small></td><td>237,265<small>4/4 · 160.3 s</small></td><td>421,073<small>2/4 · 197.5 s</small></td></tr>
+          <tr><td>Gemini 4 Neon Medium</td><td>294,481<small>2/2 · 104.0 s</small></td><td>404,913<small>2/2 · 133.8 s</small></td><td>310,921<small>1/2 · tokens of the passing run</small></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </details>
+
+  <div class="sub"><h3>Quick enough to run every session</h3></div>
+  <dl class="speed">
+    <div><dt>first index, empty cache</dt><dd>5.88<small>s</small></dd></div>
+    <div><dt>repeat index, nothing changed</dt><dd>0.47<small>s</small></dd></div>
+    <div><dt>brief for one story</dt><dd>31<small>ms</small></dd></div>
+  </dl>
+  <p class="fine">Engram 1.4.0 on 4,593 indexed files, 29 November 2026. First and repeat index: 1.2 took 6.42 s and 0.60 s, 1.3 took 6.09 s and 0.48 s.</p>
+
+  <div class="caveat">
+    <div><h3>Where engram does not win</h3><p class="fine">Lines that name no round are about engram 1.6.0.</p></div>
+    <ul id="losses">
+      <li>In the 1.5.0 round, 1.5.0 passed 10 of 12 bug fixes; 1.4.0 passed 12 and a fresh start 11.</li>
+      <li>In the 1.5.0 round, 1.4.0 read fewer tokens and finished sooner than 1.5.0 on DeepSeek bug fixes.</li>
+      <li>In the 1.5.0 round, finding code was only even with plain search: engram read fewer tokens with DeepSeek, slightly more with Qwen.</li>
+      <li>In an earlier setup, on static tasks with a handoff note guaranteed fresh, prose was cheaper: 14,812 tokens against 25,060 for engram 1.0.</li>
+      <li>In the earlier 1.4 bug-fix setup, a written handoff passed 10 of 10. Engram passed 9 of 10, with one timeout on Qwen 4 Max. From scratch passed 7 of 10.</li>
+    </ul>
+  </div>
+  <details>
+    <summary>How these were measured</summary>
+    <ul>
+      <li>1.6.0 round, 1 December 2026: GLM 5.3, DeepSeek v4.1 Flash, Hy4 and Muse Spark 1.3 through Pi on OpenCode Go, each at its highest thinking level, on a pinned clone of the workspace. Engram 1.6.0, 1.5.0 and 1.4.0, a written handoff and a start from scratch. The four models ran side by side on one machine, at times next to other builds, so wall times are slower than one model alone.</li>
+      <li>1.5.0 round, 30 November 2026: 192 runs of DeepSeek v4.1 Flash and Qwen 4 Max through Pi, one model at a time.</li>
+      <li>Each run saw only a fresh clone, an empty home, its own binary and its own memory. Medians include failed and timed-out runs.</li>
+      <li>A script graded every bug fix in an offline sandbox after the agent exited: the crate tests, clippy without warnings, a hidden test and a new test in the change.</li>
+      <li>Resume: three unfinished tasks, 120 s limit. Find code: four questions, 120 s. Bug fixes: two real Rust bugs, 360 s (240 s in the 1.5.0 round). Hand over: the same bugs split between two agents with 360 s each; without engram the first leaves a notes file or a written handoff. Some runs plant a false note between them. The Hy4 benchmark was stopped after 5 of its 27 hand-over runs, too few to show. Its one engram run there hit the time limit.</li>
+      <li>Small samples, at most 12 runs per model, task and setup, on one machine and one agent harness.</li>
+      <li>Earlier setup, 29 November: three read-only tasks, five methods, three repeats with Qwen and DeepSeek, one with Neon. Gemini 4 Neon totals include about 19,000 tokens of harness prompt on every turn, so its savings look smaller.</li>
+    </ul>
+  </details>
+</section>
+
+<section class="band" id="trust">
+  <div class="intro"><h2>Memory you can check</h2><p>An agent acts on what it remembers, so every answer is tied to something verifiable.</p></div>
+  <div class="trust">
+    <div><h3>Code answers are checked against the file</h3><p>A symbol's lines are returned only after the current bytes are read. A changed file is never quoted from a stale index.</p><p class="fact">4,593 files: 5.9 s first index, 0.47 s after</p></div>
+    <div><h3>Rules show up where they apply</h3><p>Scope a rule to a folder, and only sessions working in that folder see it. The others stay small.</p><p class="fact">--scope src/sync/</p></div>
+    <div><h3>A dead agent cannot overwrite a live one</h3><p>Each claim on a task carries a number. A late write with an old number is refused.</p><p class="fact">claim · heartbeat · release</p></div>
+  </div>
+  <figure class="panel shelf">
+    <figcaption><h3>How long a note can stay in the briefing</h3><span>The briefing is what an agent reads first in a new session</span></figcaption>
+    <ul class="legend"><li><i class="k-in"></i>In the briefing</li><li><i class="k-out"></i>Dropped from it, search still finds it</li></ul>
+    <ol>
+      <li class="forever" style="--t:1" title="Never leaves the briefing"><p><b>Pinned note</b><span>“Never log secrets.”</span></p><i style="--d:100%" aria-hidden="true"></i><em>Always</em></li>
+      <li style="--t:0.828" title="Up to 447 days"><p><b>Rule</b><span>“Run tests with cargo nextest.”</span></p><i style="--d:82.8%" aria-hidden="true"></i><em>15 months</em></li>
+      <li style="--t:0.272" title="Up to 147 days"><p><b>Decision</b><span>“Use SQLite, not Postgres.”</span></p><i style="--d:27.2%" aria-hidden="true"></i><em>5 months</em></li>
+      <li style="--t:0.12" title="Up to 65 days"><p><b>Finding</b><span>“The slow test is a btrfs quirk.”</span></p><i style="--d:12.0%" aria-hidden="true"></i><em>2 months</em></li>
+      <li style="--t:0.065" title="Up to 35 days"><p><b>Open blocker</b><span>“CI fails: a token is missing.”</span></p><i style="--d:6.5%" aria-hidden="true"></i><em>5 weeks</em></li>
+      <li style="--t:0.017" title="Up to 9 days"><p><b>File pointer</b><span>“Retries live in src/sync/retry.rs.”</span></p><i style="--d:1.7%" aria-hidden="true"></i><em>9 days</em></li>
+    </ol>
+    <div class="axis" aria-hidden="true"><span><b style="left:0">today</b><b style="left:33.8%">6 months</b><b style="left:67.6%">1 year</b></span></div>
+    <p class="fine">Times count from a note's last update. Updating a note starts its clock again. Reading it does not.</p>
+  </figure>
+  <p class="local">It all stays on your machine. One Rust binary, a ledger chained by SHA-256, no cloud, no account, no embeddings, no daemon.</p>
+</section>
+
+<section class="band" id="install">
+  <div class="intro"><h2>Install</h2><p>Build once from a checkout of engram, then run the rest inside your project.</p></div>
+  <div class="install">
+    <ol class="cmds">
+      <li><code>cargo build --release</code><small>Builds the single binary.</small><button class="copy" type="button" aria-label="Copy cargo build --release">Copy</button></li>
+      <li><code>engram init</code><small>Registers your repository.</small><button class="copy" type="button" aria-label="Copy engram init">Copy</button></li>
+      <li><code>engram admin index --all</code><small>Indexes your code.</small><button class="copy" type="button" aria-label="Copy engram admin index --all">Copy</button></li>
+      <li><code>engram brief</code><small>Briefs your next session.</small><button class="copy" type="button" aria-label="Copy engram brief">Copy</button></li>
+    </ol>
+    <p class="vh" id="copied" aria-live="polite"></p>
+    <div class="aside">
+      <h3>Works with</h3>
+      <ul class="chips"><li>Claude Code</li><li>Antigravity</li><li>Pi</li><li>Any agent with a shell</li><li>MCP</li></ul>
+      <h3>New in 1.6</h3>
+      <ul>
+        <li>A brief built from your task or your uncommitted changes.</li>
+        <li>With the adapters, a file's notes arrive while the agent works on it.</li>
+        <li>Changed work gets a checkpoint when a session ends.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <canvas id="releases" role="img" aria-label="A disc with one engraved band per release, 1.0 to 1.6"></canvas>
+  <div>
+    <p>Each release engraved one more band: 1.0 ledger · 1.1 fast indexing · 1.2 larger briefings · 1.3 drift detection · 1.4 scoped rules · 1.5 sandbox reads · 1.6 notes arrive with the work.</p>
+    <p>engram 1.6.0. Benchmarks: 1.6.0 on four models, with earlier rounds on 1.5.0 and before.</p>
+  </div>
+</footer>
+</div>
+    <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
