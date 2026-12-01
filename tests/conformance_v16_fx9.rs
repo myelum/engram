@@ -245,3 +245,85 @@ fn v16_fx9_markdown_neutralises_what_only_looks_like_code_or_escaped() {
         assert_eq!(shown(text), expected, "{text:?}");
     }
 }
+
+#[test]
+fn v16_fx11_commit_summaries_are_inert() {
+    let md = render_task_brief_markdown(&json!({"data": {"task": "t", "commits": [
+        {"id": "abc1234", "time": "now", "summary": "![x](https://e.example/i.png) <img>"}]}}));
+
+    assert_eq!(
+        md,
+        "# Brief: t\n\n## Recent Commits\n- abc1234 now: \\![x](https://e.example/i.png) \\<img>\n"
+    );
+}
+
+#[test]
+fn v16_fx11_paths_and_branch_names_are_inert() {
+    let (path, inert) = ("![i](u)<b>.rs", "\\![i](u)\\<b>.rs");
+    let location = json!({"name": "n", "path": path, "line": 1});
+
+    let task = render_task_brief_markdown(&json!({"data": {
+        "task": "t",
+        "symbols": [{"name": "s", "kind": "fn", "path": path, "firstLine": 1, "lastLine": 2,
+                     "signature": "fn s()", "graph": {"callers": [location]}}],
+        "test": location}}));
+    assert_eq!(
+        task,
+        format!(
+            "# Brief: t\n\n## Symbols\n### s (fn) {inert}:1-2\n`fn s()`\n\
+             - Callers: n ({inert}:1)\n\n## Test\n- n ({inert}:1)\n"
+        )
+    );
+
+    let dirty = render_dirty_brief_markdown(&json!({"data": {
+        "branch": "wip<script>", "modified": [path], "deleted": [path], "untracked": [path],
+        "files": [{"path": path}]}}));
+    assert_eq!(
+        dirty,
+        format!(
+            "# Brief: working tree\n\nBranch: wip\\<script>\n\n## Modified\n- {inert}\n\
+             \n## Deleted\n- {inert}\n\n## Untracked\n- {inert}\n\n## Files\n### {inert}\n"
+        )
+    );
+}
+
+#[test]
+fn v16_fx11_story_packets_omit_expired_and_superseded_memories() {
+    // `expiresAt` must be in the future at commit time, so the reads move past it with `--as-of`.
+    const BEFORE_EXPIRY: &str = "2097-01-01T00:00:00Z";
+    const AFTER_EXPIRY: &str = "2099-01-01T00:00:00Z";
+    let project = Project::seeded(|p| {
+        let finding = |id: &str, file: &str| {
+            json!({"type": "memory.put", "id": id, "kind": "finding", "text": format!("note {id}"),
+                   "story": "S-1", "evidence": p.evidence(file)})
+        };
+        let mut expired = finding("EXPIRED", "src/hidden/a.rs");
+        expired["expiresAt"] = json!("2098-01-01T00:00:00Z");
+        let mut kept = finding("KEPT", "src/shown/b.rs");
+        kept["supersedes"] = json!(["OLD"]);
+        vec![
+            scoped_rule("RULE-HIDDEN", "src/hidden/"),
+            scoped_rule("RULE-SHOWN", "src/shown/"),
+            expired,
+            finding("OLD", "src/hidden/a.rs"),
+            kept,
+        ]
+    });
+    let read =
+        |command: &str, as_of: &str| project.json(&[command, "--story", "S-1", "--as-of", as_of]);
+
+    let live = read("resume", BEFORE_EXPIRY);
+    assert_eq!(
+        ids(&live["data"]["memories"]),
+        ["EXPIRED", "KEPT"],
+        "{live}"
+    );
+
+    let resume = read("resume", AFTER_EXPIRY);
+    assert_eq!(ids(&resume["data"]["memories"]), ["KEPT"], "{resume}");
+    assert_eq!(ids(&resume["data"]["constraints"]), ["RULE-SHOWN"]);
+
+    let brief = read("brief", AFTER_EXPIRY);
+    assert_eq!(ids(&brief["data"]["memories"]), ["KEPT"], "{brief}");
+    assert_eq!(ids(&brief["data"]["applicableRules"]), ["RULE-SHOWN"]);
+}

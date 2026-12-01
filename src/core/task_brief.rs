@@ -180,7 +180,7 @@ pub fn render_task_brief_markdown(envelope: &Value) -> String {
         rows(data, "commits"),
         |out, c| {
             let (id, time) = (text(c, "id"), text(c, "time"));
-            let _ = writeln!(out, "- {id} {time}: {}", text(c, "summary"));
+            push_inert_line(out, &format!("- {id} {time}: {}", text(c, "summary")));
         },
     );
     push_quirks(&mut out, data);
@@ -200,7 +200,7 @@ pub fn render_dirty_brief_markdown(envelope: &Value) -> String {
         let _ = writeln!(out, "\nClean tree. Next: {}", text(data, "hint"));
     }
     if let Some(branch) = data["branch"].as_str() {
-        let _ = writeln!(out, "\nBranch: {branch}");
+        push_inert_line(&mut out, &format!("\nBranch: {branch}"));
     }
     for (key, title) in [
         ("modified", "Modified"),
@@ -208,7 +208,7 @@ pub fn render_dirty_brief_markdown(envelope: &Value) -> String {
         ("untracked", "Untracked"),
     ] {
         push_section(&mut out, title, rows(data, key), |out, path| {
-            let _ = writeln!(out, "- {}", path.as_str().unwrap_or_default());
+            push_inert_line(out, &format!("- {}", path.as_str().unwrap_or_default()));
         });
     }
     push_section(&mut out, "Files", rows(data, "files"), push_dirty_file);
@@ -232,7 +232,7 @@ fn push_quirks(out: &mut String, data: &Value) {
 }
 
 fn push_dirty_file(out: &mut String, file: &Value) {
-    let _ = writeln!(out, "### {}", text(file, "path"));
+    push_inert_line(out, &format!("### {}", text(file, "path")));
     let names: Vec<&str> = rows(file, "symbols")
         .iter()
         .filter_map(Value::as_str)
@@ -275,6 +275,13 @@ fn neutralise_from(out: &mut String, start: usize) {
     out.push_str(&neutralise_active_markdown(&added));
 }
 
+/// Appends a line that carries Git-derived text (commit summary, path or branch name), with its
+/// images and raw HTML defused.
+fn push_inert_line(out: &mut String, line: &str) {
+    out.push_str(&neutralise_active_markdown(line));
+    out.push('\n');
+}
+
 fn text<'a>(row: &'a Value, key: &str) -> &'a str {
     row[key].as_str().unwrap_or_default()
 }
@@ -299,8 +306,7 @@ fn push_section(out: &mut String, title: &str, items: &[Value], push: fn(&mut St
 }
 
 fn push_symbol(out: &mut String, symbol: &Value) {
-    let _ = writeln!(
-        out,
+    let heading = format!(
         "### {} ({}) {}:{}-{}",
         text(symbol, "name"),
         text(symbol, "kind"),
@@ -308,6 +314,7 @@ fn push_symbol(out: &mut String, symbol: &Value) {
         symbol["firstLine"],
         symbol["lastLine"],
     );
+    push_inert_line(out, &heading);
     let _ = writeln!(out, "`{}`", text(symbol, "signature"));
     for (key, label) in [
         ("callers", "Callers"),
@@ -316,7 +323,7 @@ fn push_symbol(out: &mut String, symbol: &Value) {
     ] {
         let found: Vec<String> = rows(&symbol["graph"], key).iter().map(location).collect();
         if !found.is_empty() {
-            let _ = writeln!(out, "- {label}: {}", found.join(", "));
+            push_inert_line(out, &format!("- {label}: {}", found.join(", ")));
         }
     }
     if let Some(body) = symbol["body"].as_str() {
@@ -372,7 +379,7 @@ fn push_test(out: &mut String, test: &Value) {
     let _ = writeln!(out, "\n## Test");
     let found = location(test);
     if !found.is_empty() {
-        let _ = writeln!(out, "- {found}");
+        push_inert_line(out, &format!("- {found}"));
     }
     for command in rows(test, "commands") {
         let _ = writeln!(out, "- `{}`", command.as_str().unwrap_or_default());
