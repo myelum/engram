@@ -23,6 +23,10 @@ pub const MAX_LIST_LIMIT: usize = 100;
 pub const MAX_CHANGES_PER_COMMIT: usize = 256;
 /// Maximum `supersedes` + `contradicts` links per memory revision.
 pub const MAX_MEMORY_LINKS: usize = 4;
+/// Minimum explicit lease TTL override in seconds (`claim` and `heartbeat`).
+pub const MIN_LEASE_TTL_SECONDS: i64 = 30;
+/// Maximum explicit lease TTL override in seconds (`claim` and `heartbeat`, 2 hours).
+pub const MAX_LEASE_TTL_SECONDS: i64 = 7_200;
 
 /// Wire and storage UTF-8 byte limits (`ARCHITECTURE.md:57` & v1.2 amendments).
 pub mod limits {

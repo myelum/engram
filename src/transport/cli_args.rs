@@ -375,6 +375,9 @@ pub(super) enum Command {
         model: String,
         #[arg(long, default_value = "timer")]
         lease_mode: CliLeaseMode,
+        /// Optional lease TTL override in seconds (30..=7200; defaults to lease mode TTL).
+        #[arg(long, value_name = "SECONDS")]
+        ttl: Option<i64>,
     },
     /// Renew an active fenced claim monotonically.
     #[command(hide = true)]
@@ -389,6 +392,9 @@ pub(super) enum Command {
         beat_seq: u64,
         #[arg(long)]
         model: Option<String>,
+        /// Optional lease TTL override in seconds (30..=7200; defaults to the claim's lease mode TTL).
+        #[arg(long, value_name = "SECONDS")]
+        ttl: Option<i64>,
     },
     /// Release an active fenced claim.
     #[command(hide = true)]
@@ -428,7 +434,7 @@ pub(super) enum Command {
     /// Inspect a memory or ticket revision.
     #[command(hide = true)]
     Inspect {
-        /// Item kind; omit to try memory first, then ticket.
+        /// Item kind; omit to try memory first, then ticket (`story` expands dependencies, linked memories, and live claim unless `--view default` is passed).
         #[arg(long)]
         kind: Option<CliInspectKind>,
         /// Memory or ticket ID (or pass --id).
@@ -445,8 +451,9 @@ pub(super) enum Command {
         snapshot: Option<String>,
         #[arg(long)]
         verify_evidence: bool,
-        #[arg(long, default_value = "default")]
-        view: CliInspectView,
+        /// View mode (`default` or `story`; defaults to `story` when `--kind story` is passed, otherwise `default`).
+        #[arg(long)]
+        view: Option<CliInspectView>,
     },
     /// Read latest open or specific structured session handoffs.
     Handoff {

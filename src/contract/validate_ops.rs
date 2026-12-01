@@ -7,10 +7,11 @@ use crate::contract::requests::{
 };
 use crate::contract::types::{
     DomainError, ErrorCode, EvidenceRef, InspectKind, InspectView, MAX_CHANGES_PER_COMMIT,
-    MAX_MEMORY_LINKS, MemoryKind, format_utc_timestamp, limits, parse_nonneg_decimal_id,
-    parse_positive_decimal_id, parse_utc_timestamp, validate_evidence_span, validate_limit,
-    validate_logical_id, validate_relative_path, validate_sha256_hex, validate_tagged_blob,
-    validate_text, validate_uuid,
+    MAX_LEASE_TTL_SECONDS, MAX_MEMORY_LINKS, MIN_LEASE_TTL_SECONDS, MemoryKind,
+    format_utc_timestamp, limits, parse_nonneg_decimal_id, parse_positive_decimal_id,
+    parse_utc_timestamp, validate_evidence_span, validate_limit, validate_logical_id,
+    validate_relative_path, validate_sha256_hex, validate_tagged_blob, validate_text,
+    validate_uuid,
 };
 use crate::contract::validate_v11::{validate_ticket_patch, validate_ticket_put};
 
@@ -263,6 +264,19 @@ pub(super) fn validate_diff(a: &DiffArgs) -> Result<(), DomainError> {
     Ok(())
 }
 
+/// Validates an optional lease TTL override (`30..=7200` seconds).
+fn validate_lease_ttl(ttl: Option<i64>) -> Result<(), DomainError> {
+    if let Some(secs) = ttl
+        && !(MIN_LEASE_TTL_SECONDS..=MAX_LEASE_TTL_SECONDS).contains(&secs)
+    {
+        return Err(DomainError::new(
+            ErrorCode::InvalidInput,
+            format!("ttlSeconds must be in [{MIN_LEASE_TTL_SECONDS}, {MAX_LEASE_TTL_SECONDS}]"),
+        ));
+    }
+    Ok(())
+}
+
 /// Validates `claim` args and canonicalizes its UUIDs.
 pub(super) fn validate_claim(a: &mut ClaimArgs) -> Result<(), DomainError> {
     validate_logical_id(&a.story, "story")?;
@@ -272,6 +286,7 @@ pub(super) fn validate_claim(a: &mut ClaimArgs) -> Result<(), DomainError> {
     validate_text(&a.session, "session", limits::SESSION_FIELD, false, true)?;
     validate_text(&a.harness, "harness", limits::SHORT_LABEL, false, true)?;
     validate_text(&a.model, "model", limits::SESSION_FIELD, false, true)?;
+    validate_lease_ttl(a.ttl_seconds)?;
     Ok(())
 }
 
@@ -289,6 +304,7 @@ pub(super) fn validate_heartbeat(a: &mut HeartbeatArgs) -> Result<(), DomainErro
     if let Some(model) = &a.model {
         validate_text(model, "model", limits::SESSION_FIELD, false, true)?;
     }
+    validate_lease_ttl(a.ttl_seconds)?;
     Ok(())
 }
 

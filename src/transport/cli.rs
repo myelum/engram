@@ -200,7 +200,7 @@ fn run_v1_request_command(
             command,
             Command::Inspect {
                 kind: None,
-                view: CliInspectView::Default,
+                view: None | Some(CliInspectView::Default),
                 ..
             }
         );
