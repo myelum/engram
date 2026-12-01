@@ -25,6 +25,49 @@ use crate::transport::cli_ops::{
 /// One `evidence` pointer plus the seven `extraEvidence` slots of `memory.put`.
 const MAX_EVIDENCE_POINTERS: usize = 8;
 
+/// CLI shorthand `engram unpin --id <ID>`: builds one atomic `commit` with `memory.pin`
+/// (`pinned: false`) against live HEAD and auto-generated UUIDv4 `requestId` (v1.6.2).
+pub(super) fn cmd_unpin(
+    root_arg: Option<&Path>,
+    budget: RequestBudget,
+    id: String,
+    message: Option<String>,
+    expect_head: Option<String>,
+    request_id: Option<String>,
+) -> ExitCode {
+    match run_unpin(root_arg, budget, id, message, expect_head, request_id) {
+        Ok(res) => {
+            if write_stdout(&res.json_with_lf).is_err() {
+                return ExitCode::from(ErrorCode::IoError.exit_code());
+            }
+            ExitCode::from(res.exit_code)
+        }
+        Err(err) => emit_domain_error(&err),
+    }
+}
+
+fn run_unpin(
+    root_arg: Option<&Path>,
+    budget: RequestBudget,
+    id: String,
+    message: Option<String>,
+    expect_head: Option<String>,
+    request_id: Option<String>,
+) -> Result<DispatchResult, DomainError> {
+    validate_logical_id(&id, "memory.id")?;
+    let paths = resolve_bound_paths(root_arg)?;
+    let mut dispatcher = AppDispatcher::open(paths, Capabilities::full(), Arc::new(SystemClock))?;
+    let pin_hint = format!("pins need the owner: ask the owner to run engram admin pin {id} --off");
+    let header = CommitHeader {
+        expect_head,
+        request_id,
+        message: message.unwrap_or_else(|| format!("unpin {id}")),
+    };
+    let change = ChangeOp::MemoryPin { id, pinned: false };
+    let req = commit_request(&dispatcher, header, change, budget)?;
+    Ok(dispatch_put(&mut dispatcher, req, Some(&pin_hint)))
+}
+
 /// CLI shorthand `engram remember`: validates inputs, resolves live evidence blobs and HEAD when
 /// omitted, and dispatches a standard atomic `commit` request.
 pub(super) fn cmd_remember(

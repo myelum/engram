@@ -71,6 +71,18 @@ pub struct ClaimsData {
     pub observed_at: String,
     pub items: Vec<ClaimListItem>,
     pub next_cursor: Option<String>,
+    /// Count of expired (`stale`) claims in the current epoch (and optional `story` scope); omitted when 0 (v1.6.2).
+    #[serde(skip_serializing_if = "is_zero_count")]
+    pub stale_count: u64,
+}
+
+/// Response payload for `prune_claims` (v1.6.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PruneClaimsData {
+    pub observed_at: String,
+    pub pruned: u64,
+    pub stories: Vec<String>,
 }
 
 /// Entry in `activity` response (decimal-string IDs, internal request fields excluded).
@@ -209,6 +221,12 @@ pub struct ClaimHealthStats {
 pub struct StatusHealth {
     pub active_memories: u64,
     pub pinned_memories: u64,
+    /// Number of active pinned memories at HEAD (v1.6.2 pin-budget telemetry).
+    pub pinned_count: u64,
+    /// Reference `cl100k_base` tokens consumed by active pinned memories (v1.6.2).
+    pub pinned_tokens: u64,
+    /// Default `boot` token budget ceiling (`4096`) for pin-budget comparison (v1.6.2).
+    pub boot_budget_tokens: u64,
     pub open_handoffs: u64,
     pub latest_handoff_at: Option<i64>,
     pub claims: ClaimHealthStats,
@@ -244,6 +262,10 @@ pub struct StatusData {
     pub ledger_wal_bytes: u64,
     pub cache_bytes: u64,
     pub cache_wal_bytes: u64,
+    /// Number of source files currently indexed in this worktree's L2 `cache.db` (v1.6.2).
+    pub indexed_files: u64,
+    /// Whether the worktree L2 `cache.db` is cold, lacks a completed full index, or drifted from HEAD/index (v1.6.2).
+    pub cache_stale: bool,
     pub roots: BTreeMap<String, String>,
     pub health: StatusHealth,
     /// Effective project settings; omitted while every value is the v1.5 default (v1.6).

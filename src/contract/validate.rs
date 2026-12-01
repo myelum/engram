@@ -12,8 +12,8 @@ use crate::contract::requests::{
     RequestV1, ResumeArgs, RollbackArgs,
 };
 use crate::contract::requests_v16::{
-    CaptureArgs, HandoffResolveArgs, ImpactArgs, MatchArgs, QuirkAddArgs, QuirkListArgs,
-    QuirkRemoveArgs, ReviewArgs, SettingsArgs, SettingsSetArgs,
+    CaptureArgs, HandoffResolveArgs, ImpactArgs, MatchArgs, PruneClaimsArgs, QuirkAddArgs,
+    QuirkListArgs, QuirkRemoveArgs, ReviewArgs, SettingsArgs, SettingsSetArgs,
 };
 use crate::contract::types::{
     DEFAULT_OUTLINE_LIMIT, DomainError, ErrorCode, WIRE_VERSION, limits, parse_utc_timestamp,
@@ -240,6 +240,10 @@ fn decode_v16_operation(op_name: &str, sv: serde_json::Value) -> Result<Operatio
             sv,
             "quirk_remove",
         )?)),
+        "prune_claims" => Ok(OperationV1::PruneClaims(parse_args::<PruneClaimsArgs>(
+            sv,
+            "prune_claims",
+        )?)),
         _ => Err(DomainError::new(
             ErrorCode::InvalidInput,
             "unknown operation name",
@@ -342,6 +346,7 @@ pub fn validate_request(mut req: RequestV1) -> Result<RequestV1, DomainError> {
         OperationV1::QuirkList(a) => a.validate()?,
         OperationV1::QuirkAdd(a) => a.validate()?,
         OperationV1::QuirkRemove(a) => a.validate()?,
+        OperationV1::PruneClaims(a) => a.validate()?,
     }
     Ok(req)
 }
@@ -466,9 +471,15 @@ fn validate_ready(a: &ReadyArgs) -> Result<(), DomainError> {
     Ok(())
 }
 
-fn validate_recall(a: &RecallArgs) -> Result<(), DomainError> {
+fn validate_recall(a: &mut RecallArgs) -> Result<(), DomainError> {
     validate_text(&a.query, "query", limits::QUERY, false, false)?;
-    if let Some(p) = &a.path {
+    if let Some(p) = &mut a.path {
+        if let Some(trimmed) = p.strip_suffix('/')
+            && !trimmed.is_empty()
+            && !trimmed.ends_with('/')
+        {
+            *p = trimmed.to_owned();
+        }
         validate_relative_path(p, "path")?;
     }
     if let Some(story) = &a.story {

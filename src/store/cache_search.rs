@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
-use crate::contract::{DomainError, ErrorCode, SymbolHit};
+use crate::contract::{DomainError, ErrorCode};
 use crate::store::cache::{
     CacheMeta, CachedSymbolRow, SearchCandidate, WorktreeCache, read_meta_conn,
 };
@@ -54,6 +54,30 @@ impl WorktreeCache {
         expected_cursor_gen: Option<(&str, u64)>,
         after_compact: Option<CompactRecallCursorKey>,
     ) -> Result<RecallSearchSnapshot, DomainError> {
+        self.search_candidates_snapshot_with_prefix(
+            query,
+            None,
+            include_calls,
+            max_candidates,
+            expected_cursor_gen,
+            after_compact,
+        )
+    }
+
+    /// Prefix-filtered variant of `search_candidates_snapshot` (`path_prefix` ends with `/`, v1.6.2).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "single-tx candidate search shares prefix, call flag, limit, and cursor state"
+    )]
+    pub fn search_candidates_snapshot_with_prefix(
+        &mut self,
+        query: &str,
+        path_prefix: Option<&str>,
+        include_calls: bool,
+        max_candidates: usize,
+        expected_cursor_gen: Option<(&str, u64)>,
+        after_compact: Option<CompactRecallCursorKey>,
+    ) -> Result<RecallSearchSnapshot, DomainError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Deferred)
@@ -77,7 +101,14 @@ impl WorktreeCache {
         let mut seen_keys: BTreeSet<(bool, i64)> = BTreeSet::new();
         let need = max_candidates.saturating_add(1);
 
-        for sym in query_exact_symbols(&tx, query, include_calls, after_rank.as_ref(), need)? {
+        for sym in query_exact_symbols(
+            &tx,
+            query,
+            path_prefix,
+            include_calls,
+            after_rank.as_ref(),
+            need,
+        )? {
             seen_keys.insert((sym.is_call, sym.rowid));
             results.push(SearchCandidate {
                 exact_match: true,
@@ -86,11 +117,19 @@ impl WorktreeCache {
             });
         }
         if let Some(fts_query) = build_escaped_fts_query(query) {
-            let fts_hits = query_fts_decls(&tx, &fts_query, query, after_rank.as_ref(), need)?;
+            let fts_hits = query_fts_decls(
+                &tx,
+                &fts_query,
+                query,
+                path_prefix,
+                after_rank.as_ref(),
+                need,
+            )?;
             append_nonexact_hits(&mut results, &mut seen_keys, fts_hits);
         }
         if include_calls {
-            let call_hits = query_nonexact_calls(&tx, query, after_rank.as_ref(), need)?;
+            let call_hits =
+                query_nonexact_calls(&tx, query, path_prefix, after_rank.as_ref(), need)?;
             append_nonexact_hits(&mut results, &mut seen_keys, call_hits);
         }
 
@@ -115,6 +154,16 @@ impl WorktreeCache {
         terms: &[String],
         max_candidates: usize,
     ) -> Result<RecallSearchSnapshot, DomainError> {
+        self.search_relaxed_snapshot_with_prefix(terms, None, max_candidates)
+    }
+
+    /// Prefix-filtered variant of `search_relaxed_snapshot` (`path_prefix` ends with `/`, v1.6.2).
+    pub fn search_relaxed_snapshot_with_prefix(
+        &mut self,
+        terms: &[String],
+        path_prefix: Option<&str>,
+        max_candidates: usize,
+    ) -> Result<RecallSearchSnapshot, DomainError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Deferred)
@@ -129,7 +178,7 @@ impl WorktreeCache {
         }
         let fts_query = relaxed_fts_query(terms);
         let cap = max_candidates.saturating_mul(16);
-        let mut rows = collect_relaxed_rows(&tx, &fts_query, terms, cap)?;
+        let mut rows = collect_relaxed_rows(&tx, &fts_query, terms, path_prefix, cap)?;
         rows.sort_by(|a, b| {
             b.matched
                 .cmp(&a.matched)
@@ -154,114 +203,6 @@ impl WorktreeCache {
             more_candidates_exist,
         })
     }
-
-    /// Call-site rows whose called name equals `name`, ordered by (path, line, rowid) and
-    /// bounded (RT1 graph callers/tests). Rows carry blob and parser version so the source
-    /// layer can live-validate them; no snapshot transaction is needed for these reads.
-    pub fn graph_call_sites(
-        &self,
-        name: &str,
-        limit: usize,
-    ) -> Result<Vec<CachedSymbolRow>, DomainError> {
-        let sql = "SELECT cs.rowid, f.path_key, f.blob_id, f.parser_version, cs.name, cs.enclosing_symbol, cs.first_line, cs.last_line, cs.ordinal
-             FROM call_sites cs JOIN files f ON f.file_id = cs.file_id
-             WHERE cs.name = ?1
-             ORDER BY f.path_key ASC, cs.first_line ASC, cs.rowid ASC LIMIT ?2";
-        let cap = i64::try_from(limit).unwrap_or(i64::MAX);
-        graph_rows(&self.conn, sql, params![name, cap], decode_joined_call_row)
-    }
-
-    /// Declaration rows named `name` under test paths, ordered by (path, line, rowid) and
-    /// bounded (RT1 test-path symbols). The SQL filter is a superset; the source layer
-    /// re-filters with its precise test-path rule.
-    pub fn graph_test_symbols(
-        &self,
-        name: &str,
-        limit: usize,
-    ) -> Result<Vec<CachedSymbolRow>, DomainError> {
-        let sql = format!(
-            "SELECT s.rowid, f.path_key, f.blob_id, f.parser_version, s.kind, s.name, s.enclosing_symbol, s.signature, s.first_line, s.last_line, s.ordinal
-             FROM symbols s JOIN files f ON f.file_id = s.file_id
-             WHERE s.name = ?1 AND {TEST_PATH_FILTER}
-             ORDER BY f.path_key ASC, s.first_line ASC, s.rowid ASC LIMIT ?2"
-        );
-        let cap = i64::try_from(limit).unwrap_or(i64::MAX);
-        graph_rows(&self.conn, &sql, params![name, cap], decode_joined_decl_row)
-    }
-
-    /// Call-site rows named `name` under test paths, with their own bounded fetch so a wall
-    /// of non-test callers cannot hide the test caller (RT1, review fix 4).
-    pub fn graph_test_call_sites(
-        &self,
-        name: &str,
-        limit: usize,
-    ) -> Result<Vec<CachedSymbolRow>, DomainError> {
-        let sql = format!(
-            "SELECT cs.rowid, f.path_key, f.blob_id, f.parser_version, cs.name, cs.enclosing_symbol, cs.first_line, cs.last_line, cs.ordinal
-             FROM call_sites cs JOIN files f ON f.file_id = cs.file_id
-             WHERE cs.name = ?1 AND {TEST_PATH_FILTER}
-             ORDER BY f.path_key ASC, cs.first_line ASC, cs.rowid ASC LIMIT ?2"
-        );
-        let cap = i64::try_from(limit).unwrap_or(i64::MAX);
-        graph_rows(&self.conn, &sql, params![name, cap], decode_joined_call_row)
-    }
-
-    /// Nearest declaration siblings of `hit` in its own file by span gap (0 for overlapping
-    /// spans), excluding the hit's own name+span; ties break by first line then rowid (RT1).
-    pub fn graph_siblings(
-        &self,
-        hit: &SymbolHit,
-        limit: usize,
-    ) -> Result<Vec<CachedSymbolRow>, DomainError> {
-        let sql = "SELECT s.rowid, f.path_key, f.blob_id, f.parser_version, s.kind, s.name, s.enclosing_symbol, s.signature, s.first_line, s.last_line, s.ordinal
-             FROM symbols s JOIN files f ON f.file_id = s.file_id
-             WHERE f.path_key = ?1 AND NOT (s.name = ?2 AND s.first_line = ?3 AND s.last_line = ?4)
-             ORDER BY MAX(0, MAX(s.first_line - ?4, ?3 - s.last_line)) ASC, s.first_line ASC, s.rowid ASC LIMIT ?5";
-        let cap = i64::try_from(limit).unwrap_or(i64::MAX);
-        graph_rows(
-            &self.conn,
-            sql,
-            params![hit.path, hit.name, hit.first_line, hit.last_line, cap],
-            decode_joined_decl_row,
-        )
-    }
-}
-
-/// SQL superset of the RT1 test-path rule (`source::graph::is_test_path` re-filters precisely):
-/// a `tests`/`test`/`__tests__` directory component, or a `*_test.*`, `*.test.*`, `*.spec.*` or
-/// `test_*.py` file name. Underscores are LIKE wildcards and must be escaped.
-const TEST_PATH_FILTER: &str = "(f.path_key LIKE 'tests/%' OR f.path_key LIKE '%/tests/%' \
-     OR f.path_key LIKE 'test/%' OR f.path_key LIKE '%/test/%' \
-     OR f.path_key LIKE '\\_\\_tests\\_\\_/%' ESCAPE '\\' \
-     OR f.path_key LIKE '%/\\_\\_tests\\_\\_/%' ESCAPE '\\' \
-     OR f.path_key LIKE '%\\_test.%' ESCAPE '\\' \
-     OR f.path_key LIKE '%.test.%' OR f.path_key LIKE '%.spec.%' \
-     OR (f.path_key LIKE '%test\\_%' ESCAPE '\\' AND f.path_key LIKE '%.py'))";
-
-/// Streams one bounded graph query through a shared row decoder.
-fn graph_rows<P: rusqlite::Params>(
-    conn: &Connection,
-    sql: &str,
-    params: P,
-    decode: fn(&rusqlite::Row<'_>) -> rusqlite::Result<CachedSymbolRow>,
-) -> Result<Vec<CachedSymbolRow>, DomainError> {
-    let mut stmt = conn
-        .prepare(sql)
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "graph query prepare failed"))?;
-    let mut rows = stmt
-        .query(params)
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "graph query failed"))?;
-    let mut out = Vec::new();
-    while let Some(row) = rows
-        .next()
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "graph row decode failed"))?
-    {
-        out.push(
-            decode(row)
-                .map_err(|_| DomainError::new(ErrorCode::Corrupt, "graph row decode failed"))?,
-        );
-    }
-    Ok(out)
 }
 
 fn resolve_cursor_rank_key(
@@ -321,6 +262,7 @@ fn append_nonexact_hits(
 fn query_exact_symbols(
     conn: &Connection,
     query: &str,
+    path_prefix: Option<&str>,
     include_calls: bool,
     after_rank: Option<&RecallRankKey>,
     need_per_tier: usize,
@@ -334,6 +276,7 @@ fn query_exact_symbols(
         conn,
         decl_sql,
         query,
+        path_prefix,
         after_rank,
         need_per_tier,
         decode_joined_decl_row,
@@ -348,6 +291,7 @@ fn query_exact_symbols(
             conn,
             call_sql,
             query,
+            path_prefix,
             after_rank,
             need_per_tier,
             decode_joined_call_row,
@@ -365,6 +309,7 @@ fn collect_exact_rows(
     conn: &Connection,
     sql: &str,
     query: &str,
+    path_prefix: Option<&str>,
     after_rank: Option<&RecallRankKey>,
     need: usize,
     decode: fn(&rusqlite::Row<'_>) -> rusqlite::Result<CachedSymbolRow>,
@@ -383,6 +328,9 @@ fn collect_exact_rows(
     {
         let sym = decode(row)
             .map_err(|_| DomainError::new(ErrorCode::Corrupt, "exact row decode failed"))?;
+        if path_prefix.is_some_and(|p| !sym.path_key.starts_with(p)) {
+            continue;
+        }
         let cand = SearchCandidate {
             exact_match: true,
             bm25_score: f64::NEG_INFINITY,
@@ -404,6 +352,7 @@ fn query_fts_decls(
     conn: &Connection,
     fts_query: &str,
     exact_name: &str,
+    path_prefix: Option<&str>,
     after_rank: Option<&RecallRankKey>,
     need: usize,
 ) -> Result<Vec<(CachedSymbolRow, f64)>, DomainError> {
@@ -427,6 +376,9 @@ fn query_fts_decls(
     {
         let sym = decode_joined_decl_row(row)
             .map_err(|_| DomainError::new(ErrorCode::Corrupt, "FTS row decode failed"))?;
+        if path_prefix.is_some_and(|p| !sym.path_key.starts_with(p)) {
+            continue;
+        }
         let score: f64 = row
             .get(11)
             .map_err(|_| DomainError::new(ErrorCode::Corrupt, "FTS score decode failed"))?;
@@ -452,6 +404,7 @@ fn query_fts_decls(
 fn query_nonexact_calls(
     conn: &Connection,
     query: &str,
+    path_prefix: Option<&str>,
     after_rank: Option<&RecallRankKey>,
     need: usize,
 ) -> Result<Vec<(CachedSymbolRow, f64)>, DomainError> {
@@ -480,6 +433,9 @@ fn query_nonexact_calls(
     {
         let sym = decode_joined_call_row(row)
             .map_err(|_| DomainError::new(ErrorCode::Corrupt, "call row decode failed"))?;
+        if path_prefix.is_some_and(|p| !sym.path_key.starts_with(p)) {
+            continue;
+        }
         let lc = sym.name.to_ascii_lowercase();
         if !terms[1..].iter().all(|t| lc.contains(t.as_str())) {
             continue;
@@ -522,22 +478,24 @@ fn collect_relaxed_rows(
     conn: &Connection,
     fts_query: &str,
     terms: &[String],
+    path_prefix: Option<&str>,
     cap: usize,
 ) -> Result<Vec<RelaxedRow>, DomainError> {
     let cap_i64 = i64::try_from(cap).unwrap_or(i64::MAX);
+    let prefix_end = path_prefix.and_then(|p| p.strip_suffix('/').map(|s| format!("{s}0")));
     let sqls = [
         "SELECT s.rowid, f.path_key, f.blob_id, f.parser_version, s.kind, s.name, s.enclosing_symbol, s.signature, s.first_line, s.last_line, s.ordinal, s.parts, f.path_parts, bm25(symbol_fts, 4.0, 2.0, 1.0) AS score
          FROM symbol_fts
          JOIN symbols s ON s.rowid = symbol_fts.rowid
          JOIN files f ON f.file_id = s.file_id
-         WHERE symbol_fts MATCH ?1
-         ORDER BY score ASC, f.path_key ASC, s.first_line ASC, s.rowid ASC LIMIT ?2",
+         WHERE symbol_fts MATCH ?1 AND (?2 IS NULL OR (f.path_key >= ?2 AND f.path_key < ?3))
+         ORDER BY score ASC, f.path_key ASC, s.first_line ASC, s.rowid ASC LIMIT ?4",
         "SELECT s.rowid, f.path_key, f.blob_id, f.parser_version, s.kind, s.name, s.enclosing_symbol, s.signature, s.first_line, s.last_line, s.ordinal, s.parts, f.path_parts, bm25(file_path_fts) AS score
          FROM file_path_fts
          JOIN files f ON f.file_id = file_path_fts.rowid
          JOIN symbols s ON s.file_id = f.file_id
-         WHERE file_path_fts MATCH ?1
-         ORDER BY score ASC, f.path_key ASC, s.first_line ASC, s.rowid ASC LIMIT ?2",
+         WHERE file_path_fts MATCH ?1 AND (?2 IS NULL OR (f.path_key >= ?2 AND f.path_key < ?3))
+         ORDER BY score ASC, f.path_key ASC, s.first_line ASC, s.rowid ASC LIMIT ?4",
     ];
     let mut seen: BTreeSet<i64> = BTreeSet::new();
     let mut out = Vec::new();
@@ -546,7 +504,12 @@ fn collect_relaxed_rows(
             .prepare(sql)
             .map_err(|_| DomainError::new(ErrorCode::Corrupt, "relaxed search prepare failed"))?;
         let mut rows = stmt
-            .query(params![fts_query, cap_i64])
+            .query(params![
+                fts_query,
+                path_prefix,
+                prefix_end.as_deref(),
+                cap_i64
+            ])
             .map_err(|_| DomainError::new(ErrorCode::Corrupt, "relaxed search query failed"))?;
         while let Some(row) = rows
             .next()

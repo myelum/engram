@@ -9,15 +9,85 @@ use serde_json::json;
 
 use crate::app::{AppDispatcher, Capabilities, DispatchResult, SystemClock};
 use crate::contract::{
-    DomainError, EnvelopeOk, ErrorCode, HandoffSaveArgs, HandoffTier, MAX_HANDOFF_FILES,
-    OperationV1, RequestBudget, RequestV1, WIRE_VERSION, encode_envelope_with_lf, limits,
-    validate_request, validate_text,
+    DomainError, EnvelopeOk, ErrorCode, HandoffArgs, HandoffResolveArgs, HandoffSaveArgs,
+    HandoffTier, MAX_HANDOFF_FILES, OperationV1, RequestBudget, RequestV1, WIRE_VERSION,
+    encode_envelope_with_lf, limits, validate_request, validate_text,
 };
 use crate::source::dirty::DirtyState;
+use crate::transport::cli_args::Command;
 use crate::transport::cli_ops::{
-    emit_domain_error, new_uuid_v4, resolve_bound_paths, write_stdout,
+    emit_domain_error, new_uuid_v4, parse_cli_handoff_checks, read_bounded_notes_file,
+    read_bounded_notes_stdin, read_handoff_save_stdin, resolve_bound_paths, write_stdout,
 };
 use crate::transport::cli_values::CliHandoffSaveArgs;
+
+/// Maps `handoff`, `handoff-save`, and `handoff-resolve` subcommands into `OperationV1`.
+pub(super) fn map_handoff_cmd(command: Command) -> Result<OperationV1, DomainError> {
+    match command {
+        Command::Handoff {
+            id,
+            story,
+            include_resolved,
+            limit,
+            cursor,
+        } => Ok(OperationV1::Handoff(HandoffArgs {
+            id,
+            story,
+            include_resolved,
+            limit,
+            cursor,
+        })),
+        Command::HandoffSave(args) => {
+            if args.stdin {
+                return Ok(OperationV1::HandoffSave(Box::new(
+                    read_handoff_save_stdin()?
+                )));
+            }
+            let resolved_notes = if args.notes_stdin {
+                Some(read_bounded_notes_stdin()?)
+            } else {
+                match args.notes_file {
+                    Some(path) => Some(read_bounded_notes_file(&path)?),
+                    None => args.notes,
+                }
+            };
+            let checks = parse_cli_handoff_checks(&args.check, args.checks_json.as_deref())?;
+            Ok(OperationV1::HandoffSave(Box::new(HandoffSaveArgs {
+                request_id: args.request_id.unwrap_or_else(new_uuid_v4),
+                story: args.story,
+                branch: args.branch,
+                session: args.session,
+                harness: args.harness,
+                model: args.model,
+                token_count: args.token_count,
+                summary: args.summary.unwrap_or_default(),
+                completed: args.completed,
+                next_steps: args.next_step,
+                touched_files: args.file,
+                open_questions: args.open_question,
+                verification: args.verification,
+                notes: resolved_notes,
+                git_head: None,
+                tracked_files: Vec::new(),
+                checks,
+                supersedes_id: args.supersedes_id,
+                supersede_latest: args.supersede_latest,
+                continues_session: args.continues_session,
+                tier: None,
+            })))
+        }
+        Command::HandoffResolve { id, request_id } => {
+            Ok(OperationV1::HandoffResolve(HandoffResolveArgs {
+                request_id: request_id.unwrap_or_else(new_uuid_v4),
+                id,
+            }))
+        }
+        _ => Err(DomainError::new(
+            ErrorCode::InternalError,
+            "unexpected command variant",
+        )),
+    }
+}
 
 /// Runs `handoff save --auto`: probes the dirty tree, then saves a tier-auto checkpoint or skips.
 pub(super) fn cmd_handoff_save_auto(

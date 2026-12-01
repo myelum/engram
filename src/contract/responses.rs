@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::contract::responses_activity::is_rich_tier;
 pub use crate::contract::responses_activity::{
     ActivityData, ActivityEventItem, ClaimData, ClaimHealthStats, ClaimListItem, ClaimsData,
-    HandoffData, HandoffItem, HandoffSaveData, HeartbeatData, ReleaseData, StatusData,
-    StatusHealth,
+    HandoffData, HandoffItem, HandoffSaveData, HeartbeatData, PruneClaimsData, ReleaseData,
+    StatusData, StatusHealth,
 };
 pub use crate::contract::responses_resume::{
     BriefData, CheckOutcome, DependencyChange, DriftStatus, ExpectedEvidenceItem, HandoffCheck,

@@ -287,6 +287,29 @@ pub(super) enum Command {
     },
     /// Ergonomic shorthand to persist one verified memory entry via an atomic commit.
     Remember(Box<CliRememberArgs>),
+    /// Unpin one active memory entry via an atomic commit (no raw JSON stdin needed).
+    #[command(hide = true)]
+    Unpin {
+        /// Memory ID to unpin (or pass --id).
+        #[arg(
+            value_name = "ID",
+            conflicts_with = "id_flag",
+            required_unless_present = "id_flag"
+        )]
+        id_pos: Option<String>,
+        /// Memory ID to unpin (alternative to positional ID).
+        #[arg(long = "id", value_name = "ID", conflicts_with = "id_pos")]
+        id_flag: Option<String>,
+        /// Optional commit message (defaults to `unpin <ID>`).
+        #[arg(short = 'm', long)]
+        message: Option<String>,
+        /// Optional expected HEAD snapshot SHA-256 hash (defaults to live HEAD).
+        #[arg(long)]
+        expect_head: Option<String>,
+        /// Optional idempotency UUIDv4 (auto-generated when omitted).
+        #[arg(long)]
+        request_id: Option<String>,
+    },
     /// Atomic ledger commit (reads structured `changes[]` JSON array from stdin).
     #[command(
         hide = true,
@@ -409,17 +432,35 @@ pub(super) enum Command {
         #[arg(long)]
         request_id: Option<String>,
     },
-    /// List current-epoch live/stale claims.
+    /// List current-epoch live/stale claims, or prune expired claims with `--prune`.
     #[command(hide = true)]
     Claims {
         #[arg(long)]
         story: Option<String>,
         #[arg(long)]
         state: Option<CliClaimState>,
+        /// Return only active (unexpired) claims while still surfacing `staleCount`.
+        #[arg(long, conflicts_with = "prune")]
+        active: bool,
+        /// Prune expired/stale claims in the current epoch (logs `expired` transitions and clears `claim_heads`).
+        #[arg(long, conflicts_with_all = ["state", "limit", "cursor", "active"])]
+        prune: bool,
+        /// With `--prune`, only remove claims expired for at least SECONDS seconds (default 0).
+        #[arg(long, requires = "prune", value_name = "SECONDS")]
+        older_than: Option<i64>,
         #[arg(long)]
         limit: Option<usize>,
         #[arg(long)]
         cursor: Option<String>,
+    },
+    /// Prune expired/stale claims in the current epoch (shorthand for `claims --prune`).
+    #[command(name = "prune-claims", alias = "prune_claims", hide = true)]
+    PruneClaims {
+        #[arg(long)]
+        story: Option<String>,
+        /// Only remove claims expired for at least SECONDS seconds (default 0).
+        #[arg(long, value_name = "SECONDS")]
+        older_than: Option<i64>,
     },
     /// Read ascending committed activity events.
     #[command(hide = true)]

@@ -9,8 +9,9 @@ use crate::contract::{
     SkippedCounts, SymbolHit, validate_limit,
 };
 use crate::source::cursors::{
-    ParsedRecallCursor, empty_partial_recall, empty_verified_recall, live_blob_for_path,
-    parse_recall_cursor, validate_blob_cursor, verify_live_blob,
+    ParsedRecallCursor, empty_partial_recall, empty_partial_recall_with_hint,
+    empty_verified_recall, live_blob_for_path, parse_recall_cursor, validate_blob_cursor,
+    verify_live_blob,
 };
 use crate::source::discovery::{
     RefreshOutcome, RefreshTarget, refresh_single_file, run_bounded_discovery,
@@ -18,7 +19,7 @@ use crate::source::discovery::{
 use crate::source::git::hash_working_blob;
 use crate::source::parser::PARSER_VERSION;
 use crate::source::paths::{FileSkipReason, language_for_path};
-use crate::source::recall_pack::{filter_path_symbols, pack_global_recall_page};
+use crate::source::recall_pack::{FULL_INDEX_HINT, filter_path_symbols, pack_global_recall_page};
 use crate::source::{
     L2_SERVICE_DEADLINE, MAX_FILE_VALIDATIONS_PER_PAGE, MAX_RECALL_CANDIDATES, SourceEngine,
 };
@@ -40,7 +41,7 @@ pub(super) struct VerifiedRecallOutcome {
 }
 
 impl SourceEngine {
-    /// Executes `recall`: verified symbol search across the indexed corpus or one path.
+    /// Executes `recall`: verified symbol search across the indexed corpus or one path/directory.
     pub fn recall(
         &self,
         args: &RecallArgs,
@@ -49,10 +50,8 @@ impl SourceEngine {
         budget: EffectiveBudget,
     ) -> Result<String, DomainError> {
         let limit = validate_limit(args.limit)?;
-        let mut skipped = SkippedCounts::default();
-
         if let Some(rel_path) = &args.path {
-            return self.recall_single_path(
+            return self.recall_path_or_dir(
                 args,
                 rel_path,
                 allow_cache_refresh,
@@ -62,6 +61,7 @@ impl SourceEngine {
             );
         }
 
+        let mut skipped = SkippedCounts::default();
         let filter_hash = digest_filter(&[
             &self.root_id,
             &PARSER_VERSION.to_string(),
@@ -79,27 +79,29 @@ impl SourceEngine {
             }
             CacheOpenResult::NeedsRebuild => {
                 skipped.needs_index += 1;
-                return empty_partial_recall(skipped, budget);
+                return empty_partial_recall_with_hint(
+                    skipped,
+                    Some(FULL_INDEX_HINT.to_owned()),
+                    budget,
+                );
             }
             // An empty success would read as "no such symbol".
             CacheOpenResult::Unreadable(err) => return Err(err),
         };
-        // The clock starts on an open cache: creating or rebuilding it is not service time.
-        let start = Instant::now();
-
-        let mut discovery_exhausted = false;
-        if !is_continuation && allow_cache_refresh {
-            match run_bounded_discovery(&self.root, &self.git, &mut cache, now_secs, &mut skipped) {
-                Ok(disc) => discovery_exhausted = disc.exhausted,
-                Err(e) if e.code == ErrorCode::Corrupt => {
-                    drop(cache);
-                    self.try_rebuild_corrupt_cache(true);
-                    skipped.needs_index += 1;
-                    return empty_partial_recall(skipped, budget);
-                }
-                Err(e) => return Err(e),
+        let (discovery_exhausted, start) = match self.prepare_global_recall_cache(
+            &mut cache,
+            is_continuation,
+            allow_cache_refresh,
+            now_secs,
+            &mut skipped,
+        ) {
+            Ok(pair) => pair,
+            Err(e) if e.code == ErrorCode::Corrupt => {
+                drop(cache);
+                return self.corrupt_recall_fallback(false, true, skipped, budget);
             }
-        }
+            Err(e) => return Err(e),
+        };
 
         let mut outcome = match self.verify_recall_candidates(
             &mut cache,
@@ -113,15 +115,12 @@ impl SourceEngine {
             Ok(v) => v,
             Err(e) if e.code == ErrorCode::Corrupt => {
                 drop(cache);
-                self.try_rebuild_corrupt_cache(allow_cache_refresh && !is_continuation);
-                if is_continuation {
-                    return Err(DomainError::new(
-                        ErrorCode::StaleCursor,
-                        "recall cursor invalidated by cache corruption",
-                    ));
-                }
-                skipped.needs_index += 1;
-                return empty_partial_recall(skipped, budget);
+                return self.corrupt_recall_fallback(
+                    is_continuation,
+                    allow_cache_refresh && !is_continuation,
+                    skipped,
+                    budget,
+                );
             }
             Err(e) => return Err(e),
         };
@@ -137,7 +136,62 @@ impl SourceEngine {
         )
     }
 
-    fn open_recall_cache(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "routes path-scoped recall between directory prefix and single file"
+    )]
+    fn recall_path_or_dir(
+        &self,
+        args: &RecallArgs,
+        rel_path: &str,
+        allow_cache_refresh: bool,
+        now_secs: i64,
+        limit: usize,
+        budget: EffectiveBudget,
+    ) -> Result<String, DomainError> {
+        match self.resolve_confined_dir_prefix(rel_path) {
+            Ok(Some(dir_key)) => {
+                self.recall_dir_prefix(args, &dir_key, allow_cache_refresh, now_secs, limit, budget)
+            }
+            Ok(None) => self.recall_single_path(
+                args,
+                rel_path,
+                allow_cache_refresh,
+                now_secs,
+                limit,
+                budget,
+            ),
+            Err(reason) => {
+                let mut skipped = SkippedCounts::default();
+                reason.record(&mut skipped);
+                empty_partial_recall(skipped, budget)
+            }
+        }
+    }
+
+    /// Runs cold auto-index (before service clock) or bounded discovery (inside service clock).
+    fn prepare_global_recall_cache(
+        &self,
+        cache: &mut WorktreeCache,
+        is_continuation: bool,
+        allow_cache_refresh: bool,
+        now_secs: i64,
+        skipped: &mut SkippedCounts,
+    ) -> Result<(bool, Instant), DomainError> {
+        if !is_continuation && allow_cache_refresh && cache.indexed_file_count()? == 0 {
+            let exhausted = self.auto_index_cold_cache(cache, now_secs, skipped)?;
+            return Ok((exhausted, Instant::now()));
+        }
+        let start = Instant::now();
+        let exhausted = if !is_continuation && allow_cache_refresh {
+            run_bounded_discovery(&self.root, &self.git, cache, now_secs, skipped)?.exhausted
+        } else {
+            false
+        };
+        Ok((exhausted, start))
+    }
+
+    pub(super) fn open_recall_cache(
         &self,
         is_continuation: bool,
         allow_cache_refresh: bool,
@@ -159,7 +213,7 @@ impl SourceEngine {
         }
     }
 
-    fn try_rebuild_corrupt_cache(&self, allowed: bool) {
+    pub(super) fn try_rebuild_corrupt_cache(&self, allowed: bool) {
         if allowed {
             let _ = WorktreeCache::rebuild_if_corrupt_quiesced(
                 &self.cache_db_path,
@@ -335,12 +389,12 @@ impl SourceEngine {
             verified_files,
         };
         if outcome.pairs.is_empty() && parsed_cursor.is_none() {
-            outcome = self.retry_zero_hit(cache, &args.query, outcome, skipped)?;
+            outcome = self.retry_zero_hit(cache, &args.query, None, outcome, skipped)?;
         }
         Ok(outcome)
     }
 
-    fn refresh_stale_candidates(
+    pub(super) fn refresh_stale_candidates(
         &self,
         cache: &mut WorktreeCache,
         candidates: &[SearchCandidate],

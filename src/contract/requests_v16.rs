@@ -295,6 +295,34 @@ impl QuirkRemoveArgs {
     }
 }
 
+/// Arguments for `prune_claims` (expire and clear stale current-epoch claim leases, v1.6.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PruneClaimsArgs {
+    pub story: Option<String>,
+    /// Minimum seconds past `expiresAt` before a stale claim is pruned (default `0`: all stale).
+    #[serde(default)]
+    pub older_than_seconds: Option<i64>,
+}
+
+impl PruneClaimsArgs {
+    /// Validates optional `story` logical ID and non-negative `olderThanSeconds`.
+    pub fn validate(&self) -> Result<(), DomainError> {
+        if let Some(st) = &self.story {
+            crate::contract::fields::validate_logical_id(st, "story")?;
+        }
+        if let Some(secs) = self.older_than_seconds
+            && secs < 0
+        {
+            return Err(DomainError::new(
+                ErrorCode::InvalidInput,
+                "olderThanSeconds must be >= 0",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

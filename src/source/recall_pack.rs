@@ -25,7 +25,7 @@ const INNER_RECALL_BUDGET: EffectiveBudget = EffectiveBudget {
 };
 
 /// Command suggested on recall/outline pages until a full `index --all` completes (FR4b).
-const FULL_INDEX_HINT: &str = "engram admin index --all";
+pub(super) const FULL_INDEX_HINT: &str = "engram admin index --all";
 
 /// Packs a verified global recall page with its coverage and generation-bound continuation cursor.
 pub(super) fn pack_global_recall_page(
@@ -348,7 +348,8 @@ impl SourceEngine {
         // As in `recall`, the clock starts on an open cache.
         let start = Instant::now();
         let mut skipped = literal.skipped.clone();
-        let Some(mut outcome) = self.relaxed_retry(&mut cache, &args.query, &mut skipped)? else {
+        let Some(mut outcome) = self.relaxed_retry(&mut cache, &args.query, None, &mut skipped)?
+        else {
             return Ok(literal);
         };
         self.enrich_global_outcome(&mut outcome, args, &mut cache, &mut skipped, start);
@@ -383,6 +384,7 @@ impl SourceEngine {
         &self,
         cache: &mut WorktreeCache,
         query: &str,
+        path_prefix: Option<&str>,
         literal: VerifiedRecallOutcome,
         skipped: &mut SkippedCounts,
     ) -> Result<VerifiedRecallOutcome, DomainError> {
@@ -391,7 +393,7 @@ impl SourceEngine {
             return Ok(literal);
         }
         Ok(self
-            .relaxed_retry(cache, query, skipped)?
+            .relaxed_retry(cache, query, path_prefix, skipped)?
             .unwrap_or(literal))
     }
 
@@ -400,14 +402,17 @@ impl SourceEngine {
         &self,
         cache: &mut WorktreeCache,
         query: &str,
+        path_prefix: Option<&str>,
         skipped: &mut SkippedCounts,
     ) -> Result<Option<VerifiedRecallOutcome>, DomainError> {
         if let Some(terms) = relaxed_terms(query) {
-            return self.relaxed_outcome(cache, &terms, skipped).map(Some);
+            return self
+                .relaxed_outcome(cache, &terms, path_prefix, skipped)
+                .map(Some);
         }
         if let Some(term) = lone_term(query) {
             let mut tried = skipped.clone();
-            let found = self.relaxed_outcome(cache, &[term], &mut tried)?;
+            let found = self.relaxed_outcome(cache, &[term], path_prefix, &mut tried)?;
             if !found.pairs.is_empty() {
                 *skipped = tried;
                 return Ok(Some(found));
@@ -422,9 +427,11 @@ impl SourceEngine {
         &self,
         cache: &mut WorktreeCache,
         terms: &[String],
+        path_prefix: Option<&str>,
         skipped: &mut SkippedCounts,
     ) -> Result<VerifiedRecallOutcome, DomainError> {
-        let snap = cache.search_relaxed_snapshot(terms, MAX_RECALL_CANDIDATES)?;
+        let snap =
+            cache.search_relaxed_snapshot_with_prefix(terms, path_prefix, MAX_RECALL_CANDIDATES)?;
         let (pairs, last_examined_key, stopped_early, verified_files) =
             self.emit_verified_candidates(snap.candidates, Instant::now(), skipped);
         Ok(VerifiedRecallOutcome {

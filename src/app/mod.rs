@@ -326,6 +326,7 @@ impl AppDispatcher {
             OperationV1::Heartbeat(a) => ledger.heartbeat(&a, &now_fn, budget),
             OperationV1::Release(a) => ledger.release(&a, &now_fn, budget),
             OperationV1::Claims(a) => ledger.claims(&a, now_fn(), budget),
+            OperationV1::PruneClaims(a) => ledger.prune_claims(&a, &now_fn, budget),
             OperationV1::Activity(a) => ledger.activity(&a, budget),
             OperationV1::Inspect(a) => {
                 let source = &self.source;

@@ -2,19 +2,17 @@
 
 use crate::contract::{
     ActivityArgs, BootArgs, BriefArgs, ClaimArgs, ClaimState, ClaimsArgs, CommitArgs, DecayArgs,
-    DiffArgs, DomainError, ErrorCode, HandoffArgs, HandoffResolveArgs, HandoffSaveArgs,
-    HeartbeatArgs, HistoryArgs, ImpactArgs, IndexArgs, InspectArgs, InspectKind, InspectView,
-    LeaseMode, MatchArgs, MemorySearchArgs, MemorySetStatus, OperationV1, OutlineArgs, ReadyArgs,
-    RecallArgs, ReleaseArgs, ReleaseClaimSpec, ResumeArgs, RollbackArgs,
+    DiffArgs, DomainError, ErrorCode, HeartbeatArgs, HistoryArgs, ImpactArgs, IndexArgs,
+    InspectArgs, InspectKind, InspectView, LeaseMode, MatchArgs, MemorySearchArgs, MemorySetStatus,
+    OperationV1, OutlineArgs, PruneClaimsArgs, ReadyArgs, RecallArgs, ReleaseArgs,
+    ReleaseClaimSpec, ResumeArgs, RollbackArgs,
 };
 use crate::transport::cli_args::{
     CliBriefFormat, CliClaimState, CliInspectKind, CliInspectView, CliLeaseMode, CliMemStatus,
     Command,
 };
-use crate::transport::cli_ops::{
-    new_uuid_v4, parse_cli_handoff_checks, read_bounded_notes_file, read_bounded_notes_stdin,
-    read_commit_changes_stdin, read_handoff_save_stdin,
-};
+use crate::transport::cli_handoff::map_handoff_cmd;
+use crate::transport::cli_ops::{new_uuid_v4, read_commit_changes_stdin};
 
 /// Converts one non-operator subcommand into its wire operation (reads stdin where flagged).
 pub(super) fn command_to_operation(command: Command) -> Result<OperationV1, DomainError> {
@@ -426,17 +424,41 @@ fn map_release_and_inspect_cmd(command: Command) -> Result<OperationV1, DomainEr
         Command::Claims {
             story,
             state,
+            active,
+            prune,
+            older_than,
             limit,
             cursor,
+        } if prune => {
+            let _ = (state, active, limit, cursor);
+            Ok(OperationV1::PruneClaims(PruneClaimsArgs {
+                story,
+                older_than_seconds: older_than,
+            }))
+        }
+        Command::Claims {
+            story,
+            state,
+            active,
+            limit,
+            cursor,
+            ..
         } => Ok(OperationV1::Claims(ClaimsArgs {
             story,
             state: state.map(|s| match s {
                 CliClaimState::Active => ClaimState::Active,
                 CliClaimState::Stale => ClaimState::Stale,
             }),
+            active_only: active,
             limit,
             cursor,
         })),
+        Command::PruneClaims { story, older_than } => {
+            Ok(OperationV1::PruneClaims(PruneClaimsArgs {
+                story,
+                older_than_seconds: older_than,
+            }))
+        }
         Command::Activity {
             after_event_id,
             story,
@@ -453,100 +475,49 @@ fn map_release_and_inspect_cmd(command: Command) -> Result<OperationV1, DomainEr
             snapshot,
             verify_evidence,
             view,
-        } => {
-            let resolved_view = match view {
-                Some(CliInspectView::Story) => InspectView::Story,
-                Some(CliInspectView::Default) => InspectView::Default,
-                None if matches!(kind, Some(CliInspectKind::Story)) => InspectView::Story,
-                None => InspectView::Default,
-            };
-            // A ticket-only view must not fail validation on a memory attempt (FR1 fix).
-            let resolved_kind = match kind.unwrap_or(match resolved_view {
-                InspectView::Story => CliInspectKind::Ticket,
-                InspectView::Default => CliInspectKind::Memory,
-            }) {
-                CliInspectKind::Memory => InspectKind::Memory,
-                CliInspectKind::Ticket | CliInspectKind::Story | CliInspectKind::Epic => {
-                    InspectKind::Ticket
-                }
-            };
-            Ok(OperationV1::Inspect(InspectArgs {
-                snapshot,
-                kind: resolved_kind,
-                id: id_pos.or(id_flag).unwrap_or_default(),
-                verify_evidence,
-                view: resolved_view,
-            }))
-        }
+        } => Ok(map_inspect_cmd(
+            kind,
+            id_pos,
+            id_flag,
+            snapshot,
+            verify_evidence,
+            view,
+        )),
         other => map_handoff_cmd(other),
     }
 }
 
-fn map_handoff_cmd(command: Command) -> Result<OperationV1, DomainError> {
-    match command {
-        Command::Handoff {
-            id,
-            story,
-            include_resolved,
-            limit,
-            cursor,
-        } => Ok(OperationV1::Handoff(HandoffArgs {
-            id,
-            story,
-            include_resolved,
-            limit,
-            cursor,
-        })),
-        Command::HandoffSave(args) => {
-            if args.stdin {
-                return Ok(OperationV1::HandoffSave(Box::new(
-                    read_handoff_save_stdin()?
-                )));
-            }
-            let resolved_notes = if args.notes_stdin {
-                Some(read_bounded_notes_stdin()?)
-            } else {
-                match args.notes_file {
-                    Some(path) => Some(read_bounded_notes_file(&path)?),
-                    None => args.notes,
-                }
-            };
-            let checks = parse_cli_handoff_checks(&args.check, args.checks_json.as_deref())?;
-            Ok(OperationV1::HandoffSave(Box::new(HandoffSaveArgs {
-                request_id: args.request_id.unwrap_or_else(new_uuid_v4),
-                story: args.story,
-                branch: args.branch,
-                session: args.session,
-                harness: args.harness,
-                model: args.model,
-                token_count: args.token_count,
-                summary: args.summary.unwrap_or_default(),
-                completed: args.completed,
-                next_steps: args.next_step,
-                touched_files: args.file,
-                open_questions: args.open_question,
-                verification: args.verification,
-                notes: resolved_notes,
-                git_head: None,
-                tracked_files: Vec::new(),
-                checks,
-                supersedes_id: args.supersedes_id,
-                supersede_latest: args.supersede_latest,
-                continues_session: args.continues_session,
-                tier: None,
-            })))
+fn map_inspect_cmd(
+    kind: Option<CliInspectKind>,
+    id_pos: Option<String>,
+    id_flag: Option<String>,
+    snapshot: Option<String>,
+    verify_evidence: bool,
+    view: Option<CliInspectView>,
+) -> OperationV1 {
+    let resolved_view = match view {
+        Some(CliInspectView::Story) => InspectView::Story,
+        Some(CliInspectView::Default) => InspectView::Default,
+        None if matches!(kind, Some(CliInspectKind::Story)) => InspectView::Story,
+        None => InspectView::Default,
+    };
+    // A ticket-only view must not fail validation on a memory attempt (FR1 fix).
+    let resolved_kind = match kind.unwrap_or(match resolved_view {
+        InspectView::Story => CliInspectKind::Ticket,
+        InspectView::Default => CliInspectKind::Memory,
+    }) {
+        CliInspectKind::Memory => InspectKind::Memory,
+        CliInspectKind::Ticket | CliInspectKind::Story | CliInspectKind::Epic => {
+            InspectKind::Ticket
         }
-        Command::HandoffResolve { id, request_id } => {
-            Ok(OperationV1::HandoffResolve(HandoffResolveArgs {
-                request_id: request_id.unwrap_or_else(new_uuid_v4),
-                id,
-            }))
-        }
-        _ => Err(DomainError::new(
-            ErrorCode::InternalError,
-            "unexpected command variant",
-        )),
-    }
+    };
+    OperationV1::Inspect(InspectArgs {
+        snapshot,
+        kind: resolved_kind,
+        id: id_pos.or(id_flag).unwrap_or_default(),
+        verify_evidence,
+        view: resolved_view,
+    })
 }
 
 fn build_commit_op(

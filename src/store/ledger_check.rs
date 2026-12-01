@@ -30,6 +30,15 @@ use crate::store::ledger_sets::{
 impl LedgerStore {
     /// Operator `status`: sizes, HEAD, entity counts, active claims, and registered roots.
     pub fn status(&self, now_secs: i64) -> Result<StatusData, DomainError> {
+        self.status_with_baseline(now_secs, None)
+    }
+
+    /// Operator `status` enriched with optional live worktree baseline for L2 `cacheStale`.
+    pub fn status_with_baseline(
+        &self,
+        now_secs: i64,
+        live_baseline: Option<&str>,
+    ) -> Result<StatusData, DomainError> {
         let head = load_head_snapshot_tx(&self.conn)?;
         let (active_map, _) =
             load_id_set_map(&self.conn, IdSetKind::ActiveMemory, &head.active_memory_set)?;
@@ -57,18 +66,25 @@ impl LedgerStore {
 
         let open_handoffs = count_open_handoffs_tx(&self.conn, epoch)?;
         let active_memories = active_map.len() as u64;
-        let pinned_memories = count_pinned_memories_tx(&self.conn, &active_map)?;
+        let (pinned_memories, pinned_tokens) =
+            crate::store::status_v16::measure_pinned_budget_tx(&self.conn, &active_map)?;
         let latest_handoff_at = latest_handoff_at_tx(&self.conn)?;
         let claim_counts = load_claim_activity_counts_tx(&self.conn)?;
         let (queue, settings) = crate::store::status_v16::load_v16_status_tx(&self.conn, now_secs)?;
         let health = compute_status_health(StatusHealthInput {
             active_memories,
             pinned_memories,
+            pinned_tokens,
             open_handoffs,
             latest_handoff_at,
             claims: claim_counts,
             queue,
         });
+        let (indexed_files, cache_stale) = crate::store::status_v16::probe_cache_readiness(
+            &self.paths,
+            &self.project_id,
+            live_baseline,
+        );
         let roots = list_registered_roots(&self.conn)?;
         let ledger_wal = sidecar_path(&self.paths.ledger_db, "-wal");
         let cache_wal = sidecar_path(&self.paths.cache_db, "-wal");
@@ -90,6 +106,8 @@ impl LedgerStore {
             ledger_wal_bytes: file_size_or_zero(&ledger_wal),
             cache_bytes: file_size_or_zero(&self.paths.cache_db),
             cache_wal_bytes: file_size_or_zero(&cache_wal),
+            indexed_files,
+            cache_stale,
             roots,
             health,
             settings,
@@ -177,25 +195,6 @@ fn deep_check_inner(
     let snaps = verify_snapshot_chain(conn, project_id)?;
     verify_blocked_projections(conn, &snaps)?;
     Ok(snaps.len() as u64)
-}
-
-fn count_pinned_memories_tx(
-    conn: &Connection,
-    active_map: &BTreeMap<String, [u8; 32]>,
-) -> Result<u64, DomainError> {
-    let mut stmt = conn
-        .prepare_cached("SELECT pinned FROM memory_rev WHERE rev = ?1")
-        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed preparing pinned count query"))?;
-    let mut pinned_count = 0u64;
-    for rev in active_map.values() {
-        let pinned: i64 = stmt
-            .query_row(params![rev.as_slice()], |r| r.get(0))
-            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "missing active memory_rev row"))?;
-        if pinned != 0 {
-            pinned_count = pinned_count.saturating_add(1);
-        }
-    }
-    Ok(pinned_count)
 }
 
 fn list_registered_roots(conn: &Connection) -> Result<BTreeMap<String, String>, DomainError> {

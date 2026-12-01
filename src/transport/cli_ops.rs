@@ -16,7 +16,7 @@ use crate::contract::{
     MAX_INPUT_BYTES, OperationV1, WIRE_VERSION, canonical_to_serde_value, encode_envelope_with_lf,
     format_error_envelope, limits, parse_positive_decimal_id, parse_strict_json,
 };
-use crate::source::git::inspect_git_worktree;
+use crate::source::git::{compute_worktree_baseline, inspect_git_worktree};
 use crate::store::ledger::LedgerStore;
 use crate::store::migrations::{run_operator_migrate, run_operator_restore};
 use crate::store::{
@@ -291,6 +291,8 @@ pub(super) fn init_root(
 pub fn cmd_status(root_arg: Option<&Path>, read_only: bool) -> ExitCode {
     let res = (|| -> Result<serde_json::Value, DomainError> {
         let paths = resolve_bound_paths(root_arg)?;
+        let git = inspect_git_worktree(&paths.root_path);
+        let live_baseline = compute_worktree_baseline(&paths.root_path, &git);
         // A read-only data directory implies --read-only for this read command.
         let store = match LedgerStore::open_with_mode(paths.clone(), read_only) {
             Err(err) if !read_only && is_data_dir_read_only(&err) => {
@@ -298,7 +300,7 @@ pub fn cmd_status(root_arg: Option<&Path>, read_only: bool) -> ExitCode {
             }
             other => other?,
         };
-        let st = store.status(SystemClock.now_utc_secs())?;
+        let st = store.status_with_baseline(SystemClock.now_utc_secs(), Some(&live_baseline))?;
         serde_json::to_value(st)
             .map_err(|_| DomainError::new(ErrorCode::InternalError, "status serialize failed"))
     })();
