@@ -54,13 +54,13 @@ export function armName(arm: ArmId, version: Version, suite: SuiteId): string {
   return names[arm];
 }
 
-/** A task with its button label, what it asked of the agent and the 1.6.0 round's time limit. */
+/** A task with its button label, what the agent had to do and the 1.6.0 round's time limit. */
 export type Suite = {
   readonly id: SuiteId;
   readonly label: string;
   /** Seconds before a run was stopped and counted as failed. */
   readonly limit: number;
-  readonly caption: string;
+  readonly says: string;
 };
 
 /** The tasks in button order. */
@@ -69,30 +69,33 @@ export const SUITES: readonly Suite[] = [
     id: "resume",
     label: "Resume",
     limit: 120,
-    caption: "Pick up an unfinished task: three tasks, three repeats, a 120-second limit.",
+    says: "The agent picks up a half-finished task in a new session. Three tasks, three tries each, at most 120 seconds.",
   },
   {
     id: "discovery",
     label: "Find code",
     limit: 120,
-    caption:
-      "Name the file and lines that hold something: four questions, three repeats, a 120-second limit. No written handoff, because a lookup has no earlier session.",
+    says: "The agent names the file and lines that hold something. Four questions, three tries each, at most 120 seconds. A lookup has no earlier session, so no written handoff.",
   },
   {
     id: "coding",
     label: "Fix a bug",
     limit: 360,
-    caption:
-      "Two real Rust bugs, three repeats, graded after the agent exited. The limit was 360 seconds in the 1.6.0 round and 240 in the 1.5.0 round.",
+    says: "The agent fixes a real Rust bug and a script grades it. Two bugs, three tries each, at most 360 seconds (240 in the 1.5.0 round).",
   },
   {
     id: "relay",
     label: "Hand over",
     limit: 360,
-    caption:
-      "One agent does half a bug fix, a second one finishes it. Without engram the first leaves a notes file or a written handoff. Tokens and time are the second agent's. Only the 1.6.0 round ran this task.",
+    says: "One agent fixes half a bug and a second one finishes it. Without engram, the first leaves a notes file or a written handoff. Tokens and time are the second agent's.",
   },
 ];
+
+/** The time limit of a task in the round that ran `version`. */
+export function limitOf(suite: SuiteId, version: Version): number {
+  if (suite === "coding" && version === "1.5.0") return 240;
+  return SUITES.find((s) => s.id === suite)?.limit ?? Number.POSITIVE_INFINITY;
+}
 
 /** Keeps `key` when that model ran engram on the task, else the first model that did. */
 export function modelFor(runs: readonly ModelRun[], suite: SuiteId, key: string): string {

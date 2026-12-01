@@ -1,4 +1,4 @@
-/** The benchmark section: task and model filters, the takeaway, the table and the losses. */
+/** The benchmark section: task and model filters, the picked model's answers, charts and losses. */
 
 import { byId, say } from "../dom.ts";
 import { formatNumber } from "../lib/format.ts";
@@ -14,19 +14,19 @@ import { type Mode, onFirstView } from "../motion.ts";
 import {
   ARMS,
   armName,
-  baseline,
   EARLIER,
   EARLIER_ROWS,
+  modelByKey,
   modelFor,
   SUITES,
   type View,
 } from "./data.ts";
-import { losses, reading } from "./reading.ts";
-import { drawScatter } from "./scatter.ts";
+import { delta, factsOf, losses } from "./reading.ts";
 import { drawTapes } from "./tapes.ts";
 
 const view: View = { suite: "resume", model: "glm" };
 let forgetViews: (() => void)[] = [];
+let shownAnswer = "";
 
 function drawTable(): void {
   const body = MODEL_RUNS.flatMap((model) =>
@@ -49,46 +49,65 @@ function press(filter: "suite" | "model", value: string): void {
     button.setAttribute("aria-pressed", String((button as HTMLElement).dataset.value === value));
 }
 
-/** Shows another model's squares and moves the chart's highlight to it. */
+/** The picked model's three answers, announced only when they change. */
+function drawAnswer(): void {
+  const model = modelByKey(view.model);
+  const found = factsOf(model, view.suite);
+  const instead = view.suite === "relay" ? "a notes file" : "starting from scratch";
+  say(
+    byId("answer-title"),
+    found
+      ? `${model.name}: engram ${model.version} instead of ${instead}`
+      : `${model.name} has no engram runs of this task yet.`,
+  );
+  const html = (found ?? [])
+    .map(
+      ({ label, big, small, tone }) =>
+        `<div data-tone="${tone}"><dt>${label}</dt><dd class="big">${big}</dd><dd class="note">${small}</dd></div>`,
+    )
+    .join("");
+  if (html === shownAnswer) return;
+  shownAnswer = html;
+  byId("facts").innerHTML = html;
+}
+
+/** Puts on each model button how much it read on this task; greys out a model with no runs. */
+function drawModels(): void {
+  const buttons = document.querySelectorAll<HTMLButtonElement>('[data-filter="model"] button');
+  for (const button of buttons) {
+    const { engram, scratch } = modelByKey(button.dataset.value ?? "").suites[view.suite] ?? {};
+    const found = engram && scratch ? delta(engram, scratch) : undefined;
+    const value = button.querySelector("b") as HTMLElement;
+    value.textContent = found?.text ?? "—";
+    value.dataset.tone = found?.tone ?? "same";
+    button.disabled = !found;
+  }
+}
+
+/** Switches the answers and both charts to another model. */
 function pickModel(key: string): void {
   view.model = key;
   press("model", key);
   for (const forget of forgetViews) forget();
+  drawAnswer();
   drawTapes(view, "play");
-  drawScatter(view, pickModel);
 }
 
-/** Names the grey square for the task; the hand-over has no earlier engram to show. */
-function drawLegend(): void {
-  byId("legend-base").textContent = baseline(view.suite).arm;
-  byId("legend-prev").hidden = view.suite === "relay";
-}
-
-/** Draws the takeaway, the squares, the chart and the table for the current filters. */
+/** Draws the answers, the two charts and the table for the current filters. */
 export function drawBench(mode: Mode = "rest"): void {
-  const { lead, detail } = reading(view.suite, CURRENT);
-  say(byId("reading"), lead);
-  say(byId("reading-more"), detail);
-  const caption = SUITES.find((suite) => suite.id === view.suite)?.caption ?? "";
-  byId("suite-note").textContent =
-    `${caption} Medians include failed runs. Each model is compared only with its own runs.`;
-  drawLegend();
+  say(byId("task-says"), SUITES.find((suite) => suite.id === view.suite)?.says ?? "");
+  drawModels();
+  drawAnswer();
   drawTapes(view, mode);
-  drawScatter(view, pickModel, mode);
   drawTable();
 }
 
-/** Plays the squares and the chart the first time each scrolls into view. */
+/** Plays the squares the first time the charts scroll into view. */
 export function playBenchOnView(): void {
   forgetViews = [
-    onFirstView(byId("tapes"), {
+    onFirstView(byId("charts"), {
       wait: () => drawTapes(view, "wait"),
       play: () => drawTapes(view, "play"),
-      inset: "-18%",
-    }),
-    onFirstView(byId("plot"), {
-      wait: () => drawScatter(view, pickModel, "wait"),
-      play: () => drawScatter(view, pickModel, "play"),
       inset: "-18%",
     }),
   ];
@@ -99,7 +118,7 @@ function modelButtons(): void {
   if (!group) return;
   group.innerHTML = MODEL_RUNS.map((model) => {
     const round = model.version === "1.5.0" ? " <small>1.5</small>" : "";
-    return `<button type="button" data-value="${model.key}">${model.short}${round}</button>`;
+    return `<button type="button" data-value="${model.key}"><span>${model.short}${round}</span><b></b></button>`;
   }).join("");
   press("model", view.model);
 }

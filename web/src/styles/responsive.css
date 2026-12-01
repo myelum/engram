@@ -110,6 +110,24 @@
   .verdict {
     grid-template-columns: minmax(0, 1fr);
   }
+  .facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .facts div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 12px;
+    align-items: baseline;
+  }
+  .facts .big {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-self: center;
+  }
+  .facts .note {
+    grid-column: 1;
+  }
   .btn {
     justify-self: stretch;
   }
