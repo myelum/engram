@@ -10,8 +10,8 @@ readonly BUDGET_TOKENS=1500
 readonly MAX_RETRY_TOKENS=2500
 readonly BOOT_TIMEOUT_SECS=5
 readonly INIT_TIMEOUT_SECS=5
-# An `init` that ignores TERM is killed this much later.
-readonly INIT_KILL_AFTER_SECS=0.5
+# A boot or `init` that ignores TERM is killed this much later.
+readonly KILL_AFTER_SECS=0.5
 readonly GIT_TIMEOUT_SECS=2
 readonly TOTAL_DEADLINE_SECS=8
 readonly MAX_BLOCK_BYTES=9600
@@ -53,7 +53,8 @@ run_boot() {
   if ! limit="$(step_limit "$BOOT_TIMEOUT_SECS")"; then boot_reason="timeout"; return 1; fi
   args=(--root "$1" --read-only boot --budget "$2")
   [[ -z "$story" ]] || args+=(--story "$story")
-  boot_env="$(timeout "$limit" "$engram_bin" "${args[@]}" 2>/dev/null </dev/null)" || rc=$?
+  boot_env="$(timeout -k "$KILL_AFTER_SECS" "$limit" "$engram_bin" "${args[@]}" \
+    2>/dev/null </dev/null)" || rc=$?
   if ((rc == 124 || rc == 137)); then boot_env=""; boot_reason="timeout"; return 1; fi
   if [[ -z "$boot_env" ]]; then boot_reason="error:exit_${rc}"; return 1; fi
 }
@@ -82,7 +83,7 @@ auto_init() {
   local limit out
   [[ "${ENGRAM_AUTO_INIT:-}" == "on" ]] || return 1
   limit="$(step_limit "$INIT_TIMEOUT_SECS")" || return 1
-  out="$(timeout -k "$INIT_KILL_AFTER_SECS" "$limit" "$engram_bin" init --auto --root "$1" \
+  out="$(timeout -k "$KILL_AFTER_SECS" "$limit" "$engram_bin" init --auto --root "$1" \
     2>/dev/null </dev/null)" || return 1
   jq -e '.ok == true and (.data | type == "object" and (has("skipped") | not))' <<<"$out" \
     >/dev/null 2>&1

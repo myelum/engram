@@ -287,4 +287,47 @@ if command -v flock >/dev/null 2>&1; then
   kill "$HOLDER" 2>/dev/null || true
 fi
 
+# A checkpoint that ignores TERM is killed after a short grace, so it cannot hold SessionEnd.
+unset ENGRAM_STORY ENGRAM_CMDLOG
+printf '%s\n' '#!/usr/bin/env bash' "trap '' TERM" 'exec sleep 20' >"$TMP_DIR/stubborn-engram"
+chmod +x "$TMP_DIR/stubborn-engram"
+STARTED="$SECONDS"
+ENGRAM_BIN="$TMP_DIR/stubborn-engram" ck_event SessionEnd ck-stubborn
+[ $((SECONDS - STARTED)) -le 10 ] \
+  || { echo "FAIL: TERM-ignoring checkpoint held SessionEnd $((SECONDS - STARTED))s" >&2; exit 1; }
+
+# Claim and heartbeat are bounded the same way.
+cat >"$TMP_DIR/stubborn-req" <<'EOF'
+#!/usr/bin/env bash
+# Records the request op in $CALLS, then hangs and ignores TERM.
+trap '' TERM
+jq -r '.op' >>"$CALLS"
+exec sleep 20
+EOF
+chmod +x "$TMP_DIR/stubborn-req"
+export ENGRAM_STORY="S1"
+# Prompt of session `$1` against that engram; the one call it makes must be op `$2`, cut in 10 s.
+ck_stubborn_prompt() {
+  local started="$SECONDS" calls="$TMP_DIR/$1.calls"
+  CALLS="$calls" ENGRAM_BIN="$TMP_DIR/stubborn-req" ck_event UserPromptSubmit "$1"
+  [ $((SECONDS - started)) -le 10 ] \
+    || { echo "FAIL: TERM-ignoring $2 held the prompt $((SECONDS - started))s" >&2; exit 1; }
+  [ "$(cat "$calls")" = "$2" ] || { echo "FAIL: expected one $2, got: $(cat "$calls")" >&2; exit 1; }
+}
+ck_stubborn_prompt ck-hung-claim claim
+ENGRAM_BIN="$TMP_DIR/busy-engram" ck_event UserPromptSubmit ck-hung-beat
+ck_stubborn_prompt ck-hung-beat heartbeat
+
+# A PATH without `timeout` still claims.
+NO_TIMEOUT="$TMP_DIR/no-timeout"
+mkdir -p "$NO_TIMEOUT"
+for tool in bash head jq dirname mkdir chmod sha256sum cut cat date flock mv rm grep python3; do
+  ! command -v "$tool" >/dev/null 2>&1 || ln -s "$(command -v "$tool")" "$NO_TIMEOUT/$tool"
+done
+PATH="$NO_TIMEOUT" ENGRAM_BIN="$TMP_DIR/busy-engram" ck_event UserPromptSubmit ck-no-timeout
+NO_TIMEOUT_STATE="$ENGRAM_DATA_DIR/adapter-state/$(printf 'claude:ck-no-timeout:S1' \
+  | sha256sum | cut -c1-32).json"
+[ "$(jq -r '.claimId' "$NO_TIMEOUT_STATE")" = "c1" ] \
+  || { echo "FAIL: no claim without timeout on PATH" >&2; exit 1; }
+
 echo "PASS: all Claude Code and Pi adapter lifecycle checks passed"

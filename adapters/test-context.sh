@@ -187,6 +187,17 @@ test_overall_deadline() {
   ((elapsed <= 10)) || fail "hook ran ${elapsed}s, over its overall deadline"
 }
 
+# A boot that ignores TERM is killed after a short grace, so it cannot hold the hook.
+test_term_ignoring_boot_is_killed() {
+  local fake="$tmp/fake-stubborn" start out
+  printf '%s\n' '#!/usr/bin/env bash' "trap '' TERM" 'exec sleep 20' >"$fake"
+  chmod +x "$fake"
+  start="$SECONDS"
+  out="$(ENGRAM_BIN="$fake" hook "$CLAUDE_HOOK" "$tmp/repo")"
+  expect_empty "$out" "TERM-ignoring boot"
+  ((SECONDS - start <= 10)) || fail "TERM-ignoring boot held the hook $((SECONDS - start))s"
+}
+
 # Loads the Pi extension `adapters/pi/engram-context.ts` through a symlink with a mock `pi` and
 # checks the once-per-session injection, resume dedupe, unregistered no-op and ENGRAM_CONTEXT=off.
 test_pi_extension() {
@@ -401,6 +412,7 @@ main() {
   test_missing_helper_is_silent
   test_pi_extension
   test_overall_deadline
+  test_term_ignoring_boot_is_killed
   seed_eligible_repos
   test_auto_init_is_opt_in
   test_auto_init_registers_and_boots_the_worktree

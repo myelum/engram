@@ -7,6 +7,8 @@ set -euo pipefail
 # Tool payloads carry file contents, so the cap is far above any file Claude Code reads or writes.
 readonly MAX_STDIN_BYTES=16777216
 readonly STATUS_TIMEOUT_SECS=3
+# A child that ignores TERM is killed this much later.
+readonly KILL_AFTER_SECS=0.5
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 engram_bin="${ENGRAM_BIN:-engram}"
@@ -39,8 +41,8 @@ find_registered_root() {
     registered_root="$1"
     return 0
   fi
-  env="$(timeout "$STATUS_TIMEOUT_SECS" "$engram_bin" --root "$1" --read-only status \
-    2>/dev/null </dev/null)" || true
+  env="$(timeout -k "$KILL_AFTER_SECS" "$STATUS_TIMEOUT_SECS" "$engram_bin" --root "$1" \
+    --read-only status 2>/dev/null </dev/null)" || true
   registered_root="$(jq -r 'select(.ok == true) | .data.roots[.data.rootId] // "" | strings' \
     <<<"$env" 2>/dev/null)" || registered_root=""
   [[ -n "$registered_root" ]] && return 0
