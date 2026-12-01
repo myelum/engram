@@ -8,9 +8,10 @@ readonly CLAUDE_HOOK="$script_dir/claude-code/engram-context.sh"
 ENGRAM_BIN="${ENGRAM_BIN:-engram}"
 export ENGRAM_BIN
 tmp="$(mktemp -d)"
-trap 'rm -rf -- "$tmp"' EXIT
+eligible=""
+trap 'rm -rf -- "$tmp" ${eligible:+"$eligible"}' EXIT
 export ENGRAM_DATA_DIR="$tmp/data"
-unset ENGRAM_CONTEXT ENGRAM_STORY ENGRAM_ROOT || true
+unset ENGRAM_CONTEXT ENGRAM_STORY ENGRAM_ROOT ENGRAM_AUTO_INIT || true
 
 fail() {
   printf 'FAIL: %s\n' "$1" >&2
@@ -275,6 +276,118 @@ test_session_env_file() {
   [[ ! -s "$tmp/env-readonly" ]] || fail "wrote a read-only env file"
 }
 
+# Runs the context hook for cwd `$1` with auto-init on and an empty HOME of its own.
+auto_hook() {
+  HOME="$tmp/home" ENGRAM_AUTO_INIT=on hook "$CLAUDE_HOOK" "$1"
+}
+
+is_registered() {
+  "$ENGRAM_BIN" --root "$1" --read-only status 2>/dev/null | jq -e '.ok == true' >/dev/null
+}
+
+# Creates git repository `$1` with one commit.
+new_repo() {
+  mkdir -p "$1"
+  git_q init "$1" && git_q -C "$1" commit --allow-empty -m init
+}
+
+# `init --auto` refuses temp, home and scratch directories, so eligible fixtures live under the
+# build directory: a registered repository with one pin, and linked worktrees of it.
+seed_eligible_repos() {
+  local base="${CARGO_TARGET_DIR:-$script_dir/../target}" name
+  mkdir -p "$base" "$tmp/home"
+  eligible="$(mktemp -d -- "$base/adapter-auto.XXXXXX")"
+  eligible="$(cd -P -- "$eligible" && pwd -P)"
+  new_repo "$eligible/main"
+  "$ENGRAM_BIN" --root "$eligible/main" init >/dev/null
+  "$ENGRAM_BIN" --root "$eligible/main" remember --kind invariant --pin --id INV-auto1 \
+    --title "Shared pin" --text "Linked worktrees share one ledger." >/dev/null
+  for name in wt-off wt-on wt-fail; do
+    git_q -C "$eligible/main" worktree add -b "$name" "$eligible/$name"
+  done
+}
+
+test_auto_init_is_opt_in() {
+  local value ctx
+  new_repo "$eligible/off"
+  expect_empty "$(HOME="$tmp/home" hook "$CLAUDE_HOOK" "$eligible/off")" "auto-init unset"
+  for value in off 1 ON ''; do
+    expect_empty "$(HOME="$tmp/home" ENGRAM_AUTO_INIT="$value" hook "$CLAUDE_HOOK" "$eligible/off")" \
+      "ENGRAM_AUTO_INIT='$value'"
+  done
+  ctx="$(context_of "$(HOME="$tmp/home" hook "$CLAUDE_HOOK" "$eligible/wt-off")")"
+  [[ "$ctx" == *"run \`engram init --root $eligible/wt-off\`"* ]] || fail "off fallback: $ctx"
+  ! is_registered "$eligible/off" || fail "registered without the opt-in"
+  ! is_registered "$eligible/wt-off" || fail "registered a worktree without the opt-in"
+}
+
+test_auto_init_registers_and_boots_the_worktree() {
+  local wt="$eligible/wt-on" ctx
+  ctx="$(context_of "$(auto_hook "$wt")")"
+  [[ "$ctx" == *$'\n'"Note: engram: initialised $wt"$'\n'* ]] || fail "initialised note: $ctx"
+  [[ "$ctx" == *"INV-auto1"* && "$ctx" != *"not registered"* ]] || fail "packet after init: $ctx"
+  is_registered "$wt" || fail "worktree not registered"
+  ctx="$(context_of "$(auto_hook "$wt")")"
+  [[ "$ctx" != *"Note:"* ]] || fail "note repeated on a registered root: $ctx"
+  # A new repository has an empty ledger, yet the agent still learns that it was initialised.
+  new_repo "$eligible/fresh"
+  ctx="$(context_of "$(auto_hook "$eligible/fresh")")"
+  [[ "$ctx" == *$'\n'"Note: engram: initialised $eligible/fresh"$'\n'* ]] \
+    || fail "fresh repository note: $ctx"
+  is_registered "$eligible/fresh" || fail "fresh repository not registered"
+  # Only the run that initialised says so.
+  expect_empty "$(auto_hook "$eligible/fresh")" "empty ledger after the first run"
+}
+
+# A fake engram that logs its calls to $FAKE_LOG and lets $FAKE_INIT replace `init`.
+write_fake_init() {
+  # shellcheck disable=SC2016 # the wrapper body expands at run time, not here
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'printf "%s\n" "$*" >>"${FAKE_LOG:?}"' \
+    'if [[ "$1" == init ]]; then' \
+    '  case "$FAKE_INIT" in' \
+    '    skip) printf "%s\n" "{\"v\":1,\"ok\":true,\"data\":{\"auto\":true,\"skipped\":\"opted_out\"}}" && exit 0 ;;' \
+    '    error) printf "%s\n" "{\"v\":1,\"ok\":false,\"error\":{\"code\":\"io_error\"}}" && exit 7 ;;' \
+    '    garbage) printf "garbage\n" && exit 0 ;;' \
+    '    stubborn) trap "" TERM; exec sleep 20 ;;' \
+    '  esac' \
+    'fi' \
+    'exec "$REAL_ENGRAM" "$@"' >"$1"
+  chmod +x "$1"
+}
+
+# A skip, an error or a hung `init` keeps the main-worktree fallback: one init, no second boot.
+test_auto_init_skip_or_failure_keeps_the_fallback() {
+  local fake="$tmp/fake-init" wt="$eligible/wt-fail" mode ctx start calls
+  write_fake_init "$fake"
+  REAL_ENGRAM="$(command -v "$ENGRAM_BIN")"
+  export REAL_ENGRAM
+  for mode in skip error garbage stubborn; do
+    calls="$tmp/calls-$mode"
+    start="$SECONDS"
+    ctx="$(context_of "$(FAKE_LOG="$calls" FAKE_INIT="$mode" ENGRAM_BIN="$fake" auto_hook "$wt")")"
+    ((SECONDS - start <= 12)) || fail "$mode init held the hook $((SECONDS - start))s"
+    [[ "$ctx" == *"run \`engram init --root $wt\`"* && "$ctx" == *"INV-auto1"* ]] \
+      || fail "$mode fallback: $ctx"
+    [[ "$ctx" != *"initialised"* ]] || fail "$mode claimed an init: $ctx"
+    [[ "$(grep -c '^init ' "$calls")" == 1 ]] || fail "$mode init calls: $(cat "$calls")"
+    grep -qx -- "init --auto --root $wt" "$calls" || fail "$mode init args: $(cat "$calls")"
+    [[ "$(grep -c -- "^--root $wt --read-only boot" "$calls")" == 1 ]] \
+      || fail "$mode booted the worktree again: $(cat "$calls")"
+  done
+}
+
+test_auto_init_skips_temp_directories() {
+  local wt="$tmp/auto-temp-wt" ctx
+  new_repo "$tmp/auto-temp"
+  expect_empty "$(auto_hook "$tmp/auto-temp")" "temp repository"
+  ! is_registered "$tmp/auto-temp" || fail "registered a temp repository"
+  git_q -C "$eligible/main" worktree add -b temp-side "$wt"
+  ctx="$(context_of "$(auto_hook "$wt")")"
+  [[ "$ctx" == *"run \`engram init --root $wt\`"* ]] || fail "temp worktree fallback: $ctx"
+  ! is_registered "$wt" || fail "registered a temp worktree"
+}
+
 main() {
   command -v jq >/dev/null || fail "jq missing"
   test_failures_are_silent
@@ -288,6 +401,11 @@ main() {
   test_missing_helper_is_silent
   test_pi_extension
   test_overall_deadline
+  seed_eligible_repos
+  test_auto_init_is_opt_in
+  test_auto_init_registers_and_boots_the_worktree
+  test_auto_init_skip_or_failure_keeps_the_fallback
+  test_auto_init_skips_temp_directories
   printf 'PASS: context adapter checks passed\n'
 }
 
