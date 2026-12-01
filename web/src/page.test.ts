@@ -5,17 +5,18 @@ import type { MemoryKind } from "../server/types.ts";
 import { INDEXING_ROWS } from "./lib/benchmark-data.ts";
 import { computeHeatAtDay, HEAT_FLOOR } from "./lib/heat-model.ts";
 import { getReleaseSuite, type ReleaseArm, releaseResult } from "./lib/release-benchmark-data.ts";
+import { ROWS16 } from "./lib/round16-data.ts";
 import {
   type ArmId,
   type Cell,
   CURRENT,
   MODEL_RUNS,
   medianSaving,
+  PLANNED16,
   passTotal,
-  RUNS16_DONE,
-  RUNS16_PLANNED,
   type SuiteId,
 } from "./lib/rounds.ts";
+import { SUITES } from "./results/data.ts";
 
 const page = await Bun.file(new URL("../index.html", import.meta.url)).text();
 
@@ -94,8 +95,41 @@ describe("what the headline medians hide", () => {
     expect(page).toContain(`A written handoff passed ${noted} of ${fixes} bug fixes.`);
   });
 
-  it("says the round is still running until it is done", () => {
-    expect(page.includes("round still running")).toBe(RUNS16_DONE < RUNS16_PLANNED);
+  it("says up front that a notes file beat engram at the hand-over", () => {
+    const measured = CURRENT.filter((model) => model.suites.relay);
+    expect(measured).toHaveLength(3);
+    for (const { key } of measured) {
+      const [engram, notes] = (["engram", "scratch"] as const).map(
+        (arm) => cellOf(key, "relay", arm).tokens,
+      );
+      expect((engram ?? 0) / (notes ?? 1)).toBeGreaterThan(1.05);
+    }
+    const [passed, runs] = passTotal("relay", "engram");
+    expect(passTotal("relay", "scratch")).toEqual([runs, runs]);
+    expect(page).toContain(
+      `Handing over, engram read more than a plain notes file with all three models measured there, and passed ${passed} of ${runs} runs; the notes file passed all ${runs}.`,
+    );
+  });
+
+  it("shows only finished tasks and names the models it left out", () => {
+    expect(page).not.toContain("still running");
+    for (const model of CURRENT)
+      for (const suite of SUITES) {
+        const arms = model.suites[suite.id];
+        if (!arms) {
+          expect(suite.says).toContain(`${model.short} ran too few`);
+          continue;
+        }
+        for (const cell of Object.values(arms)) expect(cell.runs).toBe(PLANNED16[suite.id]);
+      }
+  });
+
+  it("keeps the unshown hand-over's engram timeout in the open", () => {
+    const row = ROWS16.find(
+      ([model, suite, arm]) => model === "hy4" && suite === "relay" && arm === "engram",
+    );
+    expect(row?.slice(4)).toEqual([360, 0, 1]);
+    expect(page).toContain("Its one engram run there hit the time limit.");
   });
 
   it("keeps the earlier round's losses, as its data shows them", () => {

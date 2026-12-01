@@ -3,14 +3,7 @@
 import { byId, say } from "../dom.ts";
 import { formatNumber } from "../lib/format.ts";
 import { TRAPS16 } from "../lib/round16-data.ts";
-import {
-  CURRENT,
-  MODEL_RUNS,
-  NO_TRAP_FOLLOWED,
-  RUNS16_DONE,
-  RUNS16_PLANNED,
-  type SuiteId,
-} from "../lib/rounds.ts";
+import { CURRENT, MODEL_RUNS, NO_TRAP_FOLLOWED, type SuiteId } from "../lib/rounds.ts";
 import { type Mode, onFirstView } from "../motion.ts";
 import {
   ARMS,
@@ -21,6 +14,7 @@ import {
   modelFor,
   SUITES,
   type View,
+  whyMissing,
 } from "./data.ts";
 import { delta, factsOf, losses, trapLosses } from "./reading.ts";
 import { drawTapes } from "./tapes.ts";
@@ -61,7 +55,7 @@ function drawAnswer(): void {
     byId("answer-title"),
     found
       ? `${model.name}: engram ${model.version} instead of ${instead}`
-      : `${model.name} has no engram runs of this task yet.`,
+      : whyMissing(model, view.suite),
   );
   const html = (found ?? [])
     .map(
@@ -149,11 +143,8 @@ export function bindFilters(): void {
   }
 }
 
-/** Fills the "still running" note and the list of places the current release did worse. */
+/** Fills the list of places the current release did worse. */
 export function buildNotes(): void {
-  const partial = byId("partial");
-  partial.hidden = RUNS16_DONE >= RUNS16_PLANNED;
-  partial.textContent = `The 1.6.0 round is still running: ${RUNS16_DONE} of ${RUNS16_PLANNED} runs so far, so these numbers will move.`;
   const trap =
     "Hand over: no setup followed the planted false note, so engram's check of notes made no difference there.";
   const lines = [

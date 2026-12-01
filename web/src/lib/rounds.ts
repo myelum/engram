@@ -31,9 +31,7 @@ export type ModelRun = {
 };
 
 const SUITE_IDS: readonly SuiteId[] = ["resume", "discovery", "coding", "relay"];
-/** All runs of the 1.6.0 round: four models, 150 each. */
-export const RUNS16_PLANNED = 600;
-/** Runs per model and arm the 1.6.0 round plans; hand-over counts the cells without a trap. */
+/** Runs per model and arm the 1.6.0 round planned; hand-over counts the cells without a trap. */
 export const PLANNED16: Readonly<Record<SuiteId, number>> = {
   resume: 9,
   discovery: 12,
@@ -57,13 +55,14 @@ function suites16(model: string): ModelRun["suites"] {
   const rows = ROWS16.filter(([name]) => name === model);
   return Object.fromEntries(
     SUITE_IDS.flatMap((suite) => {
-      const arms = rows
-        .filter(([, task]) => task === suite)
-        .map(([, , arm, tokens, wallSeconds, passed, runs]) => [
-          arm,
-          { tokens, wallSeconds, passed, runs },
-        ]);
-      return arms.length ? [[suite, Object.fromEntries(arms)]] : [];
+      const task = rows.filter(([, name]) => name === suite);
+      // A task cut short would rest on a run or two, so it counts as not measured.
+      if (!task.length || task.some((row) => row[6] < PLANNED16[suite])) return [];
+      const arms = task.map(([, , arm, tokens, wallSeconds, passed, runs]) => [
+        arm,
+        { tokens, wallSeconds, passed, runs },
+      ]);
+      return [[suite, Object.fromEntries(arms)]];
     }),
   );
 }
@@ -105,10 +104,6 @@ export const MODEL_RUNS: readonly ModelRun[] = [
     }),
   ),
 ];
-
-/** Runs of the current round that have finished so far. */
-export const RUNS16_DONE: number =
-  ROWS16.reduce((sum, row) => sum + row[6], 0) + TRAPS16.reduce((sum, row) => sum + row[2], 0);
 
 /** Whether no setup of any model followed the false note planted in the hand-over task. */
 export const NO_TRAP_FOLLOWED: boolean =

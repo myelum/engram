@@ -68,7 +68,7 @@
   <div><dt>fewer prompt tokens to fix a real bug</dt><dd>37%</dd></div>
   <div><dt>bug fixes passed, against 16/24 from scratch</dt><dd>20/24</dd></div>
 </dl>
-<p class="note">Engram 1.6.0 against starting from scratch, median of four models, round still running. Resuming, Hy4 read 60% more; engram passed 34 of 36 runs, as many as from scratch but fewer than 1.5.0 (35) and 1.4.0 (36). A written handoff passed 19 of 24 bug fixes. <a href="#results">Method</a></p>
+<p class="note">Engram 1.6.0 against starting from scratch, median of four models. Resuming, Hy4 read 60% more; engram passed 34 of 36 runs, as many as from scratch but fewer than 1.5.0 (35) and 1.4.0 (36). A written handoff passed 19 of 24 bug fixes. Handing over, engram read more than a plain notes file with all three models measured there, and passed 16 of 18 runs; the notes file passed all 18. <a href="#results">Method</a></p>
 
 <section class="band" id="how">
   <div class="intro">
@@ -100,7 +100,6 @@
     <div class="seg models" role="group" aria-label="Model" data-filter="model"></div>
     <p class="fine">Under each model: tokens read with engram, against its own runs without it. Models marked 1.5 are from the round before.</p>
   </div>
-  <p class="fine" id="partial" hidden></p>
 
   <div class="answer" aria-live="polite" aria-atomic="true">
     <h3 id="answer-title"></h3>
@@ -163,11 +162,11 @@
   <details>
     <summary>How these were measured</summary>
     <ul>
-      <li>1.6.0 round, 1 December 2026: GLM 5.3, DeepSeek v4.1 Flash, Hy4 and Muse Spark 1.3 through Pi on OpenCode Go, each at its highest thinking level, on a pinned clone of the workspace. Engram 1.6.0, 1.5.0 and 1.4.0, a written handoff and a start from scratch. The four models ran side by side on one machine, so wall times are slower than one model alone.</li>
+      <li>1.6.0 round, 1 December 2026: GLM 5.3, DeepSeek v4.1 Flash, Hy4 and Muse Spark 1.3 through Pi on OpenCode Go, each at its highest thinking level, on a pinned clone of the workspace. Engram 1.6.0, 1.5.0 and 1.4.0, a written handoff and a start from scratch. The four models ran side by side on one machine, at times next to other builds, so wall times are slower than one model alone.</li>
       <li>1.5.0 round, 30 November 2026: 192 runs of DeepSeek v4.1 Flash and Qwen 4 Max through Pi, one model at a time.</li>
       <li>Each run saw only a fresh clone, an empty home, its own binary and its own memory. Medians include failed and timed-out runs.</li>
       <li>A script graded every bug fix in an offline sandbox after the agent exited: the crate tests, clippy without warnings, a hidden test and a new test in the change.</li>
-      <li>Resume: three unfinished tasks, 120 s limit. Find code: four questions, 120 s. Bug fixes: two real Rust bugs, 360 s (240 s in the 1.5.0 round). Hand over: the same bugs split between two agents with 360 s each; without engram the first leaves a notes file or a written handoff. Some runs plant a false note between them.</li>
+      <li>Resume: three unfinished tasks, 120 s limit. Find code: four questions, 120 s. Bug fixes: two real Rust bugs, 360 s (240 s in the 1.5.0 round). Hand over: the same bugs split between two agents with 360 s each; without engram the first leaves a notes file or a written handoff. Some runs plant a false note between them. The Hy4 benchmark was stopped after 5 of its 27 hand-over runs, too few to show. Its one engram run there hit the time limit.</li>
       <li>Small samples, at most 12 runs per model, task and setup, on one machine and one agent harness.</li>
       <li>Earlier setup, 29 November: three read-only tasks, five methods, three repeats with Qwen and DeepSeek, one with Neon. Gemini 4 Neon totals include about 19,000 tokens of harness prompt on every turn, so its savings look smaller.</li>
     </ul>
