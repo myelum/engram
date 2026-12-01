@@ -293,7 +293,7 @@ pub struct DirtyFileItem {
 }
 
 /// Response payload for zero-arg `brief` summarizing the dirty working tree.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DirtyBriefData {
     pub clean: bool,

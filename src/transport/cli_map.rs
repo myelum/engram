@@ -51,8 +51,9 @@ fn map_story_cmd(command: Command) -> Result<OperationV1, DomainError> {
     }
 }
 
-/// `brief` takes a task or a story; `--resume` turns a story into its resume packet. `--format md`
-/// asks a story brief for its Markdown; the transport renders a task brief's itself.
+/// `brief` takes a task, a story or neither (the dirty tree); `--resume` turns a story into its
+/// resume packet. `--format md` asks a story brief for its Markdown; the transport renders the
+/// other two itself.
 fn map_brief_cmd(command: Command) -> Result<OperationV1, DomainError> {
     let Command::Brief {
         task,
@@ -73,9 +74,6 @@ fn map_brief_cmd(command: Command) -> Result<OperationV1, DomainError> {
     let reject = |msg: &str| Err(DomainError::new(ErrorCode::InvalidInput, msg));
     if md && resume {
         return reject("format md does not apply to --resume");
-    }
-    if md && story.is_none() && task.is_none() {
-        return reject("format md needs a story or a task");
     }
     if resume {
         // clap requires --story with --resume.

@@ -85,12 +85,12 @@ pub(super) enum Command {
         #[arg(long)]
         as_of: Option<String>,
     },
-    /// Brief a free-text task, or delegate a story with its live resume state and scoped rules.
+    /// Brief the dirty worktree or a free-text task, or delegate a story with its resume state.
     Brief {
         /// Task text: verified symbols, linked memories and one test (instead of --story).
         #[arg(value_name = "TASK")]
         task: Option<String>,
-        /// Target story ID to delegate.
+        /// Target story ID to delegate; with neither it nor TASK, summarise the dirty worktree.
         #[arg(long)]
         story: Option<String>,
         /// Optional snapshot SHA-256 hash (defaults to HEAD).
