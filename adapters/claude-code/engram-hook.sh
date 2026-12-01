@@ -28,7 +28,9 @@ LOG_REASON=""
 finish() {
   [ -z "${1-}" ] || LOG_REASON="$1"
   if declare -F engram_log_hook >/dev/null 2>&1; then
-    ENGRAM_LOG_SESSION="$SESSION_ID" engram_log_payload="$RAW_PAYLOAD" \
+    # Not a command prefix: that would put the raw event in every child's environment.
+    engram_log_payload="$RAW_PAYLOAD"
+    ENGRAM_LOG_SESSION="$SESSION_ID" \
       engram_log_hook claude-code "${EVENT_NAME:-unknown}:lifecycle" 0 "$LOG_REASON" none "" || true
   fi
   printf '{}\n'
@@ -88,6 +90,9 @@ ROOT_DIR="${ENGRAM_ROOT:-${CWD_VAL:-$PWD}}"
 MODEL_VAL="${MODEL_VAL:-${ENGRAM_MODEL:-unknown}}"
 [ -n "$MODEL_VAL" ] || MODEL_VAL="unknown"
 [ -n "$SESSION_ID" ] || finish no_data
+# A lease request without a deadline could hang the session, so none is sent without `timeout`; a
+# held lease expires by TTL. The SessionEnd checkpoint needs `timeout` too.
+command -v timeout >/dev/null 2>&1 || finish no_binary
 
 STATE_ROOT="${ENGRAM_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/engram}/adapter-state"
 (umask 077 && mkdir -p "$STATE_ROOT") 2>/dev/null || finish error:state
@@ -133,18 +138,15 @@ save_state() {
   mv -f "$tmp" "$STATE_FILE"
 }
 
+# shellcheck disable=SC2329 # called in release_fence's child shell
 run_engram_req() {
   local req_json="$1"
   printf '%s' "$req_json" | "$ENGRAM_BIN" --root "$ROOT_DIR" request 2>/dev/null || true
 }
 
-# `run_engram_req` under its own deadline, for claim and heartbeat; unbounded without `timeout`.
+# `run_engram_req` under its own deadline, for claim and heartbeat.
 # Release must not use it: a nested `timeout` would leave release_fence's process group.
 run_bounded_req() {
-  if ! command -v timeout >/dev/null 2>&1; then
-    run_engram_req "$1"
-    return 0
-  fi
   printf '%s' "$1" | timeout -k "$REQUEST_KILL_AFTER_SECS" "$REQUEST_TIMEOUT_SECS" \
     "$ENGRAM_BIN" --root "$ROOT_DIR" request 2>/dev/null || true
 }
@@ -201,6 +203,7 @@ do_heartbeat() {
 
 # Sends release request `$1`, retrying a retryable failure twice. Always succeeds: the lease expires
 # by TTL, and SessionEnd must go on to the checkpoint.
+# shellcheck disable=SC2329 # called in release_fence's child shell
 release_attempts() {
   local resp retryable attempt
   for attempt in 1 2 3; do
@@ -217,10 +220,6 @@ release_fence() {
   req_id="$(deterministic_uuid "claude:release:${run_id}:${claim_id}")"
   req="$(jq -cn --arg st "$STORY" --arg cid "$claim_id" --arg r "$run_id" --arg rid "$req_id" \
     '{v:1,op:"release",args:{story:$st,claimId:$cid,run:$r,requestId:$rid}}')"
-  if ! command -v timeout >/dev/null 2>&1; then
-    release_attempts "$req"
-    return 0
-  fi
   # One deadline for every attempt: timeout signals its whole process group, engram included.
   export -f release_attempts run_engram_req
   # shellcheck disable=SC2016 # the child shell expands its own argument

@@ -318,16 +318,36 @@ ck_stubborn_prompt ck-hung-claim claim
 ENGRAM_BIN="$TMP_DIR/busy-engram" ck_event UserPromptSubmit ck-hung-beat
 ck_stubborn_prompt ck-hung-beat heartbeat
 
-# A PATH without `timeout` still claims.
+# Without `timeout` no deadline can be enforced, so no claim, heartbeat or release is sent.
 NO_TIMEOUT="$TMP_DIR/no-timeout"
 mkdir -p "$NO_TIMEOUT"
-for tool in bash head jq dirname mkdir chmod sha256sum cut cat date flock mv rm grep python3; do
+for tool in bash head jq dirname mkdir chmod sha256sum cut cat date stat flock mv rm grep sleep python3; do
   ! command -v "$tool" >/dev/null 2>&1 || ln -s "$(command -v "$tool")" "$NO_TIMEOUT/$tool"
 done
-PATH="$NO_TIMEOUT" ENGRAM_BIN="$TMP_DIR/busy-engram" ck_event UserPromptSubmit ck-no-timeout
+ENGRAM_BIN="$TMP_DIR/busy-engram" ck_event UserPromptSubmit ck-no-timeout
 NO_TIMEOUT_STATE="$ENGRAM_DATA_DIR/adapter-state/$(printf 'claude:ck-no-timeout:S1' \
   | sha256sum | cut -c1-32).json"
-[ "$(jq -r '.claimId' "$NO_TIMEOUT_STATE")" = "c1" ] \
-  || { echo "FAIL: no claim without timeout on PATH" >&2; exit 1; }
+cp "$NO_TIMEOUT_STATE" "$TMP_DIR/no-timeout.before"
+# Sends event `$1` of session `$2` without `timeout` on the hook's PATH, against an engram that hangs.
+nt_event() {
+  local started="$SECONDS"
+  printf '{"hook_event_name":"%s","session_id":"%s","cwd":"%s","turn_id":"t2"}\n' "$1" "$2" "$CK" \
+    | CALLS="$TMP_DIR/no-timeout.calls" ENGRAM_BIN="$TMP_DIR/stubborn-req" ENGRAM_CMDLOG=on \
+      timeout -k 1 8 env PATH="$NO_TIMEOUT" "$SCRIPT_DIR/claude-code/engram-hook.sh" \
+      >"$TMP_DIR/no-timeout.out" \
+    || { echo "FAIL: $1 without timeout hung or failed after $((SECONDS - started))s" >&2; exit 1; }
+  [ "$(cat "$TMP_DIR/no-timeout.out")" = "{}" ] \
+    || { echo "FAIL: $1 without timeout expected {}" >&2; exit 1; }
+  [ ! -e "$TMP_DIR/no-timeout.calls" ] \
+    || { echo "FAIL: $1 without timeout sent: $(cat "$TMP_DIR/no-timeout.calls")" >&2; exit 1; }
+  [ "$(tail -n 1 "$HOOK_LOG" | jq -r '.emptyReason')" = "no_binary" ] \
+    || { echo "FAIL: $1 without timeout logged: $(tail -n 1 "$HOOK_LOG")" >&2; exit 1; }
+}
+nt_event UserPromptSubmit ck-no-timeout-new
+nt_event UserPromptSubmit ck-no-timeout
+nt_event PreToolUse ck-no-timeout
+nt_event SessionEnd ck-no-timeout
+cmp -s "$NO_TIMEOUT_STATE" "$TMP_DIR/no-timeout.before" \
+  || { echo "FAIL: a skipped lease operation changed the fence state" >&2; exit 1; }
 
 echo "PASS: all Claude Code and Pi adapter lifecycle checks passed"

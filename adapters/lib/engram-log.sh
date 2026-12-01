@@ -2,6 +2,7 @@
 # Opt-in content-free hook log for Engram adapters (`ENGRAM_CMDLOG=on`). Source it, do not run it.
 # Usage: `engram_log_hook <harness> <hook> <bytes> <empty_reason> <truncation> <ids>`.
 # Callers may set `engram_log_payload`, `ENGRAM_LOG_SESSION`, or `ENGRAM_LOG_SUBAGENT` beforehand.
+# Set `engram_log_payload` as a plain assignment: a `var=x engram_log_hook` prefix would export it.
 # Every failure is ignored so logging never changes hook output or exit codes.
 # Sessions/ids are validated, lines are capped at 2 KiB, and writes are flock-serialized.
 
@@ -35,13 +36,14 @@ engram_log_classify_error() {
   fi
 }
 
-# Builds the JSON log line with `jq -nc` using scoped locals from `engram_log_hook`.
+# Builds the JSON log line with jq using scoped locals from `engram_log_hook`. The raw event goes to
+# jq on stdin only, so prompt and tool content never reach a process list.
 _engram_log_build_jq() {
-  jq -nc --arg t "$ts" --arg harness "$harness" --arg hook "$hook" --arg payload "$payload" \
+  printf '%s' "$payload" | jq -Rsc --arg t "$ts" --arg harness "$harness" --arg hook "$hook" \
     --arg session_arg "$session_arg" --arg env_session "$env_session" --arg subagent_arg "$subagent_arg" \
     --argjson bytes "$bytes" --arg empty_reason "$empty_reason" --arg truncation "$truncation" \
     --arg ids_raw "$ids_raw" '
-    ((try ($payload | fromjson) catch null) | if type == "object" then . else null end) as $p
+    ((try fromjson catch null) | if type == "object" then . else null end) as $p
     | (if $session_arg != "" then $session_arg
        elif ($p != null and ($p.session_id | type == "string" and length > 0)) then $p.session_id
        elif ($p != null and ($p.conversationId | type == "string" and length > 0)) then $p.conversationId
