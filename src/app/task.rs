@@ -2,30 +2,28 @@
 //! evidenced test; with no argument (RT7), what the dirty tree touches. Reads only: predicates are
 //! evaluated and test commands printed, never executed.
 
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::app::AppDispatcher;
+use crate::app::match_op::Probes;
 use crate::contract::{
-    BootArgs, BootHandoffHint, DirtyBriefData, DirtyFileItem, DomainError, EffectiveBudget,
-    ErrorCode, EvidenceFreshness, EvidenceProbe, EvidenceRef, MAX_BUDGET_BYTES, MAX_BUDGET_TOKENS,
-    MAX_LIST_LIMIT, MatchReason, MemoryKind, MemorySearchArgs, MemorySetStatus, OutlineArgs,
-    Predicate, PredicateStatus, RecallArgs, SkippedCounts, SymbolHit, TaskBriefData,
-    TaskBriefOmitted, TaskBriefTest, detect_secret,
+    BootArgs, BootHandoffHint, CommitFactItem, DirtyBriefData, DirtyFileItem, DomainError,
+    EffectiveBudget, ErrorCode, EvidenceFreshness, EvidenceProbe, EvidenceRef, MAX_BUDGET_BYTES,
+    MAX_BUDGET_TOKENS, MAX_CAPTURE_COMMITS, MAX_LIST_LIMIT, MatchReason, MemoryKind,
+    MemorySearchArgs, MemorySetStatus, OutlineArgs, RecallArgs, SkippedCounts, SymbolHit,
+    TaskBriefData, TaskBriefOmitted, TaskBriefTest, detect_secret,
 };
 use crate::core::heat::floor_to_minute_secs;
 use crate::core::matching::{MatchCandidate, rank_matches};
 use crate::core::task_brief::{pack_dirty_brief, pack_task_brief};
+use crate::source::commits::CommitWalk;
 use crate::source::dirty::{DirtyState, MAX_UNTRACKED};
-use crate::source::facts::SourceFacts;
 use crate::source::paths::language_for_path;
-use crate::source::{L2_SERVICE_DEADLINE, SourceEngine};
 use crate::store::ledger_sets::StoredMemoryRev;
-use crate::store::match_store::{candidate, match_reason};
+use crate::store::match_store::candidate;
 
 /// Symbol hits a task brief asks `recall` for.
 const SYMBOL_LIMIT: usize = 5;
@@ -33,6 +31,8 @@ const SYMBOL_LIMIT: usize = 5;
 const HIT_PATHS: usize = 4;
 /// Live memories taken from the task-text search.
 const SEARCH_HITS: usize = 3;
+/// Commits a task brief shows when asked for them.
+const BRIEF_COMMITS: usize = 5;
 /// Dirty files a zero-arg brief details.
 const DIRTY_FILES: usize = 8;
 /// Memories a zero-arg brief shows per dirty file.
@@ -92,85 +92,41 @@ struct BootHandoff {
     latest_handoff: Option<BootHandoffHint>,
 }
 
-/// The `match` probes of one brief. All checks share one deadline; a late one is skipped and reads
-/// as unknown, which drops a dead end.
-struct Probes<'a> {
-    source: &'a SourceEngine,
-    deadline: Instant,
-    skipped: Cell<bool>,
-}
-
-impl<'a> Probes<'a> {
-    fn new(source: &'a SourceEngine) -> Self {
-        Self {
-            source,
-            deadline: Instant::now() + 3 * L2_SERVICE_DEADLINE,
-            skipped: Cell::new(false),
-        }
-    }
-
-    /// True once the deadline has passed; remembers that a check was skipped.
-    fn expired(&self) -> bool {
-        let is_expired = Instant::now() >= self.deadline;
-        self.skipped.set(self.skipped.get() || is_expired);
-        is_expired
-    }
-
-    fn evidence(&self, ev: &EvidenceRef) -> EvidenceProbe {
-        if self.expired() {
-            EvidenceFreshness::Unknown.into()
-        } else {
-            self.source.probe_evidence(ev)
-        }
-    }
-
-    fn predicate(&self, p: &Predicate) -> PredicateStatus {
-        if self.expired() {
-            PredicateStatus::Unknown
-        } else {
-            crate::core::predicate::evaluate(p, &SourceFacts::new(self.source))
-        }
-    }
-
-    /// What `match` says about `path`.
-    fn matches(&self, live: &[StoredMemoryRev], path: &str, as_of: i64) -> Vec<MatchCandidate> {
-        let mut evidence = |ev: &EvidenceRef| self.evidence(ev);
-        let mut predicate = |p: &Predicate| self.predicate(p);
-        live.iter()
-            .filter_map(|m| {
-                let (reason, status) = match_reason(m, path, &mut evidence, &mut predicate)?;
-                Some(candidate(m.clone(), reason, status, as_of))
-            })
-            .collect()
-    }
-}
-
 impl AppDispatcher {
     /// Handles `brief` with a `task`, judged at the current minute like `match`.
     pub(super) fn task_brief_op(
         &mut self,
         task: String,
         body: bool,
+        with_commits: bool,
         budget: EffectiveBudget,
     ) -> Result<String, DomainError> {
         let now_secs = self.clock.now_utc_secs();
         let (symbols, unread) = self.task_symbols(&task, body, now_secs)?;
         let (candidates, probes_skipped) = self.task_memories(&task, &symbols, now_secs)?;
         let ranked = rank_matches(candidates, &[]);
+        let paths = hit_paths(&symbols);
+        let (commits, commits_cut) = if with_commits && !paths.is_empty() {
+            let walk = self.source.walk_recent_commits(MAX_CAPTURE_COMMITS);
+            commits_touching(walk, &paths)
+        } else {
+            (Vec::new(), false)
+        };
+        let (quirks, quirks_error) = self.delivered_quirks(&paths)?;
         let data = TaskBriefData {
             task,
             test: self.task_test(&symbols),
             symbols,
             memories: ranked.items,
-            commits: Vec::new(),
-            quirks: Vec::new(),
-            quirks_error: None,
+            commits,
+            quirks,
+            quirks_error,
             omitted: TaskBriefOmitted {
                 memories: ranked.omitted,
                 ..TaskBriefOmitted::default()
             },
         };
-        pack_task_brief(data, unread || probes_skipped, budget)
+        pack_task_brief(data, unread || probes_skipped || commits_cut, budget)
     }
 
     /// The verified symbol hits for the task text. The flag is true when the code index was cold,
@@ -299,9 +255,12 @@ impl AppDispatcher {
     ) -> Result<String, DomainError> {
         let dirty = self.source.dirty_state()?;
         if dirty.is_clean() {
+            let (quirks, quirks_error) = self.delivered_quirks(&[])?;
             let data = DirtyBriefData {
                 clean: true,
                 hint: Some(CLEAN_HINT.to_owned()),
+                quirks,
+                quirks_error,
                 ..DirtyBriefData::default()
             };
             return pack_dirty_brief(data, false, budget);
@@ -313,6 +272,8 @@ impl AppDispatcher {
         // Git accepts a token as a branch name; it must not reach the wire.
         let mut branch = dirty.branch;
         cut |= branch.take_if(|b| detect_secret(b).is_some()).is_some();
+        let detailed: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        let (quirks, quirks_error) = self.delivered_quirks(&detailed)?;
         let data = DirtyBriefData {
             branch,
             modified: listed(dirty.modified, &mut cut),
@@ -320,6 +281,8 @@ impl AppDispatcher {
             untracked: listed(dirty.untracked, &mut cut),
             files,
             latest_handoff: self.latest_handoff(now_secs)?,
+            quirks,
+            quirks_error,
             ..DirtyBriefData::default()
         };
         pack_dirty_brief(data, cut, budget)
@@ -432,6 +395,25 @@ fn hit_paths(symbols: &[SymbolHit]) -> Vec<&str> {
         .collect()
 }
 
+/// The newest [`BRIEF_COMMITS`] commits of `walk` that touched one of `paths`. The flag is true
+/// when a matching one may be missing: the walk stopped early, or a commit with unlisted paths was
+/// passed over. No Git means an empty walk: no commits and no flag.
+fn commits_touching(walk: CommitWalk, paths: &[&str]) -> (Vec<CommitFactItem>, bool) {
+    let mut found = Vec::new();
+    let mut cut = walk.stopped_early;
+    for fact in walk.facts {
+        if found.len() == BRIEF_COMMITS {
+            break;
+        }
+        if fact.item.paths.iter().any(|p| paths.contains(&p.as_str())) {
+            found.push(fact.item);
+        } else {
+            cut |= fact.omitted_paths != Some(0);
+        }
+    }
+    (found, cut)
+}
+
 /// A search hit follows the `match` rule for dead ends: one tied to code shows only while the code
 /// of its primary evidence still stands.
 fn dead_end_stands(
@@ -456,7 +438,9 @@ mod tests {
 
     use tempfile::TempDir;
 
+    use super::commits_touching;
     use crate::app::{AppDispatcher, Capabilities, Clock};
+    use crate::source::commits::CommitWalk;
     use crate::store::ledger::LedgerStore;
     use crate::store::{build_project_paths, compute_project_key, compute_root_id};
 
@@ -466,6 +450,18 @@ mod tests {
     impl Clock for FixedClock {
         fn now_utc_secs(&self) -> i64 {
             T0
+        }
+    }
+
+    #[test]
+    fn a_walk_that_stopped_early_marks_the_commits_incomplete() {
+        for stopped_early in [false, true] {
+            let walk = CommitWalk {
+                facts: Vec::new(),
+                stopped_early,
+            };
+            let (_, cut) = commits_touching(walk, &["src/lib.rs"]);
+            assert_eq!(cut, stopped_early, "stopped_early {stopped_early}");
         }
     }
 

@@ -63,6 +63,7 @@ fn map_brief_cmd(command: Command) -> Result<OperationV1, DomainError> {
         markdown,
         resume,
         format,
+        commits,
     } = command
     else {
         return Err(DomainError::new(
@@ -90,6 +91,7 @@ fn map_brief_cmd(command: Command) -> Result<OperationV1, DomainError> {
         as_of,
         task,
         body: false,
+        commits,
     }))
 }
 

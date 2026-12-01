@@ -539,4 +539,7 @@ pub struct BriefArgs {
     /// Attach verified source bodies to a task brief's symbols (RT5).
     #[serde(default)]
     pub body: bool,
+    /// Add the last commits that touched a task brief's hit files (RT9b).
+    #[serde(default)]
+    pub commits: bool,
 }

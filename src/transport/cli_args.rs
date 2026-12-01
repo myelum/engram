@@ -103,11 +103,14 @@ pub(super) enum Command {
         #[arg(long, hide = true)]
         markdown: bool,
         /// Return the story's resume packet instead of the delegation brief.
-        #[arg(long, requires = "story", conflicts_with_all = ["markdown", "task"])]
+        #[arg(long, requires = "story", conflicts_with_all = ["markdown", "task", "commits"])]
         resume: bool,
         /// Print the JSON envelope, or only the brief's Markdown.
         #[arg(long, value_enum, default_value = "json")]
         format: CliBriefFormat,
+        /// Add the last 5 commits that touched the files TASK names.
+        #[arg(long)]
+        commits: bool,
     },
     /// Search ledger memory text at a snapshot.
     #[command(name = "memory-search", alias = "memory_search", hide = true)]

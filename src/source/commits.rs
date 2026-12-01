@@ -45,6 +45,15 @@ pub struct CommitFact {
     pub omitted_paths: Option<usize>,
 }
 
+/// One walk of recent history.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommitWalk {
+    /// Newest first.
+    pub facts: Vec<CommitFact>,
+    /// The time budget ran out while commits remained under the limit.
+    pub stopped_early: bool,
+}
+
 /// Limits of one walk.
 #[derive(Debug, Clone, Copy)]
 struct WalkBounds {
@@ -55,20 +64,26 @@ struct WalkBounds {
 impl SourceEngine {
     /// Newest-first facts for up to `n` (at most 20) first-parent commits from this worktree's
     /// HEAD. A non-Git root, an unborn HEAD, an unreadable commit or a spent 200 ms budget yields
-    /// fewer facts, never an error.
+    /// fewer facts, never an error; `stopped_early` marks the spent budget.
     #[must_use]
-    pub fn recent_commit_facts(&self, n: usize) -> Vec<CommitFact> {
+    pub fn walk_recent_commits(&self, n: usize) -> CommitWalk {
         if self.git.git_dir.is_none() {
-            return Vec::new();
+            return CommitWalk::default();
         }
         let Some(repo) = open_repo(self.root.path()) else {
-            return Vec::new();
+            return CommitWalk::default();
         };
         let bounds = WalkBounds {
             deadline: Instant::now() + WALK_BUDGET,
             tree_entries: MAX_TREE_ENTRIES,
         };
         walk_first_parent(&repo, n.min(MAX_CAPTURE_COMMITS), bounds)
+    }
+
+    /// The facts of [`Self::walk_recent_commits`].
+    #[must_use]
+    pub fn recent_commit_facts(&self, n: usize) -> Vec<CommitFact> {
+        self.walk_recent_commits(n).facts
     }
 
     /// [`Self::recent_commit_facts`] as wire items.
@@ -100,13 +115,20 @@ fn head_target(repo: &gix::Repository) -> Option<gix::ObjectId> {
     None
 }
 
-fn walk_first_parent(repo: &gix::Repository, limit: usize, bounds: WalkBounds) -> Vec<CommitFact> {
-    let mut facts = Vec::new();
+fn walk_first_parent(repo: &gix::Repository, limit: usize, bounds: WalkBounds) -> CommitWalk {
+    let mut walk = CommitWalk::default();
     let mut next = head_target(repo);
     // A parent's file map is the next commit's own map, so each tree is read once.
     let mut carried: Option<FileMap> = None;
-    while facts.len() < limit && Instant::now() < bounds.deadline {
-        let Some(commit) = next.and_then(|id| load_commit(repo, id)) else {
+    while walk.facts.len() < limit {
+        let Some(id) = next else {
+            break;
+        };
+        if Instant::now() >= bounds.deadline {
+            walk.stopped_early = true;
+            break;
+        }
+        let Some(commit) = load_commit(repo, id) else {
             break;
         };
         next = commit.parent_ids().next().map(gix::Id::detach);
@@ -117,9 +139,9 @@ fn walk_first_parent(repo: &gix::Repository, limit: usize, bounds: WalkBounds) -
         };
         let maps = own.as_ref().zip(carried.as_ref());
         let changed = maps.map(|(own, base)| changed_paths(own, base));
-        facts.push(commit_fact(&commit, changed));
+        walk.facts.push(commit_fact(&commit, changed));
     }
-    facts
+    walk
 }
 
 /// Whether the header shows a `kind` object of at most `cap` bytes. Every object load in this
@@ -352,7 +374,7 @@ mod tests {
                 deadline: Instant::now() + Duration::from_secs(60),
                 tree_entries: MAX_TREE_ENTRIES,
             };
-            walk_first_parent(&repo, 20, bounds).len()
+            walk_first_parent(&repo, 20, bounds).facts.len()
         };
         git(tmp.path(), &["branch", "-M", "main"]);
         git(
@@ -406,7 +428,7 @@ mod tests {
             deadline: Instant::now() + Duration::from_secs(60),
             tree_entries: MAX_TREE_ENTRIES,
         };
-        let facts = walk_first_parent(&open_repo(dir).unwrap(), 20, bounds);
+        let facts = walk_first_parent(&open_repo(dir).unwrap(), 20, bounds).facts;
         assert_eq!(facts[0].item.summary, "delta");
         assert_eq!(facts[0].omitted_paths, None);
         assert_eq!(facts[2].omitted_paths, Some(0), "other commits stay known");
@@ -419,7 +441,22 @@ mod tests {
             deadline: Instant::now(),
             tree_entries: MAX_TREE_ENTRIES,
         };
-        assert!(walk_first_parent(&repo, 20, bounds).is_empty());
+        let walk = walk_first_parent(&repo, 20, bounds);
+        assert!(walk.facts.is_empty());
+        assert!(walk.stopped_early, "two commits were left unread");
+        assert!(!walk_first_parent(&repo, 0, bounds).stopped_early, "limit");
+    }
+
+    #[test]
+    fn a_walk_that_ends_in_time_is_not_stopped_early() {
+        let (_tmp, repo) = two_commit_repo();
+        let bounds = WalkBounds {
+            deadline: Instant::now() + Duration::from_secs(60),
+            tree_entries: MAX_TREE_ENTRIES,
+        };
+        for limit in [1, 2, 20] {
+            assert!(!walk_first_parent(&repo, limit, bounds).stopped_early);
+        }
     }
 
     #[test]
@@ -432,7 +469,7 @@ mod tests {
             deadline: Instant::now() + Duration::from_secs(60),
             tree_entries: MAX_TREE_ENTRIES,
         };
-        let facts = walk_first_parent(&repo, 20, bounds);
+        let facts = walk_first_parent(&repo, 20, bounds).facts;
         assert_eq!(facts.len(), 1);
         assert_eq!(facts[0].item.summary, "two.txt");
         assert_eq!(facts[0].omitted_paths, None);
@@ -445,7 +482,7 @@ mod tests {
             deadline: Instant::now() + Duration::from_secs(60),
             tree_entries: 1,
         };
-        let facts = walk_first_parent(&repo, 20, bounds);
+        let facts = walk_first_parent(&repo, 20, bounds).facts;
         assert_eq!(facts.len(), 2);
         // HEAD's tree has two entries (over the bound); the root commit's tree has one.
         assert_eq!(facts[0].omitted_paths, None);
