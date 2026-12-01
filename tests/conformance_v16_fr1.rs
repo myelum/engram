@@ -1,6 +1,11 @@
 //! v1.6 FR1 conformance: replay of recorded 1.5 CLI mistakes (`fixtures/cli-mistakes-1.5.jsonl`),
 //! hidden forms/aliases, positional `inspect`, and bounded error hints.
 
+#![allow(
+    clippy::expect_used,
+    reason = "integration test helpers may panic on failure"
+)]
+
 use std::fs;
 use std::io::Write;
 use std::path::Path;

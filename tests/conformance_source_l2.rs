@@ -13,7 +13,9 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::time::{Duration, Instant};
+#[cfg(unix)]
+use std::time::Duration;
+use std::time::Instant;
 
 use engram::app::{AppDispatcher, Capabilities, Clock};
 use engram::contract::decode_and_validate_request;
@@ -77,6 +79,7 @@ fn read_indexed_at(cache_db: &Path, path_key: &str) -> i64 {
 }
 
 /// Absolute path of a `cache.db` WAL sidecar (`-wal` / `-shm`).
+#[cfg(unix)]
 fn sidecar_path(db: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(format!("{}{}", db.to_string_lossy(), suffix))
 }

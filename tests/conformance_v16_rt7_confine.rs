@@ -15,7 +15,9 @@ use engram::contract::{ErrorCode, decode_and_validate_request};
 use engram::source::SourceEngine;
 use engram::source::dirty::ProbeBudget;
 use engram::store::path_fs_identity;
-use rt7_common::{LIB, Project, git, put, seeded_repo, write};
+use rt7_common::{LIB, Project, git, seeded_repo};
+#[cfg(unix)]
+use rt7_common::{put, write};
 use serde_json::json;
 
 #[test]

@@ -1,6 +1,13 @@
 //! End-to-end conformance tests for path-scoped invariants (`scopePaths`) and
 //! delegated subagent work briefs (`engram brief --story ID`, CLI + read-only MCP).
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "integration test helpers may panic on failure"
+)]
+
 use std::fs;
 use std::io::Write;
 use std::path::Path;
