@@ -54,11 +54,20 @@ td small {
   color: var(--text);
   box-shadow: inset 0 0 0 1px var(--line);
 }
+.seg small {
+  color: var(--muted);
+  font-weight: 400;
+}
 .reading {
   margin-top: 18px;
   font: 300 clamp(1.3rem, 2.1vw, 1.65rem) / 1.3 var(--display);
   max-width: 56ch;
   text-wrap: balance;
+}
+.reading-more {
+  margin-top: 8px;
+  max-width: 72ch;
+  color: var(--soft);
 }
 .legend {
   display: flex;
@@ -74,6 +83,9 @@ td small {
   display: flex;
   align-items: center;
   gap: 7px;
+}
+.legend li[hidden] {
+  display: none;
 }
 .legend svg {
   flex: none;
@@ -133,6 +145,22 @@ td small {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+.tapes .none {
+  color: var(--muted);
+}
+.verdict-line {
+  margin: -4px 0 14px;
+  font: 300 1.35rem / 1.25 var(--display);
+}
+.verdict-line:empty {
+  display: none;
+}
+.verdict-line[data-tone="better"] {
+  color: var(--heat-5);
+}
+.verdict-line[data-tone="worse"] {
+  color: var(--warn);
+}
 .plot {
   position: relative;
   min-width: 0;
@@ -149,10 +177,36 @@ td small {
 .plot text.lab {
   fill: var(--text);
   font-weight: 500;
+  paint-order: stroke;
+  stroke: var(--bg-deep);
+  stroke-width: 3px;
+  stroke-linejoin: round;
 }
 .plot .grid {
   stroke: var(--line);
   stroke-width: 1;
+}
+.plot .base {
+  stroke: var(--muted);
+  stroke-width: 1.2;
+}
+.plot .good {
+  fill: var(--mark-us);
+  opacity: 0.07;
+}
+.plot text.zone {
+  fill: var(--soft);
+  paint-order: stroke;
+  stroke: var(--bg-deep);
+  stroke-width: 3px;
+}
+.plot .front {
+  stroke: var(--soft);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 4;
+}
+.plot .on text.lab {
+  font-weight: 700;
 }
 .plot circle[tabindex] {
   outline: none;
@@ -315,4 +369,11 @@ details ul {
   display: grid;
   gap: 8px;
   color: var(--soft);
+}
+@media (max-width: 520px) {
+  .seg[data-filter="model"] {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: 100%;
+  }
 }

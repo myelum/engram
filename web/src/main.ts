@@ -18,7 +18,13 @@ import { createEditor } from "./hero/editor.ts";
 import { createHeroSeal } from "./hero/seal.ts";
 import { RELEASES } from "./lib/content.ts";
 import { counter, onFirstView, tween } from "./motion.ts";
-import { bindFilters, buildReleaseBars, drawBench, playBenchOnView } from "./results/panel.ts";
+import {
+  bindFilters,
+  buildNotes,
+  buildReleaseBars,
+  drawBench,
+  playBenchOnView,
+} from "./results/panel.ts";
 import { drawReleaseDisc, drawSmall } from "./seal/figure.ts";
 import { initTheme } from "./theme.ts";
 
@@ -148,6 +154,7 @@ function bindCopyButtons(): void {
 }
 
 buildReleaseBars();
+buildNotes();
 bindFilters();
 bindCopyButtons();
 initTheme(() => {

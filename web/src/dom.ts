@@ -9,6 +9,11 @@ export function byId<T extends Element = HTMLElement>(id: string): T {
   return node as unknown as T;
 }
 
+/** Writes text only when it changes, so a live region does not repeat itself on a redraw. */
+export function say(node: Element, words: string): void {
+  if (node.textContent !== words) node.textContent = words;
+}
+
 /** Limits `v` to `lo`..`hi`. */
 export const clamp = (v: number, lo = 0, hi = 1): number => Math.min(hi, Math.max(lo, v));
 /** Cubic ease in and out of a 0..1 share. */

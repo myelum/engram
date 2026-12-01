@@ -5,6 +5,16 @@ import type { MemoryKind } from "../server/types.ts";
 import { INDEXING_ROWS } from "./lib/benchmark-data.ts";
 import { computeHeatAtDay, HEAT_FLOOR } from "./lib/heat-model.ts";
 import { getReleaseSuite, type ReleaseArm, releaseResult } from "./lib/release-benchmark-data.ts";
+import {
+  type ArmId,
+  type Cell,
+  MODEL_RUNS,
+  medianSaving,
+  passTotal,
+  RUNS16_DONE,
+  RUNS16_PLANNED,
+  type SuiteId,
+} from "./lib/rounds.ts";
 
 const page = await Bun.file(new URL("../index.html", import.meta.url)).text();
 
@@ -57,29 +67,74 @@ describe("the briefing shelf", () => {
   });
 });
 
-describe("the headline figures", () => {
-  const row = (suite: "resume" | "coding", arm: ReleaseArm) => {
-    const found = releaseResult(getReleaseSuite(suite), arm);
-    if (!found) throw new Error(`no ${arm} row in ${suite}`);
-    return found;
-  };
-  const saved = (suite: "resume" | "coding") =>
-    Math.round((1 - row(suite, "engram").tokens / row(suite, "scratch").tokens) * 100);
+/** One setup's medians for one model and task; throws when the data lacks it. */
+function cellOf(model: string, suite: SuiteId, arm: ArmId): Cell {
+  const cell = MODEL_RUNS.find((m) => m.key === model)?.suites[suite]?.[arm];
+  if (!cell) throw new Error(`no ${arm} runs of ${suite} for ${model}`);
+  return cell;
+}
 
+describe("what the headline medians hide", () => {
+  it("names the model that read more and the setups that passed as much or more", () => {
+    const worse =
+      cellOf("hy4", "resume", "engram").tokens / cellOf("hy4", "resume", "scratch").tokens;
+    expect(page).toContain(`Resuming, Hy4 read ${Math.round((worse - 1) * 100)}% more`);
+    const [resumed, runs] = passTotal("resume", "engram");
+    expect(passTotal("resume", "scratch")[0]).toBe(resumed);
+    expect(page).toContain(
+      `engram passed ${resumed} of ${runs} runs, as many as from scratch but fewer than 1.5.0 (${passTotal("resume", "previous")[0]}) and 1.4.0 (${passTotal("resume", "older")[0]}).`,
+    );
+    const [noted, fixes] = passTotal("coding", "handoff");
+    expect(page).toContain(`A written handoff passed ${noted} of ${fixes} bug fixes.`);
+  });
+
+  it("says the round is still running until it is done", () => {
+    expect(page.includes("round still running")).toBe(RUNS16_DONE < RUNS16_PLANNED);
+  });
+
+  it("keeps the earlier round's losses, as its data shows them", () => {
+    const [older, newer] = (["previous", "engram"] as const).map((arm) =>
+      cellOf("deepseek-15", "coding", arm),
+    );
+    expect(older?.tokens).toBeLessThan(newer?.tokens ?? 0);
+    expect(older?.wallSeconds).toBeLessThan(newer?.wallSeconds ?? 0);
+    expect(page).toContain(
+      "1.4.0 read fewer tokens and finished sooner than 1.5.0 on DeepSeek bug fixes",
+    );
+    const find = (model: string, arm: ArmId) => cellOf(model, "discovery", arm).tokens;
+    expect(find("deepseek-15", "engram")).toBeLessThan(find("deepseek-15", "scratch"));
+    expect(find("qwen-15", "engram")).toBeGreaterThan(find("qwen-15", "scratch"));
+    expect(page).toContain("engram read fewer tokens with DeepSeek, slightly more with Qwen");
+  });
+
+  it("states the largest number of runs in a cell", () => {
+    const runs = MODEL_RUNS.flatMap((m) =>
+      Object.values(m.suites).flatMap((arms) => Object.values(arms).map((cell) => cell.runs)),
+    );
+    expect(page).toContain(`at most ${Math.max(...runs)} runs per model, task and setup`);
+  });
+});
+
+describe("the headline figures", () => {
   it("states the token savings against starting from scratch", () => {
-    expect(page).toContain(`to resume a task</dt><dd>${saved("resume")}%</dd>`);
-    expect(page).toContain(`to fix a real bug</dt><dd>${saved("coding")}%</dd>`);
+    expect(page).toContain(`to resume a task</dt><dd>${medianSaving("resume")}%</dd>`);
+    expect(page).toContain(`to fix a real bug</dt><dd>${medianSaving("coding")}%</dd>`);
   });
 
   it("states the pass counts, losses included", () => {
-    const resume = row("resume", "engram");
-    const scratch = row("resume", "scratch");
+    const [fixed, fixRuns] = passTotal("coding", "engram");
+    const [fresh, freshRuns] = passTotal("coding", "scratch");
     expect(page).toContain(
-      `against ${scratch.passed}/${scratch.runs} from scratch</dt><dd>${resume.passed}/${resume.runs}</dd>`,
+      `against ${fresh}/${freshRuns} from scratch</dt><dd>${fixed}/${fixRuns}</dd>`,
     );
-    const coding = row("coding", "engram");
+  });
+
+  it("states the number of models and the earlier round's bug fixes", () => {
+    expect(new Set(MODEL_RUNS.map((model) => model.name)).size).toBe(5);
+    expect(page).toContain("Five models in two rounds");
+    const fixes = (arm: ReleaseArm) => releaseResult(getReleaseSuite("coding"), arm)?.passed;
     expect(page).toContain(
-      `it passed ${coding.passed} of ${coding.runs} runs and from scratch passed ${row("coding", "scratch").passed}.`,
+      `1.5.0 passed ${fixes("engram")} of 12 bug fixes; 1.4.0 passed ${fixes("previous")} and a fresh start ${fixes("scratch")}.`,
     );
   });
 
