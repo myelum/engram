@@ -133,6 +133,51 @@ fn v16_recall_relaxed_retry_matches_file_path_parts() {
     assert!(ns.contains(&"parse_cells".to_owned()), "{ns:?}");
 }
 
+/// Plain one-word names: nothing is a stop word and nothing splits.
+const CART: &[(&str, &str)] = &[(
+    "src/cart.rs",
+    "pub fn subtotal() {}\npub fn discounted() {}\npub fn total() {}\n",
+)];
+
+#[test]
+fn v16_recall_relaxed_retry_ors_plain_words() {
+    let (_tmp, mut app) = setup_indexed(CART);
+    // Punctuation-only words reach FTS5 as empty phrases and must not break the retry.
+    for query in ["discounted subtotal", "discounted -> subtotal"] {
+        let data = recall(&mut app, query);
+        assert_eq!(data["relaxed"], json!(true), "{query}: {data}");
+        let mut found = names(&data);
+        found.sort();
+        assert_eq!(found, ["discounted", "subtotal"], "{query}: {data}");
+    }
+}
+
+#[test]
+fn v16_task_brief_multi_word_finds_symbol_and_memory() {
+    let (_tmp, mut app) = setup_indexed(CART);
+    let head = app.head_hash().unwrap();
+    let (resp, rc) = run_json(
+        &mut app,
+        json!({"v": 1, "op": "commit", "args": {
+            "expectHead": head,
+            "requestId": "16000000-0000-4000-8000-0000000000f2",
+            "message": "seed",
+            "changes": [{"type": "memory.put", "id": "D-ROUND", "kind": "decision",
+                         "text": "rounding goes down"}]
+        }}),
+    );
+    assert_eq!(rc, 0, "{resp}");
+
+    let (resp, rc) = run_json(
+        &mut app,
+        json!({"v": 1, "op": "brief", "args": { "task": "fix discounted rounding" }}),
+    );
+    assert_eq!(rc, 0, "{resp}");
+    let data = &resp["data"];
+    assert_eq!(data["symbols"][0]["name"], json!("discounted"), "{resp}");
+    assert_eq!(data["memories"][0]["id"], json!("D-ROUND"), "{resp}");
+}
+
 #[test]
 fn v16_recall_relaxed_retry_keeps_literal_identifier_with_stop_substring() {
     let (_tmp, mut app) = setup_indexed(FIXTURE);

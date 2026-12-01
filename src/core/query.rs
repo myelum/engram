@@ -14,14 +14,14 @@ pub const STOP_WORDS: &[&str] = &[
 
 /// Builds the ORed term list for one relaxed recall retry: lower-cased whitespace terms minus
 /// stop words, each kept term plus its [`split_identifier`] parts (parts are never stop-filtered),
-/// deduped in first-seen order. `None` when no term remains, or nothing was dropped and no term
-/// splits (the retry would add nothing over the literal query).
+/// deduped in first-seen order. `None` when no term remains, or the retry would repeat the literal
+/// query: one distinct term, nothing dropped, nothing split. Two or more terms ORed are a different
+/// query from the literal AND.
 #[must_use]
 pub fn relaxed_terms(q: &str) -> Option<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut dropped = false;
-    let mut split_any = false;
     for raw in q.split_whitespace() {
         let term = raw.to_lowercase();
         if STOP_WORDS.contains(&term.as_str()) {
@@ -29,16 +29,14 @@ pub fn relaxed_terms(q: &str) -> Option<Vec<String>> {
             continue;
         }
         let parts = split_identifier(&term);
-        if parts.len() > 1 || parts.first().is_some_and(|p| p != &term) {
-            split_any = true;
-        }
         for t in std::iter::once(term).chain(parts) {
             if seen.insert(t.clone()) {
                 out.push(t);
             }
         }
     }
-    if out.is_empty() || (!dropped && !split_any) {
+    // A split adds a second term, so a single term with nothing dropped is the literal one.
+    if out.is_empty() || (out.len() == 1 && !dropped) {
         return None;
     }
     Some(out)
@@ -76,11 +74,19 @@ mod tests {
     }
 
     #[test]
-    fn none_when_nothing_dropped_and_no_term_splits() {
-        assert!(relaxed_terms("move tab").is_none());
-        assert!(relaxed_terms("sheet loader").is_none());
+    fn ors_distinct_words_when_nothing_is_dropped_or_split() {
+        assert_eq!(terms("move tab"), ["move", "tab"]);
+        assert_eq!(terms("Sheet  loader"), ["sheet", "loader"]);
+        // Punctuation inside one word splits it, so the OR retry differs from the literal AND.
+        assert_eq!(terms("cart.total"), ["cart.total", "cart", "total"]);
+    }
+
+    #[test]
+    fn none_when_the_retry_would_repeat_the_literal_query() {
+        assert!(relaxed_terms("loader").is_none());
         assert!(relaxed_terms("HTTPServer").is_none());
-        assert!(relaxed_terms("tab tab").is_none());
+        assert!(relaxed_terms("tab Tab").is_none());
+        assert!(relaxed_terms("->").is_none());
     }
 
     #[test]

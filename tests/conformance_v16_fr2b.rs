@@ -117,6 +117,19 @@ fn v16_memory_search_relaxed_retry() {
 }
 
 #[test]
+fn v16_memory_search_relaxed_retry_ors_plain_words() {
+    let (_tmp, mut app) = seeded(&[
+        ("D1", "decision", "alpha layer stays pure"),
+        ("D2", "finding", "checksum verification note"),
+    ]);
+    // No stop word and nothing to split: ORing two words is still a different query.
+    let data = search(&mut app, json!({"query": "alpha checksum"}));
+    assert_eq!(data["relaxed"], json!(true), "{data}");
+    assert_eq!(data["relaxedQuery"], json!("alpha checksum"));
+    assert_eq!(ids(&data), ["D1", "D2"], "{data}");
+}
+
+#[test]
 fn v16_memory_search_relaxed_retry_keeps_kind_filter() {
     let (_tmp, mut app) = seeded(&[
         ("D1", "decision", "alpha layer stays pure"),
