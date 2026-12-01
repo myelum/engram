@@ -633,6 +633,13 @@ fn v16_impact_python_keeps_the_path_only_for_test_files() {
             ("py/tests/test_data.json", "python -m pytest"),
         ],
     );
+
+    // An unsafe source path still omits the whole command, not only its path operand.
+    let (resp, code) = impact(&root, &data, &["py/src/a b.py"], false);
+    assert_eq!(code, 0, "resp={resp}");
+    let item = &resp["data"]["items"][0];
+    assert_eq!(item["unsafeName"], true, "item={item}");
+    assert!(item["commands"].is_null(), "item={item}");
 }
 
 #[test]

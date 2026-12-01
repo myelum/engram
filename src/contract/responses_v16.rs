@@ -265,7 +265,7 @@ impl TaskBriefOmitted {
 #[serde(rename_all = "camelCase")]
 pub struct TaskBriefData {
     pub task: String,
-    /// True when symbol or memory hits come from a relaxed retry, so matches are loose.
+    /// True when a symbol or a `search` memory shown here comes from a relaxed retry.
     #[serde(skip_serializing_if = "is_false")]
     pub relaxed: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
