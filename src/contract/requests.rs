@@ -396,6 +396,9 @@ pub struct ClaimArgs {
     pub model: String,
     #[serde(default)]
     pub lease_mode: LeaseMode,
+    /// Optional lease TTL override in seconds (`30..=7200`); defaults to `lease_mode.ttl_seconds()`.
+    #[serde(default)]
+    pub ttl_seconds: Option<i64>,
 }
 
 /// Arguments for `heartbeat`.
@@ -407,6 +410,9 @@ pub struct HeartbeatArgs {
     pub run: String,
     pub beat_seq: u64,
     pub model: Option<String>,
+    /// Optional lease TTL override in seconds (`30..=7200`); defaults to the claim's lease mode TTL.
+    #[serde(default)]
+    pub ttl_seconds: Option<i64>,
 }
 
 /// Arguments for `release`.

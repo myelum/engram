@@ -9,8 +9,8 @@ use crate::contract::{
     parse_positive_decimal_id,
 };
 use crate::core::activity::{
-    ClaimDecision, HeartbeatDecision, LiveClaimRow, evaluate_claim_acquisition, evaluate_heartbeat,
-    validate_fenced_release,
+    ClaimDecision, HeartbeatDecision, HeartbeatInput, LiveClaimRow, evaluate_claim_acquisition,
+    evaluate_heartbeat, hash_claim_request, validate_fenced_release,
 };
 use crate::core::ledger::hash_domain;
 use crate::store::claim_rules::{explain_lease_lost_tx, verify_story_claimable_at_head};
@@ -61,22 +61,7 @@ impl LedgerStore {
     ) -> Result<String, DomainError> {
         let worktree = self.paths.root_id.clone();
         let ledger_path = self.paths.ledger_db.clone();
-        let req_digest = hash_domain(
-            "engram.v1.request.claim",
-            &canonical_obj([
-                ("harness", CanonicalValue::String(args.harness.clone())),
-                (
-                    "leaseMode",
-                    CanonicalValue::String(args.lease_mode.as_str().to_owned()),
-                ),
-                ("model", CanonicalValue::String(args.model.clone())),
-                ("run", CanonicalValue::String(args.run.clone())),
-                ("session", CanonicalValue::String(args.session.clone())),
-                ("story", CanonicalValue::String(args.story.clone())),
-                ("turn", CanonicalValue::String(args.turn.clone())),
-                ("worktree", CanonicalValue::String(worktree.clone())),
-            ]),
-        );
+        let req_digest = hash_claim_request(args, &worktree);
 
         self.run_write_tx(clock_fn, |tx, now_secs| {
             if let Some(replayed) = lookup_request_receipt(tx, &args.request_id, &req_digest)? {
@@ -95,7 +80,10 @@ impl LedgerStore {
                 log_expired_event_tx(tx, now_secs, &head.hash, epoch, expired_claim_id, old)?;
             }
 
-            let expires_at = now_secs + args.lease_mode.ttl_seconds();
+            let ttl = args
+                .ttl_seconds
+                .unwrap_or_else(|| args.lease_mode.ttl_seconds());
+            let expires_at = now_secs + ttl;
             let claim_id = insert_claimed_and_head_tx(
                 tx,
                 args,
@@ -143,11 +131,14 @@ impl LedgerStore {
             let existing = load_claim_head_tx(tx, epoch, &args.story)?;
             let decision = evaluate_heartbeat(
                 existing.as_ref(),
-                claim_id,
-                &args.run,
-                args.beat_seq,
-                args.model.as_deref(),
-                now_secs,
+                HeartbeatInput {
+                    claim_id,
+                    run: &args.run,
+                    beat_seq: args.beat_seq,
+                    incoming_model: args.model.as_deref(),
+                    ttl_override: args.ttl_seconds,
+                    now_secs,
+                },
             )
             .map_err(|e| explain_lease_lost_tx(tx, epoch, &args.story, claim_id, &args.run, e))?;
             if !matches!(decision, HeartbeatDecision::ReplayWithoutExtend { .. }) {

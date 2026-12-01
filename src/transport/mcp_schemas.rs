@@ -319,7 +319,7 @@ fn write_tool_specs() -> Vec<McpToolSpec> {
             "engram_claim",
             "Use to claim a story exclusively before working on it.",
             obj(
-                json!({"story":{"type":"string"},"requestId":{"type":"string"},"run":{"type":"string"},"turn":{"type":"string"},"session":{"type":"string"},"harness":{"type":"string"},"model":{"type":"string"},"leaseMode":{"type":"string"}}),
+                json!({"story":{"type":"string"},"requestId":{"type":"string"},"run":{"type":"string"},"turn":{"type":"string"},"session":{"type":"string"},"harness":{"type":"string"},"model":{"type":"string"},"leaseMode":{"type":"string"},"ttlSeconds":{"type":"integer"}}),
                 &[
                     "story",
                     "requestId",
@@ -335,7 +335,7 @@ fn write_tool_specs() -> Vec<McpToolSpec> {
             "engram_heartbeat",
             "Use to renew your live story claim during long work.",
             obj(
-                json!({"story":{"type":"string"},"claimId":{"type":"string"},"run":{"type":"string"},"beatSeq":{"type":"integer"},"model":{"type":"string"}}),
+                json!({"story":{"type":"string"},"claimId":{"type":"string"},"run":{"type":"string"},"beatSeq":{"type":"integer"},"model":{"type":"string"},"ttlSeconds":{"type":"integer"}}),
                 &["story", "claimId", "run", "beatSeq"],
             ),
         ),

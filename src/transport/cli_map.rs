@@ -376,6 +376,7 @@ fn map_history_and_lease_cmd(command: Command) -> Result<OperationV1, DomainErro
             harness,
             model,
             lease_mode,
+            ttl,
         } => Ok(OperationV1::Claim(ClaimArgs {
             story,
             request_id: request_id.unwrap_or_else(new_uuid_v4),
@@ -388,6 +389,7 @@ fn map_history_and_lease_cmd(command: Command) -> Result<OperationV1, DomainErro
                 CliLeaseMode::Timer => LeaseMode::Timer,
                 CliLeaseMode::Event => LeaseMode::Event,
             },
+            ttl_seconds: ttl,
         })),
         Command::Heartbeat {
             story,
@@ -395,12 +397,14 @@ fn map_history_and_lease_cmd(command: Command) -> Result<OperationV1, DomainErro
             run,
             beat_seq,
             model,
+            ttl,
         } => Ok(OperationV1::Heartbeat(HeartbeatArgs {
             story,
             claim_id,
             run,
             beat_seq,
             model,
+            ttl_seconds: ttl,
         })),
         other => map_release_and_inspect_cmd(other),
     }
@@ -449,25 +453,31 @@ fn map_release_and_inspect_cmd(command: Command) -> Result<OperationV1, DomainEr
             snapshot,
             verify_evidence,
             view,
-        } => Ok(OperationV1::Inspect(InspectArgs {
-            snapshot,
+        } => {
+            let resolved_view = match view {
+                Some(CliInspectView::Story) => InspectView::Story,
+                Some(CliInspectView::Default) => InspectView::Default,
+                None if matches!(kind, Some(CliInspectKind::Story)) => InspectView::Story,
+                None => InspectView::Default,
+            };
             // A ticket-only view must not fail validation on a memory attempt (FR1 fix).
-            kind: match kind.unwrap_or(match view {
-                CliInspectView::Story => CliInspectKind::Ticket,
-                CliInspectView::Default => CliInspectKind::Memory,
+            let resolved_kind = match kind.unwrap_or(match resolved_view {
+                InspectView::Story => CliInspectKind::Ticket,
+                InspectView::Default => CliInspectKind::Memory,
             }) {
                 CliInspectKind::Memory => InspectKind::Memory,
                 CliInspectKind::Ticket | CliInspectKind::Story | CliInspectKind::Epic => {
                     InspectKind::Ticket
                 }
-            },
-            id: id_pos.or(id_flag).unwrap_or_default(),
-            verify_evidence,
-            view: match view {
-                CliInspectView::Default => InspectView::Default,
-                CliInspectView::Story => InspectView::Story,
-            },
-        })),
+            };
+            Ok(OperationV1::Inspect(InspectArgs {
+                snapshot,
+                kind: resolved_kind,
+                id: id_pos.or(id_flag).unwrap_or_default(),
+                verify_evidence,
+                view: resolved_view,
+            }))
+        }
         other => map_handoff_cmd(other),
     }
 }

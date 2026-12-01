@@ -418,22 +418,7 @@ fn durable_mutation_probe(op: &OperationV1, worktree_id: &str) -> Option<(String
         }
         OperationV1::Claim(a) => Some((
             a.request_id.clone(),
-            hash_domain(
-                "engram.v1.request.claim",
-                &canonical_obj([
-                    ("harness", CanonicalValue::String(a.harness.clone())),
-                    (
-                        "leaseMode",
-                        CanonicalValue::String(a.lease_mode.as_str().to_owned()),
-                    ),
-                    ("model", CanonicalValue::String(a.model.clone())),
-                    ("run", CanonicalValue::String(a.run.clone())),
-                    ("session", CanonicalValue::String(a.session.clone())),
-                    ("story", CanonicalValue::String(a.story.clone())),
-                    ("turn", CanonicalValue::String(a.turn.clone())),
-                    ("worktree", CanonicalValue::String(worktree_id.to_owned())),
-                ]),
-            ),
+            crate::core::activity::hash_claim_request(a, worktree_id),
         )),
         OperationV1::Release(a) => Some((
             a.request_id.clone(),

@@ -1,9 +1,35 @@
 //! Pure lease liveness, fencing, heartbeat sequence, and clock-skew state machine.
 
 use crate::contract::{
-    ClaimHealthStats, ClaimState, DomainError, ErrorCode, ErrorDetails, LeaseMode, StatusHealth,
-    format_utc_timestamp,
+    CanonicalValue, ClaimArgs, ClaimHealthStats, ClaimState, DomainError, ErrorCode, ErrorDetails,
+    LeaseMode, StatusHealth, canonical_obj, format_utc_timestamp,
 };
+use crate::core::ledger::hash_domain;
+
+/// Computes the canonical idempotency digest for a `claim` request.
+///
+/// Preserves the v1.0 preimage when `args.ttl_seconds` is `None`, and includes `"ttlSeconds"`
+/// when `Some` so conflicting TTL overrides under the same `requestId` fail idempotency checks.
+#[must_use]
+pub fn hash_claim_request(args: &ClaimArgs, worktree: &str) -> [u8; 32] {
+    let mut val = canonical_obj([
+        ("harness", CanonicalValue::String(args.harness.clone())),
+        (
+            "leaseMode",
+            CanonicalValue::String(args.lease_mode.as_str().to_owned()),
+        ),
+        ("model", CanonicalValue::String(args.model.clone())),
+        ("run", CanonicalValue::String(args.run.clone())),
+        ("session", CanonicalValue::String(args.session.clone())),
+        ("story", CanonicalValue::String(args.story.clone())),
+        ("turn", CanonicalValue::String(args.turn.clone())),
+        ("worktree", CanonicalValue::String(worktree.to_owned())),
+    ]);
+    if let (CanonicalValue::Object(map), Some(ttl)) = (&mut val, args.ttl_seconds) {
+        map.insert("ttlSeconds".to_owned(), CanonicalValue::Int(ttl));
+    }
+    hash_domain("engram.v1.request.claim", &val)
+}
 
 /// Live mutable row stored in `claim_heads` for `(epoch, story)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +102,17 @@ pub enum HeartbeatDecision {
     },
 }
 
+/// Validated inputs for evaluating one `heartbeat` transition.
+#[derive(Debug, Clone, Copy)]
+pub struct HeartbeatInput<'a> {
+    pub claim_id: i64,
+    pub run: &'a str,
+    pub beat_seq: u64,
+    pub incoming_model: Option<&'a str>,
+    pub ttl_override: Option<i64>,
+    pub now_secs: i64,
+}
+
 /// Evaluates a `heartbeat` transition (`ARCHITECTURE.md:113, 115`).
 ///
 /// Precedence:
@@ -83,15 +120,11 @@ pub enum HeartbeatDecision {
 /// 2. Backward clock jump (`now < last_heartbeat_at`) freezes renewal (`ClockSkew`).
 /// 3. Expiry check (`now >= expires_at`) runs **before** sequence replay (`LeaseLost`).
 /// 4. `beat_seq == row.beat_seq` replays only if payload model matches, without extending TTL.
-/// 5. `beat_seq == row.beat_seq + 1` advances expiry by `lease_mode.ttl_seconds()`.
+/// 5. `beat_seq == row.beat_seq + 1` advances expiry by `ttl_override` or `lease_mode.ttl_seconds()`.
 /// 6. Any older or skipped sequence is rejected.
 pub fn evaluate_heartbeat(
     existing: Option<&LiveClaimRow>,
-    claim_id: i64,
-    run: &str,
-    beat_seq: u64,
-    incoming_model: Option<&str>,
-    now_secs: i64,
+    input: HeartbeatInput<'_>,
 ) -> Result<HeartbeatDecision, DomainError> {
     let Some(row) = existing else {
         return Err(DomainError::new(
@@ -99,29 +132,30 @@ pub fn evaluate_heartbeat(
             "claim does not exist in current epoch",
         ));
     };
-    if row.claim_id != claim_id || row.run != run {
+    if row.claim_id != input.claim_id || row.run != input.run {
         return Err(DomainError::new(
             ErrorCode::LeaseLost,
             "claim fence or run does not match current holder",
         ));
     }
-    if now_secs < row.last_heartbeat_at {
+    if input.now_secs < row.last_heartbeat_at {
         return Err(DomainError::new(
             ErrorCode::ClockSkew,
             "system clock moved behind last heartbeat; renewal frozen",
         ));
     }
-    if now_secs >= row.expires_at {
+    if input.now_secs >= row.expires_at {
         return Err(DomainError::new(
             ErrorCode::LeaseLost,
             "claim lease has expired",
         ));
     }
-    let normalized_model = incoming_model
+    let normalized_model = input
+        .incoming_model
         .map(str::to_owned)
         .unwrap_or_else(|| "unknown".to_owned());
 
-    if beat_seq == row.beat_seq {
+    if input.beat_seq == row.beat_seq {
         if row.last_beat_model.as_deref() == Some(normalized_model.as_str()) {
             return Ok(HeartbeatDecision::ReplayWithoutExtend {
                 expires_at: row.expires_at,
@@ -133,7 +167,7 @@ pub fn evaluate_heartbeat(
         ));
     }
 
-    if beat_seq != row.beat_seq.saturating_add(1) {
+    if input.beat_seq != row.beat_seq.saturating_add(1) {
         return Err(DomainError::new(
             ErrorCode::InvalidTransition,
             "heartbeat beatSeq must advance monotonically by 1",
@@ -149,7 +183,10 @@ pub fn evaluate_heartbeat(
     }
 
     let model_changed = row.model != normalized_model;
-    let new_expires_at = now_secs + row.lease_mode.ttl_seconds();
+    let ttl = input
+        .ttl_override
+        .unwrap_or_else(|| row.lease_mode.ttl_seconds());
+    let new_expires_at = input.now_secs + ttl;
     Ok(HeartbeatDecision::Advance {
         new_expires_at,
         new_model: normalized_model,
@@ -268,7 +305,7 @@ pub fn compute_status_health(input: StatusHealthInput) -> StatusHealth {
             > u128::from(input.claims.claimed).saturating_mul(15)
     {
         hints.push(
-            "High lease expiry rate (>15%): release claims via 'commit --release-claim' or 'engram release' on abort."
+            "High lease expiry rate (>15%): pass '--ttl <seconds>' for long tasks and release claims via 'commit --release-claim' or 'engram release' on abort."
                 .to_owned(),
         );
     }
@@ -332,21 +369,52 @@ mod tests {
         let row = sample_claim(1000, 1090);
         // Duplicate beat while live -> replay without extend.
         assert_eq!(
-            evaluate_heartbeat(Some(&row), 81, &row.run, 1, Some("qwen4-max"), 1050).unwrap(),
+            evaluate_heartbeat(
+                Some(&row),
+                HeartbeatInput {
+                    claim_id: 81,
+                    run: &row.run,
+                    beat_seq: 1,
+                    incoming_model: Some("qwen4-max"),
+                    ttl_override: None,
+                    now_secs: 1050,
+                },
+            )
+            .unwrap(),
             HeartbeatDecision::ReplayWithoutExtend { expires_at: 1090 }
         );
         // Duplicate beat AFTER expiry -> LeaseLost!
         assert_eq!(
-            evaluate_heartbeat(Some(&row), 81, &row.run, 1, Some("qwen4-max"), 1090)
-                .unwrap_err()
-                .code,
+            evaluate_heartbeat(
+                Some(&row),
+                HeartbeatInput {
+                    claim_id: 81,
+                    run: &row.run,
+                    beat_seq: 1,
+                    incoming_model: Some("qwen4-max"),
+                    ttl_override: None,
+                    now_secs: 1090,
+                },
+            )
+            .unwrap_err()
+            .code,
             ErrorCode::LeaseLost
         );
         // Backward clock jump -> ClockSkew on heartbeat and takeover!
         assert_eq!(
-            evaluate_heartbeat(Some(&row), 81, &row.run, 2, Some("qwen4-max"), 999)
-                .unwrap_err()
-                .code,
+            evaluate_heartbeat(
+                Some(&row),
+                HeartbeatInput {
+                    claim_id: 81,
+                    run: &row.run,
+                    beat_seq: 2,
+                    incoming_model: Some("qwen4-max"),
+                    ttl_override: None,
+                    now_secs: 999,
+                },
+            )
+            .unwrap_err()
+            .code,
             ErrorCode::ClockSkew
         );
         assert_eq!(
@@ -368,17 +436,58 @@ mod tests {
     fn skipped_beat_rejected_and_model_change_flagged() {
         let row = sample_claim(1000, 1090);
         assert_eq!(
-            evaluate_heartbeat(Some(&row), 81, &row.run, 3, Some("qwen4-max"), 1020)
-                .unwrap_err()
-                .code,
+            evaluate_heartbeat(
+                Some(&row),
+                HeartbeatInput {
+                    claim_id: 81,
+                    run: &row.run,
+                    beat_seq: 3,
+                    incoming_model: Some("qwen4-max"),
+                    ttl_override: None,
+                    now_secs: 1020,
+                },
+            )
+            .unwrap_err()
+            .code,
             ErrorCode::InvalidTransition
         );
         assert_eq!(
-            evaluate_heartbeat(Some(&row), 81, &row.run, 2, Some("gpt-6.2-sol"), 1020).unwrap(),
+            evaluate_heartbeat(
+                Some(&row),
+                HeartbeatInput {
+                    claim_id: 81,
+                    run: &row.run,
+                    beat_seq: 2,
+                    incoming_model: Some("gpt-6.2-sol"),
+                    ttl_override: None,
+                    now_secs: 1020,
+                },
+            )
+            .unwrap(),
             HeartbeatDecision::Advance {
                 new_expires_at: 1110,
                 new_model: "gpt-6.2-sol".to_owned(),
                 model_changed: true,
+            }
+        );
+        // Explicit TTL override supersedes lease_mode.ttl_seconds().
+        assert_eq!(
+            evaluate_heartbeat(
+                Some(&row),
+                HeartbeatInput {
+                    claim_id: 81,
+                    run: &row.run,
+                    beat_seq: 2,
+                    incoming_model: Some("qwen4-max"),
+                    ttl_override: Some(1800),
+                    now_secs: 1020,
+                },
+            )
+            .unwrap(),
+            HeartbeatDecision::Advance {
+                new_expires_at: 2820,
+                new_model: "qwen4-max".to_owned(),
+                model_changed: false,
             }
         );
     }
@@ -386,8 +495,18 @@ mod tests {
     #[test]
     fn skipped_beat_names_current_seq_and_allowed_targets() {
         let row = sample_claim(1000, 1090);
-        let err =
-            evaluate_heartbeat(Some(&row), 81, &row.run, 3, Some("qwen4-max"), 1020).unwrap_err();
+        let err = evaluate_heartbeat(
+            Some(&row),
+            HeartbeatInput {
+                claim_id: 81,
+                run: &row.run,
+                beat_seq: 3,
+                incoming_model: Some("qwen4-max"),
+                ttl_override: None,
+                now_secs: 1020,
+            },
+        )
+        .unwrap_err();
         let details = err.details.expect("transition details");
         assert_eq!(details.current_state.as_deref(), Some("beatSeq=1"));
         assert_eq!(
