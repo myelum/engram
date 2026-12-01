@@ -115,19 +115,40 @@ fn v16_gm7_ticket_new_names_every_missing_story_flag() {
             &["--epic", "E1", "--status", "done"],
             "a story needs --priority, --acceptance",
         ),
-        (
-            &["--epic", "E1", "--status", "doing", "--priority", "1"],
-            "a story needs --owner",
-        ),
-        (
-            &["--epic", "E1", "--status", "done", "--priority", "1"],
-            "a story needs --acceptance",
-        ),
     ] {
         let args = [&["ticket", "new", "S1", "--title", "x"][..], flags].concat();
         let error = p.error(&args, "");
         assert_eq!(error["code"], "invalid_input", "{args:?}: {error}");
         assert_eq!(error["message"], message, "{args:?}: {error}");
+    }
+    assert_eq!(p.head(), head, "a refused write moves no HEAD");
+}
+
+#[test]
+fn v16_gm7_ticket_new_keeps_transition_details_for_a_lone_owner_or_acceptance() {
+    let p = Project::init();
+    p.epic("E1");
+    let head = p.head();
+    for (status, state, allowed, hint) in [
+        (
+            "doing",
+            "status=doing, owner=none",
+            ["todo", "doing with owner"],
+            "add --owner <name>",
+        ),
+        (
+            "done",
+            "status=done, acceptance=none",
+            ["doing", "done with acceptance"],
+            "add --acceptance <text>",
+        ),
+    ] {
+        let story = ["ticket", "new", "S1", "--title", "x", "--epic", "E1"];
+        let args = [&story[..], &["--priority", "1", "--status", status]].concat();
+        let error = p.error(&args, "");
+        assert_eq!(error["code"], "invalid_transition", "{args:?}: {error}");
+        let details = json!({"currentState": state, "allowed": allowed, "hint": hint});
+        assert_eq!(error["details"], details, "{args:?}: {error}");
     }
     assert_eq!(p.head(), head, "a refused write moves no HEAD");
 }

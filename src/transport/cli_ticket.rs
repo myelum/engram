@@ -332,8 +332,9 @@ fn commit_with_retry(
     Ok(first)
 }
 
-/// `new` names every flag a story lacks at once; the wire validator, whose messages `commit` keeps,
-/// stops at the first.
+/// When a story lacks `--epic`, `--status` or `--priority`, `new` names every missing flag at once.
+/// With those present, a missing owner or acceptance is left to the wire validator, whose
+/// `invalid_transition` carries details.
 fn require_story_flags(change: &ChangeOp) -> Result<(), DomainError> {
     let ChangeOp::TicketPut {
         kind: TicketKind::Story,
@@ -347,6 +348,9 @@ fn require_story_flags(change: &ChangeOp) -> Result<(), DomainError> {
     else {
         return Ok(());
     };
+    if epic.is_some() && status.is_some() && priority.is_some() {
+        return Ok(());
+    }
     let missing: Vec<&str> = [
         ("--epic", epic.is_none()),
         ("--status", status.is_none()),
@@ -363,9 +367,6 @@ fn require_story_flags(change: &ChangeOp) -> Result<(), DomainError> {
     .into_iter()
     .filter_map(|(flag, is_missing)| is_missing.then_some(flag))
     .collect();
-    if missing.is_empty() {
-        return Ok(());
-    }
     Err(DomainError::new(
         ErrorCode::InvalidInput,
         format!("a story needs {}", missing.join(", ")),
