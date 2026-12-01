@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::transport::cli_admin_ops::AdminCommand;
 use crate::transport::cli_ticket::TicketCommand;
@@ -36,6 +36,13 @@ pub(super) struct Cli {
 
     #[command(subcommand)]
     pub(super) command: Command,
+}
+
+/// What `brief` prints: the JSON envelope, or only its Markdown (v1.6 RT6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(super) enum CliBriefFormat {
+    Json,
+    Md,
 }
 
 #[derive(Debug, Subcommand)]
@@ -78,11 +85,14 @@ pub(super) enum Command {
         #[arg(long)]
         as_of: Option<String>,
     },
-    /// Generate a delegated subagent work brief from a story's live resume state and scoped rules.
+    /// Brief a free-text task, or delegate a story with its live resume state and scoped rules.
     Brief {
+        /// Task text: verified symbols, linked memories and one test (instead of --story).
+        #[arg(value_name = "TASK")]
+        task: Option<String>,
         /// Target story ID to delegate.
         #[arg(long)]
-        story: String,
+        story: Option<String>,
         /// Optional snapshot SHA-256 hash (defaults to HEAD).
         #[arg(long)]
         snapshot: Option<String>,
@@ -90,11 +100,14 @@ pub(super) enum Command {
         #[arg(long)]
         as_of: Option<String>,
         /// Include a compact ready-to-dispatch Markdown brief in `data.markdown`.
-        #[arg(long)]
+        #[arg(long, hide = true)]
         markdown: bool,
         /// Return the story's resume packet instead of the delegation brief.
-        #[arg(long, conflicts_with = "markdown")]
+        #[arg(long, requires = "story", conflicts_with_all = ["markdown", "task"])]
         resume: bool,
+        /// Print the JSON envelope, or only the brief's Markdown.
+        #[arg(long, value_enum, default_value = "json")]
+        format: CliBriefFormat,
     },
     /// Search ledger memory text at a snapshot.
     #[command(name = "memory-search", alias = "memory_search", hide = true)]
@@ -187,6 +200,12 @@ pub(super) enum Command {
         /// Include syntactic call sites alongside declarations.
         #[arg(long)]
         include_calls: bool,
+        /// Attach callers, siblings and tests to each symbol hit.
+        #[arg(long)]
+        graph: bool,
+        /// Attach the verified source body to each symbol hit.
+        #[arg(long)]
+        body: bool,
         /// Maximum symbol hits per page (1..=100).
         #[arg(long)]
         limit: Option<usize>,
@@ -194,7 +213,7 @@ pub(super) enum Command {
         #[arg(long)]
         cursor: Option<String>,
         /// Search ledger memory text instead of code symbols.
-        #[arg(long, conflicts_with_all = ["path", "include_calls"])]
+        #[arg(long, conflicts_with_all = ["path", "include_calls", "graph", "body"])]
         memories: bool,
         /// Filter by memory kind (with --memories).
         #[arg(long, requires = "memories")]

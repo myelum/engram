@@ -1,4 +1,8 @@
-//! RT5: pure task-brief packing under the boot budget.
+//! RT5: pure task-brief packing under the boot budget, and the Markdown view of a packed page.
+
+use std::fmt::Write as _;
+
+use serde_json::Value;
 
 use crate::contract::{
     DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ErrorDetails, TaskBriefData, WIRE_VERSION,
@@ -68,15 +72,170 @@ fn drop_next(data: &mut TaskBriefData) -> bool {
     true
 }
 
+/// Renders a packed task-brief envelope as compact Markdown (`brief --format md`). Test commands are
+/// printed, never run. The last section says when rows were left out or a source was not read.
+#[must_use]
+pub fn render_task_brief_markdown(envelope: &Value) -> String {
+    let data = &envelope["data"];
+    let mut out = format!("# Brief: {}\n", text(data, "task"));
+    push_section(&mut out, "Symbols", rows(data, "symbols"), push_symbol);
+    push_section(&mut out, "Memories", rows(data, "memories"), push_memory);
+    push_test(&mut out, &data["test"]);
+    push_section(
+        &mut out,
+        "Recent Commits",
+        rows(data, "commits"),
+        |out, c| {
+            let (id, time) = (text(c, "id"), text(c, "time"));
+            let _ = writeln!(out, "- {id} {time}: {}", text(c, "summary"));
+        },
+    );
+    push_section(
+        &mut out,
+        "Machine Quirks",
+        rows(data, "quirks"),
+        |out, q| {
+            let _ = writeln!(out, "- [{}] {}", text(q, "id"), indented(text(q, "text")));
+        },
+    );
+    if let Some(error) = data["quirksError"].as_str() {
+        let _ = writeln!(out, "\nMachine quirks unavailable: {error}");
+    }
+    if envelope["truncated"] == true {
+        push_truncation(&mut out, &data["omitted"]);
+    }
+    out
+}
+
+fn text<'a>(row: &'a Value, key: &str) -> &'a str {
+    row[key].as_str().unwrap_or_default()
+}
+
+fn rows<'a>(row: &'a Value, key: &str) -> &'a [Value] {
+    row[key].as_array().map_or(&[], Vec::as_slice)
+}
+
+/// Keeps the later lines of a multi-line value inside its list item.
+fn indented(value: &str) -> String {
+    value.trim_end().replace('\n', "\n  ")
+}
+
+fn push_section(out: &mut String, title: &str, items: &[Value], push: fn(&mut String, &Value)) {
+    if items.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "\n## {title}");
+    for item in items {
+        push(out, item);
+    }
+}
+
+fn push_symbol(out: &mut String, symbol: &Value) {
+    let _ = writeln!(
+        out,
+        "### {} ({}) {}:{}-{}",
+        text(symbol, "name"),
+        text(symbol, "kind"),
+        text(symbol, "path"),
+        symbol["firstLine"],
+        symbol["lastLine"],
+    );
+    let _ = writeln!(out, "`{}`", text(symbol, "signature"));
+    for (key, label) in [
+        ("callers", "Callers"),
+        ("siblings", "Siblings"),
+        ("tests", "Tests"),
+    ] {
+        let found: Vec<String> = rows(&symbol["graph"], key).iter().map(location).collect();
+        if !found.is_empty() {
+            let _ = writeln!(out, "- {label}: {}", found.join(", "));
+        }
+    }
+    if let Some(body) = symbol["body"].as_str() {
+        push_fenced(out, body);
+    }
+    if symbol["bodyTruncated"] == true {
+        let _ = writeln!(out, "(body clipped)");
+    }
+    if symbol["bodyRedacted"] == true {
+        let _ = writeln!(out, "(body withheld by secret screening)");
+    }
+}
+
+/// `name (path:line)`; the parts a row does not carry are left out.
+fn location(row: &Value) -> String {
+    match (row["name"].as_str(), row["path"].as_str()) {
+        (Some(name), Some(path)) => format!("{name} ({path}:{})", row["line"]),
+        (name, path) => name.or(path).unwrap_or_default().to_owned(),
+    }
+}
+
+/// A code block whose fence is longer than any backtick run inside the source.
+fn push_fenced(out: &mut String, body: &str) {
+    let longest = body.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest.max(2) + 1);
+    let _ = writeln!(out, "{fence}\n{}\n{fence}", body.trim_end_matches('\n'));
+}
+
+fn push_memory(out: &mut String, memory: &Value) {
+    let _ = write!(
+        out,
+        "- [{}] {}, {}",
+        text(memory, "id"),
+        text(memory, "kind"),
+        text(memory, "reason"),
+    );
+    if let Some(status) = memory["status"].as_str() {
+        let _ = write!(out, ", {status}");
+    }
+    out.push_str(": ");
+    if let Some(title) = memory["title"].as_str() {
+        let _ = write!(out, "{title}: ");
+    }
+    let _ = writeln!(out, "{}", indented(text(memory, "text")));
+}
+
+fn push_test(out: &mut String, test: &Value) {
+    if test.is_null() {
+        return;
+    }
+    let _ = writeln!(out, "\n## Test");
+    let found = location(test);
+    if !found.is_empty() {
+        let _ = writeln!(out, "- {found}");
+    }
+    for command in rows(test, "commands") {
+        let _ = writeln!(out, "- `{}`", command.as_str().unwrap_or_default());
+    }
+}
+
+fn push_truncation(out: &mut String, omitted: &Value) {
+    let _ = writeln!(out, "\n## Truncated");
+    for (key, label) in [("bodies", "source bodies"), ("graph", "symbol graphs")] {
+        if omitted[key] == true {
+            let _ = writeln!(out, "- {label} left out");
+        }
+    }
+    for key in ["memories", "symbols"] {
+        if let Some(count) = omitted[key].as_u64() {
+            let _ = writeln!(out, "- {key} left out: {count}");
+        }
+    }
+    if omitted.is_null() {
+        let _ = writeln!(out, "- a source was not fully read; rows may be missing");
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "unit test fixtures")]
 mod tests {
     use serde_json::{Value, json};
 
-    use super::pack_task_brief;
+    use super::{pack_task_brief, render_task_brief_markdown};
     use crate::contract::{
-        EffectiveBudget, ErrorCode, MatchItem, MatchReason, MemoryKind, SymbolGraph, SymbolHit,
-        TaskBriefData, TaskBriefOmitted,
+        CommitFactItem, EffectiveBudget, ErrorCode, GraphNeighbor, MatchItem, MatchReason,
+        MemoryKind, PredicateStatus, QuirkItem, SymbolGraph, SymbolHit, TaskBriefData,
+        TaskBriefOmitted, TaskBriefTest,
     };
 
     const ROOMY: EffectiveBudget = EffectiveBudget {
@@ -181,5 +340,93 @@ mod tests {
         let env: Value = serde_json::from_str(&page).unwrap();
         assert_eq!(env["truncated"], true);
         assert!(env["data"].get("omitted").is_none(), "{env}");
+    }
+
+    /// The Markdown of a page packed by the real packer, so field names cannot drift.
+    fn markdown(data: TaskBriefData, incomplete: bool) -> String {
+        let page = pack_task_brief(data, incomplete, ROOMY).unwrap();
+        render_task_brief_markdown(&serde_json::from_str(&page).unwrap())
+    }
+
+    #[test]
+    fn markdown_shows_every_part_of_a_page() {
+        let mut data = brief(1, 1);
+        let neighbor = GraphNeighbor {
+            name: "near".to_owned(),
+            path: "src/near.rs".to_owned(),
+            line: 7,
+            kind: None,
+        };
+        data.symbols[0].graph = Some(SymbolGraph {
+            callers: vec![neighbor.clone()],
+            siblings: vec![neighbor.clone()],
+            tests: vec![neighbor],
+        });
+        data.symbols[0].body = Some("/// ```\nfn symbol_0() {}\n".to_owned());
+        data.symbols[0].body_redacted = true;
+        data.memories[0].title = Some("Title".to_owned());
+        data.memories[0].status = Some(PredicateStatus::Violated);
+        data.memories[0].text = "first\n## not a heading".to_owned();
+        data.test = Some(TaskBriefTest {
+            name: None,
+            path: None,
+            line: None,
+            commands: vec!["cargo test".to_owned()],
+        });
+        data.commits = vec![CommitFactItem {
+            id: "abc1234".to_owned(),
+            summary: "fix size".to_owned(),
+            time: "2026-12-01T00:00:00Z".to_owned(),
+            paths: Vec::new(),
+            truncated: false,
+        }];
+        data.quirks = vec![QuirkItem {
+            id: "Q-1".to_owned(),
+            text: "quote globs".to_owned(),
+            tags: Vec::new(),
+            added_at: "2026-12-01T00:00:00Z".to_owned(),
+        }];
+        data.quirks_error = Some("unreadable".to_owned());
+        data.omitted = TaskBriefOmitted {
+            bodies: true,
+            graph: true,
+            memories: 2,
+            symbols: 1,
+        };
+
+        let expected = "# Brief: task\n\
+            \n## Symbols\n\
+            ### symbol_0 (fn) src/0.rs:1-9\n\
+            `pub fn symbol_0()`\n\
+            - Callers: near (src/near.rs:7)\n\
+            - Siblings: near (src/near.rs:7)\n\
+            - Tests: near (src/near.rs:7)\n\
+            ````\n/// ```\nfn symbol_0() {}\n````\n\
+            (body clipped)\n\
+            (body withheld by secret screening)\n\
+            \n## Memories\n\
+            - [M-0] finding, search, violated: Title: first\n  ## not a heading\n\
+            \n## Test\n\
+            - `cargo test`\n\
+            \n## Recent Commits\n\
+            - abc1234 2026-12-01T00:00:00Z: fix size\n\
+            \n## Machine Quirks\n\
+            - [Q-1] quote globs\n\
+            \nMachine quirks unavailable: unreadable\n\
+            \n## Truncated\n\
+            - source bodies left out\n\
+            - symbol graphs left out\n\
+            - memories left out: 2\n\
+            - symbols left out: 1\n";
+        assert_eq!(markdown(data, false), expected);
+    }
+
+    #[test]
+    fn markdown_says_when_a_source_was_not_read() {
+        assert_eq!(markdown(brief(0, 0), false), "# Brief: task\n");
+        assert_eq!(
+            markdown(brief(0, 0), true),
+            "# Brief: task\n\n## Truncated\n- a source was not fully read; rows may be missing\n"
+        );
     }
 }

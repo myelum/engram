@@ -5,20 +5,23 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use clap::error::ErrorKind;
+use serde_json::Value;
 
 use crate::contract::{
     DomainError, ErrorCode, OperationV1, RequestBudget, RequestV1, WIRE_VERSION,
     decode_and_validate_request, resolve_budget, validate_request,
 };
+use crate::core::task_brief::render_task_brief_markdown;
 use crate::transport::cli_admin::{admin_help, is_bare, rewrite_argv};
 use crate::transport::cli_admin_ops::{AdminCtx, cmd_admin_ops};
-use crate::transport::cli_args::{Cli, CliInspectView, Command};
+use crate::transport::cli_args::{Cli, CliBriefFormat, CliInspectView, Command};
 use crate::transport::cli_handoff::cmd_handoff_save_auto;
 use crate::transport::cli_init::cmd_init_auto;
 use crate::transport::cli_map::command_to_operation;
 use crate::transport::cli_ops::{
     cmd_backup, cmd_check, cmd_init, cmd_mcp, cmd_migrate, cmd_restore, cmd_revoke, cmd_status,
-    emit_domain_error, open_dispatcher, read_bounded_stdin, resolve_bound_paths, write_stdout,
+    emit_domain_error, open_dispatcher, read_bounded_stdin, resolve_bound_paths, write_stderr_code,
+    write_stdout,
 };
 use crate::transport::cli_remember::cmd_remember;
 use crate::transport::cli_ticket::{TicketCommand, cmd_ticket_read, cmd_ticket_write};
@@ -200,6 +203,13 @@ fn run_v1_request_command(
                 ..
             }
         );
+    let markdown_only = matches!(
+        command,
+        Command::Brief {
+            format: CliBriefFormat::Md,
+            ..
+        }
+    );
     let req = match build_request_v1(command, budget_tokens, budget_bytes) {
         Ok(r) => r,
         Err(err) => return emit_domain_error(&err),
@@ -231,10 +241,54 @@ fn run_v1_request_command(
     if outline && !res.ok {
         res.json_with_lf = cli_hints::outline_path_hint(res.json_with_lf, budget);
     }
+    if markdown_only && res.ok {
+        return print_brief_markdown(&res.json_with_lf);
+    }
     if write_stdout(&res.json_with_lf).is_err() {
         return ExitCode::from(ErrorCode::IoError.exit_code());
     }
     ExitCode::from(res.exit_code)
+}
+
+/// `brief --format md`: prints only the Markdown of a successful answer. A story brief carries it
+/// in `data.markdown`; a task brief is rendered here. A story brief trimmed to the budget says so
+/// on stderr, because its Markdown does not.
+fn print_brief_markdown(envelope: &str) -> ExitCode {
+    let Ok(page) = serde_json::from_str::<Value>(envelope) else {
+        return emit_domain_error(&DomainError::new(
+            ErrorCode::InternalError,
+            "brief page decode failed",
+        ));
+    };
+    let is_task = page["data"]["task"].is_string();
+    let markdown = if is_task {
+        render_task_brief_markdown(&page)
+    } else if let Some(carried) = page["data"]["markdown"].as_str() {
+        carried.to_owned()
+    } else {
+        // The packer drops the Markdown, last, when the envelope has no room for it.
+        return emit_domain_error(&DomainError::new(
+            ErrorCode::BudgetTooSmall,
+            "brief Markdown does not fit; raise --budget and --budget-bytes",
+        ));
+    };
+    // Stored and source text can carry terminal escapes: of the control characters, only
+    // newline and tab reach stdout.
+    let markdown: String = markdown
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect();
+    if write_stdout(&markdown).is_err() {
+        return ExitCode::from(ErrorCode::IoError.exit_code());
+    }
+    cmdlog::note_response(envelope);
+    if !is_task && page["truncated"] == true {
+        write_stderr_code(
+            "truncated",
+            "brief trimmed to the budget; --format json lists what was left out",
+        );
+    }
+    ExitCode::SUCCESS
 }
 
 fn build_request_v1(

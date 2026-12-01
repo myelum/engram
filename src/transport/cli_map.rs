@@ -8,7 +8,8 @@ use crate::contract::{
     RecallArgs, ReleaseArgs, ReleaseClaimSpec, ResumeArgs, RollbackArgs,
 };
 use crate::transport::cli_args::{
-    CliClaimState, CliInspectKind, CliInspectView, CliLeaseMode, CliMemStatus, Command,
+    CliBriefFormat, CliClaimState, CliInspectKind, CliInspectView, CliLeaseMode, CliMemStatus,
+    Command,
 };
 use crate::transport::cli_hints::story_flag_error;
 use crate::transport::cli_ops::{
@@ -46,33 +47,52 @@ fn map_story_cmd(command: Command) -> Result<OperationV1, DomainError> {
             snapshot,
             as_of,
         })),
-        Command::Brief {
-            story,
-            snapshot,
-            as_of,
-            markdown,
-            resume,
-        } => Ok(if resume {
-            OperationV1::Resume(ResumeArgs {
-                story,
-                snapshot,
-                as_of,
-            })
-        } else {
-            OperationV1::Brief(BriefArgs {
-                story: Some(story),
-                snapshot,
-                as_of,
-                markdown,
-                task: None,
-                body: false,
-            })
-        }),
-        _ => Err(DomainError::new(
+        other => map_brief_cmd(other),
+    }
+}
+
+/// `brief` takes a task or a story; `--resume` turns a story into its resume packet. `--format md`
+/// asks a story brief for its Markdown; the transport renders a task brief's itself.
+fn map_brief_cmd(command: Command) -> Result<OperationV1, DomainError> {
+    let Command::Brief {
+        task,
+        story,
+        snapshot,
+        as_of,
+        markdown,
+        resume,
+        format,
+    } = command
+    else {
+        return Err(DomainError::new(
             ErrorCode::InternalError,
             "unexpected command",
-        )),
+        ));
+    };
+    let md = format == CliBriefFormat::Md;
+    let reject = |msg: &str| Err(DomainError::new(ErrorCode::InvalidInput, msg));
+    if md && resume {
+        return reject("format md does not apply to --resume");
     }
+    if md && story.is_none() && task.is_none() {
+        return reject("format md needs a story or a task");
+    }
+    if resume {
+        // clap requires --story with --resume.
+        return Ok(OperationV1::Resume(ResumeArgs {
+            story: story.unwrap_or_default(),
+            snapshot,
+            as_of,
+        }));
+    }
+    Ok(OperationV1::Brief(BriefArgs {
+        markdown: markdown || (md && story.is_some()),
+        story,
+        snapshot,
+        as_of,
+        task,
+        body: false,
+    }))
 }
 
 fn map_ledger_read_cmd(command: Command) -> Result<OperationV1, DomainError> {
@@ -152,6 +172,8 @@ fn map_recall_cmd(command: Command) -> Result<OperationV1, DomainError> {
         query_flag,
         path,
         include_calls,
+        graph,
+        body,
         limit,
         cursor,
         memories,
@@ -168,6 +190,12 @@ fn map_recall_cmd(command: Command) -> Result<OperationV1, DomainError> {
         return Err(story_flag_error(id));
     }
     let Some(query) = query_pos.or(query_flag) else {
+        if graph || body {
+            return Err(DomainError::new(
+                ErrorCode::InvalidInput,
+                "--graph and --body need a query",
+            ));
+        }
         // clap requires --path here: a query-less recall without it never reaches this point.
         return Ok(OperationV1::Outline(OutlineArgs {
             path: path.unwrap_or_default(),
@@ -177,7 +205,8 @@ fn map_recall_cmd(command: Command) -> Result<OperationV1, DomainError> {
         }));
     };
     Ok(if memories {
-        // clap rejects `--path` and `--include-calls` here, so neither can be dropped silently.
+        // clap rejects `--path`, `--include-calls`, `--graph` and `--body` here, so none can be
+        // dropped silently.
         OperationV1::MemorySearch(MemorySearchArgs {
             query,
             snapshot: None,
@@ -195,8 +224,8 @@ fn map_recall_cmd(command: Command) -> Result<OperationV1, DomainError> {
             include_calls,
             limit,
             cursor,
-            graph: false,
-            body: false,
+            graph,
+            body,
         })
     })
 }
