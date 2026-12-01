@@ -11,7 +11,7 @@ use crate::contract::{
 };
 use crate::store::handoff_store::decode_json_vec;
 use crate::store::ledger::{
-    LedgerStore, enforce_storage_cap, preflight_envelope, save_request_receipt,
+    LedgerStore, enforce_storage_cap, preflight_envelope, save_request_receipt, verify_receipt_fits,
 };
 use crate::store::{map_sqlite_read_err, map_sqlite_stmt_err};
 
@@ -233,6 +233,33 @@ impl LedgerStore {
             };
             preflight_envelope(&data, budget)
         })
+    }
+
+    /// The stored receipt of an earlier `handoff save --auto` with the same caller arguments. The
+    /// request digest covers worktree-derived fields, so `request_id` must instead name a
+    /// `handoff_save` answered by an auto checkpoint of this story and session.
+    pub fn auto_save_receipt(
+        &self,
+        request_id: &str,
+        story: Option<&str>,
+        session: Option<&str>,
+        budget: EffectiveBudget,
+    ) -> Result<Option<String>, DomainError> {
+        let receipt: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT r.receipt_json FROM requests r JOIN handoffs h ON h.handoff_id =
+                     CAST(json_extract(r.receipt_json, '$.data.handoffId') AS INTEGER)
+                 WHERE r.request_id = ?1 AND r.op = 'handoff_save' AND h.tier = 'auto'
+                   AND h.story IS ?2 AND h.session IS ?3",
+                params![request_id, story, session],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| map_sqlite_read_err(&e, "failed reading auto save receipt"))?;
+        receipt
+            .map(|stored| verify_receipt_fits(&stored, budget))
+            .transpose()
     }
 }
 

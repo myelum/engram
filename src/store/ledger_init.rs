@@ -29,7 +29,13 @@ impl LedgerStore {
         paths: &ProjectPaths,
         now_secs: i64,
     ) -> Result<(String, String, bool), DomainError> {
-        let root_str = paths.root_path.to_string_lossy().into_owned();
+        // A lossy spelling would register a root that no later lookup can match.
+        let Some(root_str) = paths.root_path.to_str().map(str::to_owned) else {
+            return Err(DomainError::new(
+                ErrorCode::InvalidInput,
+                "root path is not valid UTF-8; rename the directory before `engram init`",
+            ));
+        };
         if detect_secret(&root_str).is_some() {
             return Err(DomainError::new(
                 ErrorCode::SecretBlocked,
