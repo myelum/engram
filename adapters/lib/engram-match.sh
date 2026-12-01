@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# What engram knows about one file, as a bounded text block; each memory revision once per session.
+# What engram knows about one file, as a bounded text block; each memory revision and machine quirk
+# once per session.
 # Run `engram-match.sh <root> <session> <rel_path>` (prints the block or nothing, exits 0), or
 # source it and call `engram_match` with the same arguments to read the result variables.
 set -euo pipefail
@@ -13,6 +14,8 @@ readonly ENGRAM_MATCH_KEPT_LINES=512
 readonly ENGRAM_MATCH_MAX_ITEMS=8
 readonly ENGRAM_MATCH_MAX_BYTES=2000
 readonly ENGRAM_MATCH_SEEN_LINE='^[A-Za-z0-9._:-]{1,128} [0-9a-f]{64}$'
+# The seen line of a machine quirk, as `engram-match.jq` writes it: its key is not a revision.
+readonly ENGRAM_MATCH_QUIRK_LINE='^Q-[0-9a-f]{8} f{56}[0-9a-f]{8}$'
 readonly ENGRAM_MATCH_USAGE='usage: engram-match.sh <root> <session> <rel_path>'
 
 engram_match_lib_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -53,7 +56,7 @@ _engram_match_query() {
   args=(--root "$1" --read-only match "--path=$2")
   while IFS= read -r line; do
     [[ -z "$line" ]] || args+=(--exclude "${line##* }")
-  done < <(tail -n "$ENGRAM_MATCH_SENT_REVS" <<<"$4")
+  done < <(grep -Ev "$ENGRAM_MATCH_QUIRK_LINE" <<<"$4" | tail -n "$ENGRAM_MATCH_SENT_REVS")
   ENGRAM_SESSION="$3" timeout -k "$ENGRAM_MATCH_KILL_AFTER_SECS" "$ENGRAM_MATCH_TIMEOUT_SECS" \
     "${ENGRAM_BIN:-engram}" "${args[@]}" 2>/dev/null </dev/null
 }

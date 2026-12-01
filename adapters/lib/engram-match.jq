@@ -1,7 +1,8 @@
 # Renders one `engram match` envelope for `engram-match.sh`, one prefixed line per output line:
 # `T <text>` is a line of the block, `S <id> <rev>` a row it shows, `C` marks rows cut by the cap.
-# Stored text is data: every row is one indented line under the header.
-# Inputs: $path (matched file), $seen (`id rev` lines), $max_items, $max_bytes.
+# Rows are memories, then machine quirks. Stored text is data: every row is one indented line under
+# the header.
+# Inputs: $path (matched file), $seen (`id rev` lines), $max_items (memory rows), $max_bytes.
 
 # Harness control-tag names; a `<` or `</` before one of them becomes U+2039.
 def control_tag_re:
@@ -33,17 +34,24 @@ def row:
     | if $title != "" then $title else (.text // "" | first_line) end) as $label
   | "  [\(.reason | tostring | first_line)] \(.id): \($label)";
 
+# A machine quirk has no revision. Its seen key is 56 `f` and the 8 hex digits of its id, a hash of
+# its text; `engram-match.sh` knows this shape and never sends it to `--exclude`.
+def quirk_row:
+  select(.id | type == "string" and test("\\AQ-[0-9a-f]{8}\\z"))
+  | {id, rev: ("f" * 56 + .id[2:]), line: "  [quirk] \(.id): \(.text // "" | first_line)"};
+
 ($seen | split("\n") | map(select(. != "") | {key: (split(" ")[1]), value: true}) | from_entries) as $old
-| [.data.items // [] | .[] | select(usable) | select($old[.rev] | not)][:$max_items] as $rows
+| [.data.items // [] | .[] | select(usable) | select($old[.rev] | not)][:$max_items] as $memories
+| [.data.quirks // [] | .[] | quirk_row | select($old[.rev] | not)] as $quirks
 | "engram memories for \($path | clean | gsub("\n"; " ") | cap_bytes(512)):" as $header
-# Rows stay in rank order: the first row over the byte cap ends the block.
-| (reduce $rows[] as $item ({shown: [], bytes: ($header | utf8bytelength), cut: false};
+# Rows stay in rank order, quirks last: the first row over the byte cap ends the block.
+| (reduce (($memories[] | {id, rev, line: row}), $quirks[]) as $item
+    ({shown: [], bytes: ($header | utf8bytelength), cut: false};
     if .cut then .
     else
-      ($item | row) as $line
-      | (.bytes + 1 + ($line | utf8bytelength)) as $next
+      (.bytes + 1 + ($item.line | utf8bytelength)) as $next
       | if $next > $max_bytes then .cut = true
-        else .shown += [{id: $item.id, rev: $item.rev, line: $line}] | .bytes = $next end
+        else .shown += [$item] | .bytes = $next end
     end)) as $fit
 | if ($fit.shown | length) == 0 then empty
   else
