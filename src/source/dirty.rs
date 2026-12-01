@@ -2,10 +2,10 @@
 //! entry's stat (hashing only on mismatch), adds staged-only changes (HEAD vs index), and lists
 //! non-ignored untracked files. Entry walks and the new-path list are capped; an unreadable index
 //! is an io_error, and a name the wire cannot hold sets `truncated`, so neither reads as clean. No
-//! link below the root is followed, and one [`ProbeBudget`] bounds hashing and walking.
+//! link below the root is followed, and one [`ProbeBudget`] bounds tree loads, hashing and walking.
+//! The per-path checks live in `dirty_check`.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -14,12 +14,9 @@ use gix::index::entry::{Flags, Mode, Stage};
 
 use crate::contract::{DomainError, ErrorCode, validate_relative_path};
 use crate::source::SourceEngine;
+use crate::source::dirty_check::{Barriers, Change, EntryCheck, HeadTree, ModeTrust, head_tree};
 use crate::source::discovery::MAX_DISCOVERY_INPUT_BYTES;
-use crate::source::git::{BlobHashAlg, hash_working_blob};
-use crate::source::paths::{
-    RootHandle, is_excluded_relative_path, metadata_mtime_ns, read_confined_file,
-};
-use crate::source::policy::is_reparse_or_symlink;
+use crate::source::paths::is_excluded_relative_path;
 use crate::source::walk::build_pruned_walker;
 
 /// Maximum untracked paths reported before [`DirtyState::truncated`] is set.
@@ -28,19 +25,23 @@ pub const MAX_UNTRACKED: usize = 20;
 const MAX_DIRTY_ENTRIES: usize = 100_000;
 /// Bytes one probe may read for hashing, over all files together.
 const MAX_PROBE_HASH_BYTES: u64 = 64 * 1024 * 1024;
-/// Time one probe may spend checking tracked files and walking for new ones.
+/// Time one probe may spend loading trees, checking tracked files and walking for new ones.
 const PROBE_DEADLINE: Duration = Duration::from_secs(2);
+/// HEAD tree bytes one probe may load; more than [`MAX_DIRTY_ENTRIES`] longest-named entries need.
+const MAX_PROBE_TREE_BYTES: u64 = 32 * 1024 * 1024;
 
-/// The allowance one dirty probe shares: bytes hashed, entries walked and wall time. Whatever it
-/// cuts off sets [`DirtyState::truncated`].
+/// The allowance one dirty probe shares: bytes hashed, tree bytes loaded, entries walked and wall
+/// time. Whatever it cuts off sets [`DirtyState::truncated`].
 #[derive(Debug, Clone)]
 pub struct ProbeBudget {
     /// Worktree entries the untracked walk may visit.
     pub walk_entries: usize,
     /// Bytes read for hashing, summed over files.
     pub hash_bytes: u64,
-    /// When tracked-file checks and the untracked walk stop.
+    /// When tree loads, tracked-file checks and the untracked walk stop.
     pub deadline: Instant,
+    /// HEAD tree bytes loaded, summed over trees.
+    pub tree_bytes: u64,
 }
 
 impl Default for ProbeBudget {
@@ -49,18 +50,19 @@ impl Default for ProbeBudget {
             walk_entries: MAX_DIRTY_ENTRIES,
             hash_bytes: MAX_PROBE_HASH_BYTES,
             deadline: Instant::now() + PROBE_DEADLINE,
+            tree_bytes: MAX_PROBE_TREE_BYTES,
         }
     }
 }
 
 impl ProbeBudget {
-    fn expired(&self) -> bool {
+    pub(super) fn expired(&self) -> bool {
         Instant::now() >= self.deadline
     }
 
     /// Pays for hashing a file of `len` bytes; false when too few are left. A file over the
     /// per-file cap counts as modified unread, so it costs nothing.
-    fn charge(&mut self, len: u64) -> bool {
+    pub(super) fn charge(&mut self, len: u64) -> bool {
         let cost = if len > MAX_DISCOVERY_INPUT_BYTES {
             0
         } else {
@@ -127,7 +129,8 @@ impl SourceEngine {
     /// Computes the dirty state of the bound worktree against its Git index and HEAD tree. Staged
     /// modifications/deletions/new files count even when the worktree matches the index; skip-worktree
     /// and sparse entries are ignored. An unreadable index is an `io_error`; outside Git every
-    /// non-ignored file is untracked. Ignored, excluded and nested-repo paths never list.
+    /// non-ignored file is untracked. Ignored and excluded paths never list; inside a nested
+    /// repository nothing is examined, and only this index's staged changes list.
     pub fn dirty_state(&self) -> Result<DirtyState, DomainError> {
         self.dirty_state_within(ProbeBudget::default())
     }
@@ -157,15 +160,18 @@ impl SourceEngine {
                 "cannot read the Git index for the dirty-tree probe",
             )
         })?;
-        let (head_map, head_partial) = head_tree_map(&repo);
-        let (tracked, modified, mut deleted, staged_new, index_partial) = tracked_changes(
-            &index,
-            &self.root,
-            self.git.blob_alg,
-            &head_map,
-            &mut budget,
-        );
-        let (removed, removed_partial) = staged_deletions(&head_map, &tracked, &index, root);
+        let committed = head_tree(&repo, MAX_DIRTY_ENTRIES, &budget);
+        let mut check = EntryCheck {
+            root: &self.root,
+            alg: self.git.blob_alg,
+            head: &committed,
+            trust: ModeTrust::of(&repo),
+            barriers: Barriers::new(root),
+        };
+        let (tracked, modified, mut deleted, staged_new, index_partial) =
+            tracked_changes(&index, &mut check, &mut budget);
+        let (removed, removed_partial) =
+            staged_deletions(&committed, &tracked, &index, &mut check.barriers);
         deleted.extend(removed);
         let (untracked, untracked_partial) =
             collect_untracked(root, common, &tracked, staged_new, &budget);
@@ -175,22 +181,22 @@ impl SourceEngine {
             modified: modified.into_iter().collect(),
             deleted: deleted.into_iter().collect(),
             untracked,
-            truncated: head_partial || index_partial || removed_partial || untracked_partial,
+            truncated: committed.incomplete
+                || committed.unnamed
+                || index_partial
+                || removed_partial
+                || untracked_partial,
         })
     }
 }
 
 /// Classifies unconflicted, non-submodule index entries into tracked / modified / deleted sets and
-/// staged-new paths, folding in staged (HEAD vs index) changes. Skip-worktree and sparse-directory
-/// entries stay tracked but are never classified. A path behind a linked parent is modified and not
-/// looked at; a directory where a file is tracked is a deletion. Past the budget an entry is only
-/// recorded as tracked, or not hashed. Returns whether the walk was capped, the budget ran out or
-/// an entry could not be named.
+/// staged-new paths (see [`EntryCheck::classify`]). Skip-worktree and sparse-directory entries stay
+/// tracked but are never classified. Past the budget an entry is only recorded as tracked, or not
+/// hashed. Returns whether the walk was capped, the budget ran out or an entry could not be named.
 fn tracked_changes(
     index: &gix::index::State,
-    root: &RootHandle,
-    alg: BlobHashAlg,
-    head_map: &BTreeMap<String, String>,
+    check: &mut EntryCheck<'_>,
     budget: &mut ProbeBudget,
 ) -> (
     BTreeSet<String>,
@@ -229,40 +235,19 @@ fn tracked_changes(
             partial = true;
             continue;
         }
-        if behind_link(root.path(), rel) {
-            modified.insert(rel.to_owned());
-            continue;
-        }
-        let on_disk = fs::symlink_metadata(root.path().join(rel)).ok();
-        let Some(meta) = on_disk.filter(|meta| !meta.is_dir()) else {
-            deleted.insert(rel.to_owned());
-            continue;
-        };
-        let Some(head_oid) = head_map.get(rel) else {
-            staged_new.push(rel.to_owned());
-            continue;
-        };
-        let mut changed = entry.id.to_hex() != head_oid.as_str();
-        if !changed && !stat_unchanged(&entry.stat, &meta) {
-            if budget.charge(meta.len()) {
-                changed = working_differs(entry, root, rel, &meta, alg);
-            } else {
-                partial = true;
+        match check.classify(entry, rel, budget) {
+            Change::Clean => {}
+            Change::Modified => {
+                modified.insert(rel.to_owned());
             }
-        }
-        if changed {
-            modified.insert(rel.to_owned());
+            Change::Deleted => {
+                deleted.insert(rel.to_owned());
+            }
+            Change::StagedNew => staged_new.push(rel.to_owned()),
+            Change::Unchecked => partial = true,
         }
     }
     (tracked, modified, deleted, staged_new, partial)
-}
-
-/// True when a link or junction stands between `root` and the leaf of `rel`, so a plain stat or
-/// read of `rel` would land wherever it points.
-fn behind_link(root: &Path, rel: &str) -> bool {
-    rel.match_indices('/').any(|(end, _)| {
-        fs::symlink_metadata(root.join(&rel[..end])).is_ok_and(|m| is_reparse_or_symlink(&m))
-    })
 }
 
 /// Index paths whose entry mode is `wanted`; a sparse directory keeps its trailing `/`.
@@ -278,19 +263,19 @@ fn paths_of(index: &gix::index::State, wanted: fn(Mode) -> bool) -> BTreeSet<&st
 /// HEAD paths absent from the index and missing on disk are staged deletions, except those under a
 /// sparse-directory entry. A HEAD path still on disk but out of the index is left to the untracked
 /// walk, so it is never counted twice; a directory there is not that file, unless the index records
-/// a submodule. A path behind a linked parent is not on disk. The flag is true when a path could
-/// not be named.
+/// a submodule. A path behind a linked parent or inside a nested repository is never stat'ed and
+/// not on disk. The flag is true when a path could not be named.
 fn staged_deletions(
-    head_map: &BTreeMap<String, String>,
+    committed: &HeadTree,
     tracked: &BTreeSet<String>,
     index: &gix::index::State,
-    root: &Path,
+    barriers: &mut Barriers<'_>,
 ) -> (Vec<String>, bool) {
     let sparse_dirs = paths_of(index, |mode| mode.is_sparse());
     let gitlinks = paths_of(index, |mode| mode.is_submodule());
     let mut out = Vec::new();
     let mut unnamed = false;
-    for path in head_map.keys() {
+    for path in committed.entries.keys() {
         let in_sparse_dir = path
             .match_indices('/')
             .any(|(end, _)| sparse_dirs.contains(&path[..=end]));
@@ -301,104 +286,14 @@ fn staged_deletions(
             unnamed = true;
             continue;
         }
-        let on_disk = fs::symlink_metadata(root.join(path))
-            .is_ok_and(|meta| !meta.is_dir() || gitlinks.contains(path.as_str()));
-        if behind_link(root, path) || !on_disk {
+        let on_disk = barriers
+            .stat(path)
+            .is_some_and(|meta| !meta.is_dir() || gitlinks.contains(path.as_str()));
+        if !on_disk {
             out.push(path.clone());
         }
     }
     (out, unnamed)
-}
-
-/// Maps every HEAD tree path to its blob hex via a bounded iterative traversal (empty on unborn
-/// HEAD or unreadable tree, so staged files then count as new). Submodules are skipped. Returns
-/// whether the traversal hit the entry cap or met a non-UTF-8 name.
-fn head_tree_map(repo: &gix::Repository) -> (BTreeMap<String, String>, bool) {
-    let mut map = BTreeMap::new();
-    let Ok(tree_id) = repo.head_tree_id_or_empty() else {
-        return (map, false);
-    };
-    let Ok(root) = repo.find_tree(tree_id) else {
-        return (map, false);
-    };
-    let mut stack = vec![(root, String::new())];
-    let mut visited = 0usize;
-    let mut capped = false;
-    let mut unnamed = false;
-    while let Some((tree, prefix)) = stack.pop() {
-        for entry in tree.iter().flatten() {
-            if visited >= MAX_DIRTY_ENTRIES {
-                capped = true;
-                break;
-            }
-            visited += 1;
-            let Ok(name) = std::str::from_utf8(entry.filename().as_ref()) else {
-                unnamed = true;
-                continue;
-            };
-            let path = if prefix.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{prefix}/{name}")
-            };
-            if entry.mode().is_tree() {
-                push_subtree(repo, entry.object_id(), path, &mut stack);
-            } else if !entry.mode().is_commit() {
-                map.insert(path, entry.oid().to_hex().to_string());
-            }
-        }
-        if capped {
-            break;
-        }
-    }
-    (map, capped || unnamed)
-}
-
-/// Pushes a loaded subtree onto the traversal stack, keeping the HEAD descent iterative/bounded.
-fn push_subtree<'r>(
-    repo: &'r gix::Repository,
-    oid: gix::ObjectId,
-    path: String,
-    stack: &mut Vec<(gix::Tree<'r>, String)>,
-) {
-    if let Ok(sub) = repo.find_tree(oid) {
-        stack.push((sub, path));
-    }
-}
-
-/// Stat-first fast path: equal size and mtime mean the working file is treated as unchanged.
-fn stat_unchanged(stat: &gix::index::entry::Stat, meta: &fs::Metadata) -> bool {
-    let idx_mtime_ns =
-        i64::from(stat.mtime.secs).saturating_mul(1_000_000_000) + i64::from(stat.mtime.nsecs);
-    u64::from(stat.size) == meta.len() && idx_mtime_ns == metadata_mtime_ns(meta)
-}
-
-/// Hashes the working bytes (or symlink target) only after a stat mismatch and compares the blob
-/// digest to the index object id. An oversize mismatch counts as modified without loading the file;
-/// an unreadable file, or one the root-confined read refuses, counts as changed.
-fn working_differs(
-    entry: &gix::index::Entry,
-    root: &RootHandle,
-    rel: &str,
-    meta: &fs::Metadata,
-    alg: BlobHashAlg,
-) -> bool {
-    if meta.len() > MAX_DISCOVERY_INPUT_BYTES {
-        return true;
-    }
-    let bytes = if meta.file_type().is_symlink() {
-        match fs::read_link(root.path().join(rel)) {
-            Ok(target) => target.to_string_lossy().into_owned().into_bytes(),
-            Err(_) => return true,
-        }
-    } else {
-        match read_confined_file(root, rel, false, None) {
-            Ok(read) => read.bytes,
-            Err(_) => return true,
-        }
-    };
-    let blob = hash_working_blob(alg, &bytes);
-    !blob.ends_with(&entry.id.to_hex().to_string())
 }
 
 /// Builds the capped new/untracked list: staged-new paths first, then non-ignored worktree files
@@ -466,6 +361,8 @@ fn slash_path(rel: &Path) -> Option<String> {
     reason = "unit test fixture setup"
 )]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     fn state(modified: usize, deleted: usize, untracked: usize) -> DirtyState {
