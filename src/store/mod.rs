@@ -27,6 +27,7 @@ pub mod ledger_read;
 pub mod ledger_resume;
 pub mod ledger_sets;
 pub mod ledger_tx;
+mod link_graph;
 pub mod match_store;
 pub mod migrations;
 pub mod quirks;
