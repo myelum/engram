@@ -137,6 +137,14 @@ pub fn evaluate_heartbeat(
         return Err(DomainError::new(
             ErrorCode::InvalidTransition,
             "heartbeat beatSeq must advance monotonically by 1",
+        )
+        .with_transition(
+            format!("beatSeq={}", row.beat_seq),
+            vec![
+                format!("{} (replay)", row.beat_seq),
+                row.beat_seq.saturating_add(1).to_string(),
+            ],
+            None,
         ));
     }
 
@@ -373,6 +381,20 @@ mod tests {
                 model_changed: true,
             }
         );
+    }
+
+    #[test]
+    fn skipped_beat_names_current_seq_and_allowed_targets() {
+        let row = sample_claim(1000, 1090);
+        let err =
+            evaluate_heartbeat(Some(&row), 81, &row.run, 3, Some("qwen4-max"), 1020).unwrap_err();
+        let details = err.details.expect("transition details");
+        assert_eq!(details.current_state.as_deref(), Some("beatSeq=1"));
+        assert_eq!(
+            details.allowed,
+            Some(vec!["1 (replay)".to_owned(), "2".to_owned()])
+        );
+        assert!(details.hint.is_none());
     }
 
     #[test]
