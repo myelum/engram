@@ -18,7 +18,7 @@ use crate::contract::{
 };
 use crate::core::heat::floor_to_minute_secs;
 use crate::core::matching::{MatchCandidate, rank_matches};
-use crate::core::task_brief::{pack_dirty_brief, pack_task_brief};
+use crate::core::task_brief::{RelaxedReads, pack_dirty_brief, pack_task_brief};
 use crate::source::commits::CommitWalk;
 use crate::source::dirty::{DirtyState, MAX_UNTRACKED};
 use crate::source::paths::language_for_path;
@@ -105,7 +105,7 @@ impl AppDispatcher {
     ) -> Result<String, DomainError> {
         let now_secs = self.clock.now_utc_secs();
         let (symbols, unread, loose_symbols) = self.task_symbols(&task, body, now_secs)?;
-        let (candidates, probes_skipped, loose_memories) =
+        let (candidates, probes_skipped, loose_search) =
             self.task_memories(&task, &symbols, now_secs)?;
         let ranked = rank_matches(candidates, &[]);
         let paths = hit_paths(&symbols);
@@ -118,7 +118,7 @@ impl AppDispatcher {
         let (quirks, quirks_error) = self.delivered_quirks(&paths)?;
         let data = TaskBriefData {
             task,
-            relaxed: loose_symbols || loose_memories,
+            relaxed: false, // The packer sets it.
             test: self.task_test(&symbols),
             symbols,
             memories: ranked.items,
@@ -130,7 +130,11 @@ impl AppDispatcher {
                 ..TaskBriefOmitted::default()
             },
         };
-        pack_task_brief(data, unread || probes_skipped || commits_cut, budget)
+        let reads = RelaxedReads {
+            symbols: loose_symbols,
+            search: loose_search,
+        };
+        pack_task_brief(data, unread || probes_skipped || commits_cut, reads, budget)
     }
 
     /// The verified symbol hits for the task text. The first flag is true when the code index was
@@ -174,7 +178,7 @@ impl AppDispatcher {
 
     /// What `match` says about each hit file, plus the top live search hits for the task text.
     /// Drafts, expired and superseded rows are out of both. The first flag is true when the shared
-    /// probe deadline skipped a check; the second when a search hit comes from a relaxed retry.
+    /// probe deadline skipped a check; the second when the search answered from its relaxed retry.
     fn task_memories(
         &mut self,
         task: &str,
@@ -197,7 +201,6 @@ impl AppDispatcher {
             .filter_map(|row| by_rev.get(&row.rev).copied())
             .filter(|m| dead_end_stands(m, &mut |ev| probes.evidence(ev)))
             .take(SEARCH_HITS);
-        let linked = candidates.len();
         for m in found {
             let status = m.predicate.as_ref().map(|p| probes.predicate(p));
             candidates.push(candidate(
@@ -207,8 +210,7 @@ impl AppDispatcher {
                 as_of_secs,
             ));
         }
-        let loose = searched.relaxed && candidates.len() > linked;
-        Ok((candidates, probes.skipped.get(), loose))
+        Ok((candidates, probes.skipped.get(), searched.relaxed))
     }
 
     /// The memories `match` may speak of: no drafts, expired or superseded rows.

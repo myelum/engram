@@ -394,7 +394,7 @@ fn v16_task_brief_says_when_matches_are_loose() {
     const NOTE: &str = "Includes loose matches: some results match only part of the task.";
     let seen = json!({"type": "memory.put", "id": "CI", "kind": "finding",
                       "text": "The dims are checked in CI."});
-    let p = Project::seeded(&[seen]);
+    let p = Project::seeded(std::slice::from_ref(&seen));
 
     // (task, symbol search retried, memory search retried)
     for (task, symbols, memories) in [
@@ -431,4 +431,38 @@ fn v16_task_brief_says_when_matches_are_loose() {
     );
     let brief = p.read(&["brief", "dims_are_fixed"]).json();
     assert!(brief["data"].get("relaxed").is_none(), "{brief}");
+
+    // A searched memory marks nothing unless it is on the page as a `search` row: not when the hit
+    // file already anchors it, and not when the row cap leaves it out.
+    let anchored = Project::seeded(&[]);
+    let put = "remember --kind finding --title CI --text dims --evidence tests/widget_dims.rs:4-7";
+    anchored.ok(&put.split(' ').collect::<Vec<_>>());
+    let mut rows = vec![seen];
+    rows.extend((0..8).map(|n| {
+        json!({"type": "memory.put", "id": format!("ROW-{n}"), "kind": "finding",
+               "text": format!("Row {n}."), "scopePaths": ["tests/widget_dims.rs"]})
+    }));
+    for (p, reason, count) in [
+        (anchored, "anchor", 1),
+        (Project::seeded(&rows), "scope", 8),
+    ] {
+        let found = p.request("memory_search", &json!({"query": "dims_are_fixed"}));
+        let data = &found.json()["data"];
+        assert_eq!(data["relaxed"], true, "{data}");
+        assert_eq!(data["items"].as_array().unwrap().len(), 1, "{data}");
+
+        // A capped page is `truncated` for good, so wait for the symbol hit, not a clean page.
+        let shown = |args: &[&str], mark: &str| {
+            let mut runs = (0..20).map(|_| p.ok(args).stdout);
+            runs.find(|out| out.contains(mark)).unwrap()
+        };
+        let page = shown(&["brief", "dims_are_fixed"], "\"symbols\":");
+        let brief: Value = serde_json::from_str(&page).unwrap();
+        let memories = brief["data"]["memories"].as_array().unwrap();
+        assert_eq!(memories.len(), count, "{brief}");
+        assert!(memories.iter().all(|m| m["reason"] == reason), "{brief}");
+        assert!(brief["data"].get("relaxed").is_none(), "{brief}");
+        let md = shown(&["brief", "dims_are_fixed", "--format", "md"], "## Symbols");
+        assert!(!md.contains(NOTE), "{md}");
+    }
 }

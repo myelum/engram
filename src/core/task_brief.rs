@@ -6,25 +6,40 @@ use std::fmt::Write as _;
 use serde_json::Value;
 
 use crate::contract::{
-    DirtyBriefData, DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ErrorDetails,
+    DirtyBriefData, DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ErrorDetails, MatchReason,
     TaskBriefData, WIRE_VERSION, encode_envelope_with_lf, fits,
 };
 
 /// Memories and symbols (task brief) or files (zero-arg brief) that budget trimming never drops.
 const KEPT_ROWS: usize = 3;
 
+/// Which reads behind a task brief answered from their relaxed retry.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RelaxedReads {
+    /// The symbol hits come from the retry.
+    pub symbols: bool,
+    /// The memory search hits come from the retry.
+    pub search: bool,
+}
+
 /// Encodes a task brief inside `budget`, dropping in order: bodies, graphs, commits (oldest first),
 /// machine quirks, memories past the third, symbols past the third. `omitted` records each drop but
 /// those of commits and quirks, which it has no field for. Fails with `budget_too_small` when what
 /// is left still does not fit. `truncated` is set for any omission, and when `incomplete` says a
-/// read stopped early and rows may be missing.
+/// read stopped early and rows may be missing. `relaxed` is set here, from `reads` and the rows
+/// still on the page.
 pub fn pack_task_brief(
     mut data: TaskBriefData,
     incomplete: bool,
+    reads: RelaxedReads,
     budget: EffectiveBudget,
 ) -> Result<String, DomainError> {
     let mut truncated = incomplete || !data.omitted.is_empty();
     loop {
+        // A row the file links too keeps that reason, so only `search` rows can be loose.
+        let mut shown = data.memories.iter();
+        data.relaxed =
+            reads.symbols || (reads.search && shown.any(|m| m.reason == MatchReason::Search));
         let env = EnvelopeOk {
             v: WIRE_VERSION,
             ok: true,
@@ -374,7 +389,7 @@ fn push_truncation(out: &mut String, omitted: &Value) {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{pack_dirty_brief, pack_task_brief, render_task_brief_markdown};
+    use super::{RelaxedReads, pack_dirty_brief, pack_task_brief, render_task_brief_markdown};
     use crate::contract::{
         BootHandoffHint, CommitFactItem, DirtyBriefData, DirtyFileItem, EffectiveBudget, ErrorCode,
         GraphNeighbor, HandoffTier, MatchItem, MatchReason, MemoryKind, PredicateStatus, QuirkItem,
@@ -442,7 +457,7 @@ mod tests {
         let mut seen = Vec::new();
         // Each round allows one byte less than the last page, forcing exactly the next drop.
         let floor = loop {
-            match pack_task_brief(brief(5, 5), false, budget) {
+            match pack_task_brief(brief(5, 5), false, RelaxedReads::default(), budget) {
                 Ok(page) => {
                     let env: Value = serde_json::from_str(&page).unwrap();
                     assert_eq!(env["truncated"], !seen.is_empty(), "{env}");
@@ -479,8 +494,26 @@ mod tests {
     }
 
     #[test]
+    fn a_search_row_the_budget_drops_takes_the_relaxed_mark_with_it() {
+        let mut data = brief(0, 4);
+        for linked in &mut data.memories[..3] {
+            linked.reason = MatchReason::Anchor;
+        }
+        let reads = RelaxedReads {
+            symbols: false,
+            search: true,
+        };
+        let full = pack_task_brief(data.clone(), false, reads, ROOMY).unwrap();
+        assert!(full.contains("\"relaxed\":true"), "{full}");
+        let bytes = full.len() - 1;
+        let tight = EffectiveBudget { bytes, ..ROOMY };
+        let cut = pack_task_brief(data, false, reads, tight).unwrap();
+        assert!(!cut.contains("\"relaxed\""), "{cut}");
+    }
+
+    #[test]
     fn an_incomplete_read_marks_the_page_truncated() {
-        let page = pack_task_brief(brief(1, 1), true, ROOMY).unwrap();
+        let page = pack_task_brief(brief(1, 1), true, RelaxedReads::default(), ROOMY).unwrap();
         let env: Value = serde_json::from_str(&page).unwrap();
         assert_eq!(env["truncated"], true);
         assert!(env["data"].get("omitted").is_none(), "{env}");
@@ -488,7 +521,7 @@ mod tests {
 
     /// The Markdown of a page packed by the real packer, so field names cannot drift.
     fn markdown(data: TaskBriefData, incomplete: bool) -> String {
-        let page = pack_task_brief(data, incomplete, ROOMY).unwrap();
+        let page = pack_task_brief(data, incomplete, RelaxedReads::default(), ROOMY).unwrap();
         render_task_brief_markdown(&serde_json::from_str(&page).unwrap())
     }
 

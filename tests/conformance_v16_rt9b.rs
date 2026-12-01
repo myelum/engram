@@ -208,7 +208,8 @@ fn packed(budget_bytes: usize) -> Value {
         tokens: 32_768,
         bytes: budget_bytes,
     };
-    serde_json::from_str(&pack_task_brief(data, false, budget).unwrap()).unwrap()
+    serde_json::from_str(&pack_task_brief(data, false, Default::default(), budget).unwrap())
+        .unwrap()
 }
 
 #[test]
