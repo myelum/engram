@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
 
-use crate::contract::MemoryKind;
+use crate::contract::{MemoryKind, MemoryOutcome};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub(super) enum CliMemoryKind {
@@ -66,23 +66,23 @@ pub(super) enum CliInspectView {
 #[derive(Debug, Args)]
 pub(super) struct CliRememberArgs {
     /// Memory category (`finding`, `decision`, `invariant`, `blocker`, `file`, or `dead-end`;
-    /// `dead-end` needs `--evidence`).
-    #[arg(long)]
-    pub(super) kind: CliMemoryKind,
+    /// `dead-end` needs `--evidence` or `--anchor`).
+    #[arg(long, required_unless_present = "outcome")]
+    pub(super) kind: Option<CliMemoryKind>,
     /// Short summary title (<= 160 bytes).
-    #[arg(long)]
-    pub(super) title: String,
+    #[arg(long, required_unless_present = "outcome")]
+    pub(super) title: Option<String>,
     /// Memory body text (<= 4096 bytes combined; mutually exclusive with --text-file).
     #[arg(
         long,
-        required_unless_present = "text_file",
+        required_unless_present_any = ["text_file", "outcome"],
         conflicts_with = "text_file"
     )]
     pub(super) text: Option<String>,
     /// Read memory body text from a UTF-8 file (<= 4096 bytes before secret screening).
     #[arg(
         long = "text-file",
-        required_unless_present = "text",
+        required_unless_present_any = ["text", "outcome"],
         conflicts_with = "text"
     )]
     pub(super) text_file: Option<PathBuf>,
@@ -113,6 +113,26 @@ pub(super) struct CliRememberArgs {
     /// Optional commit summary message (defaults to `remember <ID>: <TITLE>`).
     #[arg(short = 'm', long)]
     pub(super) message: Option<String>,
+    /// Session label stored with the memory (defaults to env `ENGRAM_SESSION`).
+    #[arg(long)]
+    pub(super) session: Option<String>,
+    /// Record `used`, `ignored` or `contradicted` on the memory named by `--id`.
+    #[arg(
+        long,
+        value_parser = MemoryOutcome::parse_str,
+        requires = "id",
+        conflicts_with_all = [
+            "kind", "title", "text", "text_file", "story", "pin", "scope", "tags", "evidence",
+            "anchor", "predicate", "session",
+        ]
+    )]
+    pub(super) outcome: Option<MemoryOutcome>,
+    /// Make a symbol span the primary evidence: `PATH#SYMBOL[@LINE]`.
+    #[arg(long)]
+    pub(super) anchor: Option<String>,
+    /// Invariant check: `TYPE:PATH[#SYMBOL]` or `literal_absent:PATH=LITERAL`.
+    #[arg(long)]
+    pub(super) predicate: Option<String>,
 }
 
 #[derive(Debug, Args)]
