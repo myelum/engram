@@ -127,12 +127,10 @@ fn v16_admin_policy_set_refuses_non_tty() {
         resp["error"]["message"], "review is not available in this build",
         "{resp}"
     );
+    // capture is implemented (RT9a) and runs on the agent channel, so no confirmation gate.
     let (resp, code) = run_cli(&root, &data, &["admin", "capture", "--commits", "1"]);
-    assert_eq!(code, ErrorCode::InvalidInput.exit_code() as i32, "{resp}");
-    assert_eq!(
-        resp["error"]["message"], "capture is not available in this build",
-        "{resp}"
-    );
+    assert_eq!(code, 0, "{resp}");
+    assert_eq!(resp["ok"], true, "{resp}");
 
     // capture with neither commits nor test flags fails validation, not confirmation.
     let (resp, code) = run_cli(&root, &data, &["admin", "capture"]);
