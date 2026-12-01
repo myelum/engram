@@ -2,49 +2,41 @@
 
 One page that explains Engram to a developer who has never heard of it, and proves it with data.
 
-## The idea: an engraved ledger
+## The idea: a seal over the bytes
 
-Engram verifies by bytes: same content, same hash. The site makes that visible.
+Engram verifies by bytes: same content, same hash. The page makes that visible.
 
-- **The figure.** A guilloché rosette (the engraved security pattern on banknotes) drawn
-  deterministically from a hash. The hero figure is drawn from the live ledger HEAD.
-- **The tile.** A 64 × 64 square of 4,096 dots: one default boot packet. It is the unit for every
-  token comparison on the page.
-- **Heat.** Colour means one thing: how recently a memory was touched. Orange is hot, blue is
-  cold.
+- **The seal.** A guilloché figure (the engraved security pattern on banknotes) drawn from a git
+  blob hash. In the hero it is drawn from the demo file the reader can edit: change one byte and
+  the figure morphs and its rim breaks, while the check turns to "needs a rerun".
+- **One accent.** Orange marks Engram and what is current. Baselines stay neutral.
+- **Plain claims.** Every chart says what to take from it. Losses sit next to wins.
 
-One persistent WebGL stage sits behind the page. Particles move between formations as the reader
-scrolls. The camera zooms and flies; text and charts stay calm and sharp.
+## Page order
 
-## Story order
+| Section | Job |
+| --- | --- |
+| Hero | Headline, the seal, the editable demo file and its verdict |
+| Figures | Three headline numbers against starting from scratch |
+| `#how` | A handoff in four steps, each with its seal |
+| `#results` | Task and model filters, the picked model's three answers and two charts, table, earlier releases, speed, losses, method |
+| `#trust` | Three guarantees and "How long a note can stay in the briefing" |
+| `#install` | Four commands, harnesses, what is new |
+| Footer | One engraved band per release |
 
-| # | id | Headline | Stage |
-| --- | --- | --- | --- |
-| 0 | `top` | Pick up where the last agent stopped. | HEAD figure, engraved on load; scroll dives in |
-| 1 | `amnesia` | Every new session starts by reading. | 1 → 11 → 107 tiles, then one lit tile |
-| 2 | `ledger` | Nothing it learns is erased. | Fly through snapshot figures A, B, C, R |
-| 3 | `engrave` | Change one character. | Figure from the SHA-256 of an editable sentence |
-| 4 | `heat` | Memories cool. Rules don’t. | Dial of rings; scroll is time, or set the day by slider |
-| 5 | `handoff` | The next session reads one packet. | One tile, filled by packet parts |
-| 6 | `trust` | It would rather say less than guess. | Syntax tree; change one byte, re-index |
-| 7 | `leases` | A dead agent can’t overwrite a live one. | Lease orbit with fences |
-| 8 | `evidence` | Measured, then graded. | Quiet field behind opaque charts |
-| 9 | `releases` | Each release engraved one more band. | One disc per release (see Releases) and one empty ring |
-| 10 | `start` | Give the next session a memory. | HEAD figure returns |
+The words are static HTML in `index.html`. Scripts draw the seals, the editor and the benchmark
+panels.
 
 ## Releases
 
-- Releasing means editing `RELEASES` and `PLANNED` in `lib/content.ts`, nothing else.
-- `lib/release-columns.ts` derives the row: up to six shipped columns plus the planned one. Past
-  six, the older releases fold into the first column and the newest five keep their own.
-- Each major starts a new disc; each release in it adds one band. A major with more than six
-  shares the same outer edge, so its bands get thinner.
-- The older column shows one small disc per folded major, as its last folded release left it.
-- Stacked, the older releases are one closed disclosure above the newest.
+- Add a release to `RELEASES` in `lib/content.ts`: the footer disc gains a band.
+- Update the footer line and the "New in" list in `index.html` by hand.
+- A new benchmark round: regenerate its data (see below), add its models and previous version to
+  `lib/rounds.ts`, then fix the headline figures and bullets that `page.test.ts` rejects.
 
 ## Type
 
-- Display: Newsreader, weight 300, optical size 72. Headlines and large numbers.
+- Display: Newsreader, weight 300. Headlines and large numbers.
 - Text and UI: Geist.
 - Hashes, commands and code only: Geist Mono. Never for decorative labels.
 - No all-caps labels, no eyebrow lines above headings, no arrows on buttons.
@@ -52,50 +44,63 @@ scrolls. The camera zooms and flies; text and charts stay calm and sharp.
 ## Colour
 
 Dark is deep navy with ivory ink. Light is cool white paper with navy ink. All colour is OKLCH
-tokens in `styles/tokens.css`. Heat ramp `--heat-0` (blue) through violet to `--heat-5` (orange),
-with no green in it. `--accent` is `--heat-5`. `--ok` and `--fail` appear only with a glyph and a
-word; `--ok` is the one green. `index.html`, `hooks/useTheme.ts` and `public/favicon.svg` repeat
-the ground and ramp as hex.
+tokens in `styles/tokens.css`; the dark values sit on `:root`, the light ones under the system
+preference and under `data-theme="light"`. The header button stores a choice under `engram-theme`,
+and `public/theme-init.js` applies it before first paint. `index.html`, `theme.ts` and
+`public/favicon.svg` repeat the ground as hex.
 
 ## Motion
 
-- One orchestrated load moment: the figure is engraved while the headline rises.
-- Scroll drives time and camera. Native scroll; no hijacking.
-- Headlines reveal once. Cards and paragraphs do not fade up.
+- On load the hero seal is engraved. Its layers then turn slowly and lean towards a mouse.
+- After 4.2 s the demo file changes once, unless the reader has already touched it.
+- Each other block plays once, when first seen: counted numbers, engraved step seals, token
+  squares, release bars, the briefing bars and the footer disc.
 - Nothing flashes. Large areas never switch quickly between bright and dark.
-- `prefers-reduced-motion`: formations snap, each scene holds one camera pose (`rest` in
-  `stage/scenes.ts`), no load animation. Scroll still changes what is shown.
+- `prefers-reduced-motion`: everything is drawn at rest, and the demo waits for the reader.
 
 ## Data
 
-- Every number comes from `lib/benchmark-data.ts`, `lib/coding-benchmark-data.ts`,
-  `lib/release-benchmark-data.ts` (checked against the report by its test) or `/api/overview`.
-- Token comparisons use tiles (1 dot = 1 token), zero-based, equal widths.
-- Tokens (log scale) against wall time is a scatter, one point per model and arm. Shape encodes
-  the model (circle DeepSeek, square Qwen), fill the arm: Engram versions are an ordinal orange
-  ramp, baselines neutral. Direct labels; the legend maps the short ones. Each model has its own
-  Pareto frontier (long dashes DeepSeek, dots Qwen). Failed runs get a dashed ring and `✕ n/m`.
-- Pass counts show `✓` / `✕` and a number.
-- Where Engram does not win is stated next to the wins, in the same type size.
-- Every chart has a table.
+- The current round is `lib/round16-data.ts`, medians only, generated from the benchmark's
+  `runs.jsonl`: `bun scripts/bench-data.ts <runs.jsonl>`. No session data reaches the site.
+- The round before is `lib/release-benchmark-data.ts` (checked against the report by its test);
+  the earlier setup is `lib/benchmark-data.ts`. `lib/rounds.ts` joins the two rounds.
+- Numbers written into `index.html` are checked against the data by `page.test.ts`; the briefing
+  times come from `lib/heat-model.ts`. The answers and most losses are written from the data
+  (`results/reading.ts`), so they cannot drift.
+- Rounds never mix: each model is compared only with its own runs, in its own round.
+- A task's baseline is a fresh start; for Hand over it is the notes file the first agent leaves.
+- Medians include failed and timed-out runs. A round that is still running says how far it is.
+- Say what a median hides: a model that read more, a setup that passed more, a baseline whose
+  typical run hit the time limit.
 
-## Stage code
+## Charts
 
-| File | Job |
+- Everything under the filters is about one model and one task. Models never share a chart.
+- Each model button carries its number: tokens read with engram against its own baseline.
+- Three answers come first, in plain words: tokens read, time taken, runs passed. Green is
+  better and amber worse; the words "less" and "more" say it too.
+- Then two charts with the same rows and the same rule: 20 squares are the baseline, fewer is
+  better. One counts tokens, one counts time. Side by side, their rows stay level.
+- A median at the time limit says so. Every setup shows its runs and how many passed.
+- Every chart states its values as text, and a table holds all models of the task.
+
+## Code
+
+| Path | Job |
 | --- | --- |
-| `stage/stage.ts` | Renderer, frame loop, sizing |
-| `stage/timeline.ts` | Which scene is shown; binds and tweens formations |
-| `stage/viewpoint.ts` | Camera pose, parallax, fog, labels in space |
-| `stage/props.ts` | Engraved line work and token tiles |
-| `stage/scenes.ts` | Per scene: camera pose and formation. Start here to change a chapter |
-| `stage/availability.ts` | Records that WebGL failed, so chapters draw stills |
+| `main.ts` | Wires everything; redraws on theme and width changes |
+| `hero/` | The seal in the hero, the editor and its git blob hash |
+| `seal/figure.ts` | Draws a figure from a hash: layers, rim, small seals, release disc |
+| `results/` | Filters, answers, token and time squares, table and release bars |
+| `scripts/bench-data.ts` | Reduces the benchmark's runs to the medians the page ships |
+| `motion.ts` | Play-once-on-view and tweening |
+| `styles/` | Tokens first, then one file per part; `responsive.css` last |
 
 ## Floor
 
-- 390 px to 1920 px, both themes, keyboard only, 200 % zoom (short windows flow as a document).
-- WebGL missing: still SVG figures, tiles and a packet bar; all content stays readable.
-- Stacked layout (below 900 px): each release carries its own SVG figure.
-- CSP is `script-src 'self'`: no inline scripts, no CDN.
+- 320 px to 1920 px, both themes, keyboard only, 200 % zoom.
+- Only 2D canvas and SVG: no WebGL.
+- CSP is `script-src 'self'`: no inline scripts, no CDN. Fonts are bundled.
 
 ## Deploy warning
 

@@ -1,140 +1,88 @@
-/* Engraved ledger: navy ground, ivory ink, heat from orange (hot) through violet to blue (cold). */
+/* Colour, type and theme tokens. */
+
 :root {
+  --bg: oklch(0.19 0.06 266);
+  --bg-deep: oklch(0.155 0.052 266);
+  --surface: oklch(0.23 0.066 266);
+  --line: oklch(0.35 0.072 266);
+  --text: oklch(0.95 0.018 85);
+  --soft: oklch(0.84 0.028 272);
+  --muted: oklch(0.73 0.045 270);
+  --ok: oklch(0.8 0.13 165);
+  --warn: oklch(0.8 0.15 66);
+  --context: oklch(0.55 0.055 268);
+  --button: oklch(0.95 0.018 85);
+  --on-button: oklch(0.19 0.055 266);
   --heat-0: oklch(0.62 0.11 262);
   --heat-1: oklch(0.7 0.12 292);
   --heat-2: oklch(0.78 0.085 335);
   --heat-3: oklch(0.85 0.11 82);
   --heat-4: oklch(0.78 0.16 62);
   --heat-5: oklch(0.71 0.19 44);
-  --bg: oklch(0.19 0.06 266);
-  --bg-deep: oklch(0.155 0.052 266);
-  --surface: oklch(0.23 0.066 266);
-  --surface-2: oklch(0.27 0.07 266);
-  --glass: oklch(0.21 0.064 266 / 0.72);
-  --line: oklch(0.35 0.072 266);
-  --line-strong: oklch(0.5 0.08 266);
-  --text: oklch(0.95 0.018 85);
-  --text-soft: oklch(0.84 0.028 272);
-  --text-muted: oklch(0.73 0.045 270);
-  --ink-3d: oklch(0.93 0.025 85);
-  --accent: var(--heat-5);
-  --button: var(--text);
-  --button-text: oklch(0.19 0.055 266);
-  --focus: var(--heat-3);
-  --ok: oklch(0.8 0.13 165);
-  --fail: oklch(0.69 0.19 14);
-  --series-v14: var(--heat-5);
-  --series-v13: oklch(0.64 0.14 46);
-  --series-v10: oklch(0.57 0.09 52);
-  --series-handoff: oklch(0.87 0.025 272);
-  --series-scratch: oklch(0.62 0.06 268);
-  --shadow: 0 24px 60px -24px oklch(0.06 0.03 266 / 0.8);
+  --halo: oklch(0.5 0.14 40 / 0.2);
+  --seal-mode: lighter;
+  --seal-alpha: 0.78;
+  --mark-us: oklch(0.665 0.18 44);
+  --mark-prev: oklch(0.665 0.16 305);
+  --mark-ctx: oklch(0.54 0.03 268);
+  --display: "Newsreader Variable", "Iowan Old Style", Georgia, serif;
+  --sans: "Geist Variable", system-ui, sans-serif;
+  --mono: "Geist Mono Variable", ui-monospace, "Cascadia Mono", monospace;
   color-scheme: dark;
-
-  --font-display: "Newsreader Variable", "Iowan Old Style", Georgia, serif;
-  --font-text: "Geist Variable", system-ui, sans-serif;
-  --font-mono: "Geist Mono Variable", ui-monospace, monospace;
-
-  --fs-xs: 0.75rem;
-  --fs-s: 0.875rem;
-  --fs-m: 1rem;
-  --fs-l: 1.1875rem;
-  --fs-xl: 1.5rem;
-  --fs-2xl: clamp(1.75rem, 2.6vw, 2.25rem);
-  --fs-h2: clamp(2.5rem, 5.6vw, 5.5rem);
-  --fs-hero: clamp(3.25rem, 8.2vw, 8.25rem);
-  --fs-stat: clamp(3.25rem, 6.4vw, 6.5rem);
-
-  --space-1: 0.25rem;
-  --space-2: 0.5rem;
-  --space-3: 0.75rem;
-  --space-4: 1rem;
-  --space-5: 1.5rem;
-  --space-6: 2rem;
-  --space-7: 3rem;
-  --space-8: 4rem;
-  --space-9: 6rem;
-  --space-10: 9rem;
-  --gutter: clamp(1.25rem, 5vw, 5.5rem);
-  --measure: 34rem;
-  --page: 84rem;
-
-  --radius-s: 0.25rem;
-  --radius-m: 0.625rem;
-  --radius-l: 1.125rem;
-
-  --ease: cubic-bezier(0.2, 0.7, 0.15, 1);
-  --fast: 160ms;
-  --slow: 700ms;
-
-  --z-stage: 0;
-  --z-page: 1;
-  --z-nav: 20;
 }
-
-/* Ledger paper: cool white stock, navy ink. */
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
-    --heat-0: oklch(0.5 0.13 262);
-    --heat-1: oklch(0.5 0.15 295);
-    --heat-2: oklch(0.52 0.13 345);
-    --heat-3: oklch(0.52 0.11 72);
-    --heat-4: oklch(0.6 0.15 55);
-    --heat-5: oklch(0.58 0.19 40);
     --bg: oklch(0.968 0.008 268);
     --bg-deep: oklch(0.94 0.014 268);
     --surface: oklch(0.99 0.003 268);
-    --surface-2: oklch(0.94 0.014 268);
-    --glass: oklch(0.977 0.006 268 / 0.78);
     --line: oklch(0.86 0.025 268);
-    --line-strong: oklch(0.68 0.048 268);
     --text: oklch(0.24 0.08 266);
-    --text-soft: oklch(0.38 0.072 266);
-    --text-muted: oklch(0.49 0.06 266);
-    --ink-3d: oklch(0.33 0.09 266);
+    --soft: oklch(0.38 0.072 266);
+    --muted: oklch(0.49 0.06 266);
+    --ok: oklch(0.48 0.1 165);
+    --warn: oklch(0.55 0.15 50);
+    --context: oklch(0.66 0.04 268);
     --button: oklch(0.28 0.09 266);
-    --button-text: oklch(0.97 0.01 85);
-    --focus: var(--heat-5);
-    --ok: oklch(0.5 0.1 165);
-    --fail: oklch(0.52 0.2 16);
-    --series-v14: oklch(0.5 0.17 38);
-    --series-v13: oklch(0.58 0.155 46);
-    --series-v10: oklch(0.665 0.125 56);
-    --series-handoff: oklch(0.38 0.085 266);
-    --series-scratch: oklch(0.6 0.055 268);
-    --shadow: 0 24px 60px -28px oklch(0.3 0.09 266 / 0.25);
+    --on-button: oklch(0.97 0.01 85);
+    --heat-0: oklch(0.5 0.13 262);
+    --heat-1: oklch(0.5 0.15 295);
+    --heat-2: oklch(0.52 0.13 345);
+    --heat-3: oklch(0.55 0.11 72);
+    --heat-4: oklch(0.6 0.15 55);
+    --heat-5: oklch(0.58 0.19 40);
+    --halo: oklch(0.8 0.1 60 / 0.28);
+    --seal-mode: source-over;
+    --seal-alpha: 0.72;
+    --mark-us: oklch(0.58 0.19 40);
+    --mark-prev: oklch(0.5 0.15 295);
+    --mark-ctx: oklch(0.61 0.045 268);
     color-scheme: light;
   }
 }
-
 :root[data-theme="light"] {
-  --heat-0: oklch(0.5 0.13 262);
-  --heat-1: oklch(0.5 0.15 295);
-  --heat-2: oklch(0.52 0.13 345);
-  --heat-3: oklch(0.52 0.11 72);
-  --heat-4: oklch(0.6 0.15 55);
-  --heat-5: oklch(0.58 0.19 40);
   --bg: oklch(0.968 0.008 268);
   --bg-deep: oklch(0.94 0.014 268);
   --surface: oklch(0.99 0.003 268);
-  --surface-2: oklch(0.94 0.014 268);
-  --glass: oklch(0.977 0.006 268 / 0.78);
   --line: oklch(0.86 0.025 268);
-  --line-strong: oklch(0.68 0.048 268);
   --text: oklch(0.24 0.08 266);
-  --text-soft: oklch(0.38 0.072 266);
-  --text-muted: oklch(0.49 0.06 266);
-  --ink-3d: oklch(0.33 0.09 266);
+  --soft: oklch(0.38 0.072 266);
+  --muted: oklch(0.49 0.06 266);
+  --ok: oklch(0.48 0.1 165);
+  --warn: oklch(0.55 0.15 50);
+  --context: oklch(0.66 0.04 268);
   --button: oklch(0.28 0.09 266);
-  --button-text: oklch(0.97 0.01 85);
-  --focus: var(--heat-5);
-  --ok: oklch(0.5 0.1 165);
-  --fail: oklch(0.52 0.2 16);
-  --series-v14: oklch(0.5 0.17 38);
-  --series-v13: oklch(0.58 0.155 46);
-  --series-v10: oklch(0.665 0.125 56);
-  --series-handoff: oklch(0.38 0.085 266);
-  --series-scratch: oklch(0.6 0.055 268);
-  --shadow: 0 24px 60px -28px oklch(0.3 0.09 266 / 0.25);
+  --on-button: oklch(0.97 0.01 85);
+  --heat-0: oklch(0.5 0.13 262);
+  --heat-1: oklch(0.5 0.15 295);
+  --heat-2: oklch(0.52 0.13 345);
+  --heat-3: oklch(0.55 0.11 72);
+  --heat-4: oklch(0.6 0.15 55);
+  --heat-5: oklch(0.58 0.19 40);
+  --halo: oklch(0.8 0.1 60 / 0.28);
+  --seal-mode: source-over;
+  --seal-alpha: 0.72;
+  --mark-us: oklch(0.58 0.19 40);
+  --mark-prev: oklch(0.5 0.15 295);
+  --mark-ctx: oklch(0.61 0.045 268);
   color-scheme: light;
 }

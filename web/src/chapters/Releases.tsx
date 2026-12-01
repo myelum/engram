@@ -1,4 +1,4 @@
-/** The release row: older releases folded, the newest in a column each, then what comes next. */
+/** The release row: older releases folded, the newest in a column each, then what comes next if announced. */
 
 import { type CSSProperties, useId } from "react";
 import { Heading } from "../components/Heading.tsx";

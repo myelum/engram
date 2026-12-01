@@ -180,7 +180,9 @@ export function releaseFormation(count: number, aspect: number, row = RELEASE_RO
     });
   }
   const last = row.length - 1;
-  const x = columnOffsets(row.length, aspect)[last] ?? 0;
-  plannedRing(formation, last * share, [x, 0, 0], discRadius(aspect) * 0.97);
+  if (row[last]?.kind === "planned") {
+    const x = columnOffsets(row.length, aspect)[last] ?? 0;
+    plannedRing(formation, last * share, [x, 0, 0], discRadius(aspect) * 0.97);
+  }
   return formation;
 }

@@ -1,0 +1,290 @@
+/* Hero: headline, seal, verdict, editor and the three headline numbers. */
+
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+  grid-template-areas: "pitch stage" "editor stage";
+  grid-template-rows: auto 1fr;
+  column-gap: 56px;
+  row-gap: 28px;
+  padding-block: 8px 56px;
+}
+.pitch {
+  grid-area: pitch;
+  padding-top: 28px;
+  min-width: 0;
+}
+.lede {
+  margin-top: 18px;
+  font-size: 1.12rem;
+  color: var(--soft);
+  max-width: 50ch;
+}
+.stage {
+  grid-area: stage;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+/* clip: a rotating square canvas would otherwise widen the page on a phone */
+.seal {
+  position: relative;
+  width: min(100%, 540px, max(300px, 62vh));
+  aspect-ratio: 1;
+  overflow: clip;
+  --px: 0;
+  --py: 0;
+}
+.halo {
+  position: absolute;
+  inset: 4%;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, var(--halo), transparent);
+}
+.layer {
+  position: absolute;
+  inset: 0;
+  translate: calc(var(--px) * var(--depth, 0) * 1px) calc(var(--py) * var(--depth, 0) * 1px);
+  transition: translate 0.45s ease-out;
+}
+.layer canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .layer[style*="--dur"] canvas {
+    animation: spin var(--dur) linear infinite;
+    animation-direction: var(--dir, normal);
+  }
+}
+@keyframes spin {
+  to {
+    rotate: 1turn;
+  }
+}
+.hash {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 10px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.hash code {
+  color: var(--heat-3);
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.verdict {
+  width: 100%;
+  max-width: 560px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 14px 18px;
+  align-items: start;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.v-title {
+  font: 400 1.55rem / 1.15 var(--display);
+  text-wrap: balance;
+}
+.v-title::before {
+  content: "✓";
+  color: var(--ok);
+  margin-right: 0.4em;
+  font-family: var(--sans);
+  font-weight: 600;
+}
+.verdict[data-state="stale"] .v-title::before {
+  content: "↻";
+  color: var(--warn);
+}
+.v-body {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+.btn {
+  font: 600 0.92rem var(--sans);
+  padding: 11px 17px;
+  border-radius: 8px;
+  border: 1px solid var(--button);
+  background: var(--button);
+  color: var(--on-button);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn:hover {
+  filter: brightness(1.08);
+}
+.compare {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+}
+.compare figure {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.35;
+  color: var(--muted);
+}
+.compare canvas,
+.pair canvas {
+  width: 56px;
+  height: 56px;
+}
+.compare code {
+  display: block;
+  color: var(--text);
+  font-size: 0.82rem;
+}
+.eq {
+  font: 300 2rem / 1 var(--display);
+  color: var(--ok);
+}
+.verdict[data-state="stale"] .eq {
+  color: var(--warn);
+}
+.verdict[data-state="stale"] #h-now {
+  color: var(--warn);
+}
+
+.editor-card {
+  grid-area: editor;
+  align-self: start;
+  min-width: 0;
+  background: var(--bg-deep);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.card-head,
+.says {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 14px;
+  padding: 10px 16px;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+.card-head {
+  border-bottom: 1px solid var(--line);
+}
+.card-head code {
+  color: var(--text);
+  font-size: 0.78rem;
+}
+.editor {
+  position: relative;
+}
+.editor pre,
+.editor textarea {
+  margin: 0;
+  padding: 14px 16px;
+  font: 400 12.5px / 1.7 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  tab-size: 4;
+  letter-spacing: 0;
+  font-variant-ligatures: none;
+}
+.editor pre {
+  color: var(--text);
+}
+.editor textarea {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  resize: none;
+  border: 0;
+  overflow: hidden;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--text);
+}
+.editor textarea:focus-visible {
+  outline: 2px solid var(--heat-3);
+  outline-offset: -2px;
+}
+.editor i {
+  font-style: normal;
+}
+.editor .c {
+  color: var(--muted);
+}
+.editor .k {
+  color: var(--heat-1);
+}
+.editor .t {
+  color: var(--heat-3);
+}
+.editor .n {
+  color: var(--heat-4);
+}
+.editor .s {
+  color: var(--ok);
+}
+.editor mark {
+  background: color-mix(in oklab, var(--warn) 24%, transparent);
+  color: inherit;
+  border-radius: 3px;
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--warn) 24%, transparent);
+}
+.says {
+  border-top: 1px solid var(--line);
+  display: block;
+}
+.says code {
+  display: block;
+  margin-top: 3px;
+  font-size: 0.76rem;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.says[data-state="stale"] code {
+  color: var(--warn);
+}
+
+.figures {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+  margin: 0;
+  padding-block: 34px 0;
+  border-top: 1px solid var(--line);
+}
+.figures div {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.figures dt {
+  order: 2;
+  color: var(--soft);
+  max-width: 24ch;
+}
+.figures dd {
+  order: 1;
+  margin: 0;
+  font: 300 clamp(3.2rem, 7.4vw, 6rem) / 1 var(--display);
+  font-variant-numeric: lining-nums;
+}
+.note {
+  margin-top: 18px;
+  padding-bottom: 40px;
+  font-size: 0.84rem;
+  color: var(--muted);
+  max-width: 80ch;
+}

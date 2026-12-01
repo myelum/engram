@@ -2,7 +2,9 @@
 
 import { describe, expect, it } from "bun:test";
 import { type Layer, layerPoint, type Point3, RIM_RADIUS } from "../../lib/guilloche.ts";
-import { releaseFigure } from "./plates.ts";
+import { releaseColumns } from "../../lib/release-columns.ts";
+import { type Formation, INK } from "../formation.ts";
+import { releaseFigure, releaseFormation } from "./plates.ts";
 
 /** Outer edge of the sixth band as first drawn; no disc may reach further. */
 const OUTER_EDGE = 0.955;
@@ -68,5 +70,22 @@ describe("band growth", () => {
     const steps = outer.slice(1).map((far, i) => far - (outer[i] ?? 0));
     expect(Math.min(...steps)).toBeGreaterThan(0.1);
     expect(Math.max(...steps) / Math.min(...steps)).toBeLessThan(1.35);
+  });
+});
+
+/** Particles drawn in plain ink: only the planned release's dashed ring uses it. */
+const ringDots = ({ tint, count }: Formation): number =>
+  Array.from({ length: count }, (_, i) => i).filter(
+    (i) => tint[i * 3 + 1] === INK.ink && (tint[i * 3 + 2] ?? 0) > 0,
+  ).length;
+
+describe("planned ring", () => {
+  const releases = ["1.0", "1.1"].map((version) => ({ version, title: version, detail: "" }));
+  const dots = (row: ReturnType<typeof releaseColumns>) =>
+    ringDots(releaseFormation(8000, 1.6, row));
+
+  it("is drawn for an announced release and left out otherwise", () => {
+    expect(dots(releaseColumns(releases, { version: "1.2", items: [] }))).toBeGreaterThan(0);
+    expect(dots(releaseColumns(releases, undefined))).toBe(0);
   });
 });

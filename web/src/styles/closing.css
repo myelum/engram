@@ -1,260 +1,211 @@
-/* The closing chapters: the row of releases and the quick start. */
-.releases {
-  min-height: 100svh;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: var(--space-5);
-  padding-block: 7rem var(--space-7);
-  overflow: clip;
-}
-.releases header {
-  padding-inline: var(--gutter);
-  text-align: center;
-}
-.releases h2.display {
-  font-size: clamp(2.25rem, 4.4vw, 4.25rem);
-}
-.release-row {
+/* Trust cards, the briefing chart and the install block. */
+
+.trust {
   display: grid;
-  /* One column per entry of the column model, which uses the same width on the stage. */
-  grid-auto-flow: column;
-  grid-auto-columns: 13.8vw;
-  justify-content: center;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 30px 40px;
 }
-@media (min-width: 900px) and (max-width: 1280px) {
-  .release-row > li {
-    padding-inline: var(--space-2);
-  }
+.trust div {
+  min-width: 0;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
 }
-.release-slot {
-  flex: none;
-  /* A figure is about 12vw across: 13.8vw columns, `discRadius` 0.43 of one. */
-  height: 14vw;
+.trust h3 {
+  font: 400 1.45rem / 1.2 var(--display);
 }
-:root[data-stage="off"] .release-slot {
-  display: none;
+.trust p {
+  margin-top: 8px;
+  color: var(--muted);
 }
-.release-row > li {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: 0 var(--space-4);
-  border-inline-start: 1px solid var(--line);
+.trust .fact {
+  margin-top: 10px;
+  font: 400 0.78rem var(--mono);
+  color: var(--heat-3);
 }
-.release-row h3 {
-  font-size: var(--fs-m);
+.local {
+  margin-top: 38px;
+  font: 300 clamp(1.5rem, 2.6vw, 2rem) / 1.3 var(--display);
+  max-width: 40ch;
+  color: var(--soft);
 }
-.release-row p,
-.release-row ul {
-  font-size: var(--fs-s);
-  color: var(--text-muted);
+
+.install {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 40px;
 }
-.release-row .release-version {
-  font-size: 3rem;
+.install > * {
+  min-width: 0;
+}
+.cmds {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+.cmds li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 12px;
+  background: var(--bg-deep);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 10px 10px 14px;
+}
+.cmds code {
+  font-size: 0.86rem;
+  overflow-wrap: anywhere;
+}
+.cmds small {
+  grid-column: 1;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.copy {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  font: 500 0.8rem var(--sans);
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: transparent;
   color: var(--text);
+  cursor: pointer;
 }
-.release-next .release-version,
-.release-next h3 {
-  color: var(--text-muted);
+.aside h3 {
+  margin-bottom: 8px;
 }
-.release-next li {
-  padding: var(--space-1) 0;
+.aside ul:not(.chips) {
+  margin: 0 0 24px;
+  padding-left: 18px;
+  color: var(--muted);
 }
-/* A range is longer than a version: smaller type in the same line box. */
-.release-row .release-range {
-  font-size: min(3rem, 3.2vw);
-  line-height: 2.94rem;
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 24px;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 0.86rem;
+}
+.shelf {
+  margin-top: 38px;
+  --cols: minmax(0, 264px) minmax(0, 1fr) 88px;
+}
+.shelf .legend {
+  margin: -4px 0 10px;
+}
+.shelf .legend .k-in {
+  height: 8px;
+  background: var(--mark-us);
+}
+.shelf .legend .k-out {
+  width: 20px;
+  height: 2px;
+  border-radius: 0;
+  background: repeating-linear-gradient(90deg, var(--context) 0 4px, transparent 4px 8px);
+}
+.shelf ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.shelf ol li {
+  display: grid;
+  grid-template-columns: var(--cols);
+  column-gap: 18px;
+  align-items: center;
+  border-top: 1px solid var(--line);
+}
+.shelf p b {
+  display: block;
+  font-weight: 500;
+}
+.shelf p span {
+  display: block;
+  font-size: 0.8rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.shelf ol p {
+  margin: 0;
+  padding: 9px 0;
+  min-width: 0;
+  line-height: 1.35;
+}
+.shelf ol i {
+  position: relative;
+  align-self: stretch;
+  min-height: 22px;
+  background:
+    linear-gradient(var(--line), var(--line)) 33.8% 0 / 1px 100% no-repeat,
+    linear-gradient(var(--line), var(--line)) 67.6% 0 / 1px 100% no-repeat;
+}
+.shelf ol i::before,
+.shelf ol i::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+}
+.shelf ol i::before {
+  left: 0;
+  width: max(var(--d), 5px);
+  height: 14px;
+  margin-top: -7px;
+  border-radius: 0 4px 4px 0;
+  background: var(--mark-us);
+}
+.shelf ol i::after {
+  left: calc(max(var(--d), 5px) + 4px);
+  right: 0;
+  height: 2px;
+  margin-top: -1px;
+  opacity: 0.75;
+  background: repeating-linear-gradient(90deg, var(--context) 0 4px, transparent 4px 8px);
+}
+.shelf .forever i::before {
+  width: 100%;
+  border-radius: 0;
+  clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 50%, calc(100% - 9px) 100%, 0 100%);
+}
+.shelf .forever i::after {
+  content: none;
+}
+.shelf em {
+  font-style: normal;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
   white-space: nowrap;
 }
-.release-older {
-  container-type: inline-size;
-}
-/* A long range takes two lines of the same line box, sized to fit the column. */
-.release-row p.release-range[data-long] {
-  /* A character of the display face is at most 0.55em wide here. */
-  font-size: min(1.47rem, 100cqi / (var(--line-chars) * 0.55));
-  line-height: 1.47rem;
-}
-.release-range[data-long] span {
-  display: block;
-}
-.release-discs {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-content: center;
-}
-/* With the stage drawing, the discs are on the canvas and the box takes no room. */
-.release-discs:empty {
-  display: none;
-}
-:root[data-stage="off"] .release-discs {
-  align-self: center;
-  width: min(100%, 12rem);
-  aspect-ratio: 1;
-  flex: none;
-}
-.release-lines li {
-  padding-block: var(--space-1);
-  line-height: 1.4;
-}
-.release-lines .num {
-  color: var(--text);
-  margin-inline-end: var(--space-1);
-}
-.release-older summary {
-  cursor: pointer;
-  min-height: 2.75rem;
-  font-weight: 560;
-  font-size: var(--fs-s);
-}
-/* Takes the height the other columns leave, so opening the list never grows the row. */
-.release-fold {
-  position: relative;
-  flex: 1;
-  min-height: 9rem;
-}
-.release-fold summary {
-  height: 2.75rem;
-  /* The label wraps to two lines in the narrowest columns. */
-  line-height: 1.25;
-  align-content: center;
-}
-.release-scroll {
-  position: absolute;
-  inset: 2.75rem 0 0;
-  overflow-y: auto;
-}
-/* Closed content must not stay laid out over the page. */
-.release-fold details:not([open]) .release-scroll {
-  display: none;
-}
-.releases .static-figure,
-:root[data-stage="off"] .releases .static-figure {
-  position: static;
-  width: min(100%, 12rem);
-  align-self: center;
-  z-index: auto;
-  fill: none;
-  stroke-width: 0.55;
-  opacity: 1;
-}
-:root[data-stage="off"] .release-next::before {
-  content: "";
-  align-self: center;
-  width: min(100%, 12rem);
-  aspect-ratio: 1;
-  flex: none;
-  border: 1px dashed var(--line-strong);
-  border-radius: 50%;
-}
-.start {
-  min-height: 100svh;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: var(--space-8);
-  padding: 7rem var(--gutter) var(--space-6);
-}
-.quick-start {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  counter-reset: step;
-}
-.quick-start li {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-.footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-4);
+.shelf .axis {
+  display: grid;
+  grid-template-columns: var(--cols);
+  column-gap: 18px;
   border-top: 1px solid var(--line);
-  padding-top: var(--space-5);
 }
-.footer-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-family: var(--font-display);
-  font-size: var(--fs-xl);
+.shelf .axis span {
+  grid-column: 2;
+  position: relative;
+  height: 22px;
 }
-.footer ul {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-5);
-  font-size: var(--fs-s);
+.shelf .axis b {
+  position: absolute;
+  top: 5px;
+  transform: translateX(-50%);
+  font-weight: 400;
+  font-size: 0.72rem;
+  color: var(--muted);
+  white-space: nowrap;
 }
-
-@media (max-width: 899px) {
-  .releases h2.display {
-    font-size: clamp(2.25rem, 10vw, 3.25rem);
-  }
-  .command code {
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-  .releases {
-    padding-block-start: 6rem;
-  }
-  .release-slot {
-    display: none;
-  }
-  .release-row {
-    grid-auto-flow: row;
-    grid-auto-columns: auto;
-    grid-template-columns: 1fr;
-    gap: var(--space-5);
-    padding-inline: var(--gutter);
-  }
-  .release-row > li,
-  .release-next li {
-    padding-inline-start: var(--space-4);
-  }
-  .release-older summary {
-    padding-block: var(--space-2);
-    font-size: var(--fs-m);
-  }
-  .release-row .release-older summary .release-range {
-    font-size: 2rem;
-    margin-inline-end: var(--space-3);
-    color: var(--text);
-  }
-  .releases .static-figure,
-  :root[data-stage="off"] .releases .static-figure {
-    display: block;
-    width: 8rem;
-    margin: 0;
-    align-self: flex-start;
-  }
-  .release-next::before,
-  :root[data-stage="off"] .release-next::before {
-    content: "";
-    flex: none;
-    align-self: flex-start;
-    width: 7.5rem;
-    margin: 0.25rem;
-    aspect-ratio: 1;
-    border: 1px dashed var(--line-strong);
-    border-radius: 50%;
-  }
-}
-
-/* Last, so it outranks the release figure sizes above at both layouts. */
-:root .releases .release-discs .static-figure {
-  display: block;
-  width: var(--disc-size);
-  margin: 0;
-}
-@media (max-width: 899px) {
-  .releases .release-discs {
-    width: 8rem;
-    aspect-ratio: 1;
-    flex: none;
-  }
+.shelf .axis b:first-child {
+  transform: none;
 }
