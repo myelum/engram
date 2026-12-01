@@ -4,12 +4,11 @@ use rusqlite::{Connection, TransactionBehavior, params};
 
 use crate::contract::{
     ActivityArgs, ActivityData, ActivityEventItem, ClaimListItem, ClaimsArgs, ClaimsData,
-    CursorPayload, DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ErrorDetails, WIRE_VERSION,
-    decode_cursor, encode_envelope_with_lf, fits, format_utc_timestamp, parse_nonneg_decimal_id,
-    validate_limit,
+    CursorPayload, DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ErrorDetails, LeaseMode,
+    WIRE_VERSION, decode_cursor, encode_envelope_with_lf, fits, format_utc_timestamp,
+    parse_nonneg_decimal_id, validate_limit,
 };
-use crate::core::activity::{ClaimActivityCounts, compute_claim_state};
-use crate::store::activity_store::decode_claim_row;
+use crate::core::activity::{ClaimActivityCounts, LiveClaimRow, compute_claim_state};
 use crate::store::ledger::{LedgerStore, load_current_epoch_tx};
 use crate::store::ledger_read::{digest_filter, pack_paged_list};
 
@@ -27,13 +26,25 @@ impl LedgerStore {
             .transaction_with_behavior(TransactionBehavior::Deferred)
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed starting claims read tx"))?;
         let epoch = load_current_epoch_tx(&tx)?;
-        let state_label = args.state.map_or("", |s| match s {
+        let effective_state = if args.active_only {
+            Some(crate::contract::ClaimState::Active)
+        } else {
+            args.state
+        };
+        let state_label = effective_state.map_or("", |s| match s {
             crate::contract::ClaimState::Active => "active",
             crate::contract::ClaimState::Stale => "stale",
         });
         let filter_hash = digest_filter(&[args.story.as_deref().unwrap_or(""), state_label]);
         let after_story = validate_claims_cursor(args.cursor.as_deref(), &filter_hash, epoch)?;
-        let pairs = collect_filtered_claims(&tx, epoch, args, after_story.as_deref(), now_secs)?;
+        let (pairs, stale_count) = collect_filtered_claims(
+            &tx,
+            epoch,
+            args.story.as_deref(),
+            effective_state,
+            after_story.as_deref(),
+            now_secs,
+        )?;
         let observed_at = format_utc_timestamp(now_secs);
         pack_paged_list(
             pairs,
@@ -54,6 +65,7 @@ impl LedgerStore {
                 observed_at: observed_at.clone(),
                 items,
                 next_cursor,
+                stale_count,
             },
         )
     }
@@ -170,10 +182,11 @@ fn validate_claims_cursor(
 fn collect_filtered_claims(
     conn: &Connection,
     epoch: i64,
-    args: &ClaimsArgs,
+    story_filter: Option<&str>,
+    state_filter: Option<crate::contract::ClaimState>,
     after_story: Option<&str>,
     now_secs: i64,
-) -> Result<Vec<(String, ClaimListItem)>, DomainError> {
+) -> Result<(Vec<(String, ClaimListItem)>, u64), DomainError> {
     let mut stmt = conn
         .prepare(
             "SELECT epoch, story, claim_id, run, turn, session, harness, model, worktree,
@@ -185,14 +198,18 @@ fn collect_filtered_claims(
         .query_map(params![epoch], decode_claim_row)
         .map_err(|e| crate::store::map_sqlite_read_err(&e, "failed running claims query"))?;
     let mut pairs = Vec::new();
+    let mut stale_count = 0u64;
     for row in rows {
         let c =
             row.map_err(|e| crate::store::map_sqlite_read_err(&e, "claims row decode failed"))??;
-        if args.story.as_deref().is_some_and(|st| c.story != st) {
+        if story_filter.is_some_and(|st| c.story != st) {
             continue;
         }
         let state = compute_claim_state(c.expires_at, now_secs);
-        if args.state.is_some_and(|want| state != want) {
+        if state == crate::contract::ClaimState::Stale {
+            stale_count = stale_count.saturating_add(1);
+        }
+        if state_filter.is_some_and(|want| state != want) {
             continue;
         }
         if after_story.is_some_and(|ak| c.story.as_str() <= ak) {
@@ -213,7 +230,7 @@ fn collect_filtered_claims(
             },
         ));
     }
-    Ok(pairs)
+    Ok((pairs, stale_count))
 }
 
 fn load_activity_events_tx(
@@ -315,4 +332,42 @@ pub fn load_claim_activity_counts_tx(
         }
     }
     Ok(counts)
+}
+
+/// Decodes one row from `claim_heads` into a `LiveClaimRow`.
+pub(crate) fn decode_claim_row(
+    r: &rusqlite::Row<'_>,
+) -> rusqlite::Result<Result<LiveClaimRow, DomainError>> {
+    let epoch: i64 = r.get(0)?;
+    let story: String = r.get(1)?;
+    let claim_id: i64 = r.get(2)?;
+    let run: String = r.get(3)?;
+    let turn: String = r.get(4)?;
+    let session: String = r.get(5)?;
+    let harness: String = r.get(6)?;
+    let model: String = r.get(7)?;
+    let worktree: String = r.get(8)?;
+    let mode_s: String = r.get(9)?;
+    let last_hb: i64 = r.get(10)?;
+    let expires_at: i64 = r.get(11)?;
+    let beat_seq: i64 = r.get(12)?;
+    let last_beat_model: Option<String> = r.get(13)?;
+    Ok((|| {
+        Ok(LiveClaimRow {
+            epoch,
+            story,
+            claim_id,
+            run,
+            turn,
+            session,
+            harness,
+            model,
+            worktree,
+            lease_mode: LeaseMode::parse_str(&mode_s)?,
+            last_heartbeat_at: last_hb,
+            expires_at,
+            beat_seq: u64::try_from(beat_seq).unwrap_or(0),
+            last_beat_model,
+        })
+    })())
 }

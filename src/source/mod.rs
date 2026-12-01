@@ -15,6 +15,7 @@ pub mod parser;
 pub mod paths;
 pub mod policy;
 mod recall;
+mod recall_dir;
 mod recall_pack;
 mod refresh;
 pub mod span;

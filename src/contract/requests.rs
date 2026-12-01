@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::contract::budget::BudgetProfile;
 use crate::contract::requests_v16::{
-    CaptureArgs, HandoffResolveArgs, ImpactArgs, MatchArgs, QuirkAddArgs, QuirkListArgs,
-    QuirkRemoveArgs, ReviewArgs, SettingsArgs, SettingsSetArgs,
+    CaptureArgs, HandoffResolveArgs, ImpactArgs, MatchArgs, PruneClaimsArgs, QuirkAddArgs,
+    QuirkListArgs, QuirkRemoveArgs, ReviewArgs, SettingsArgs, SettingsSetArgs,
 };
 use crate::contract::responses_resume::{HandoffCheck, TrackedFileRef};
 use crate::contract::types::{
@@ -64,6 +64,7 @@ pub enum OperationV1 {
     QuirkList(QuirkListArgs),
     QuirkAdd(QuirkAddArgs),
     QuirkRemove(QuirkRemoveArgs),
+    PruneClaims(PruneClaimsArgs),
 }
 
 impl OperationV1 {
@@ -102,6 +103,7 @@ impl OperationV1 {
             Self::QuirkList(_) => "quirk_list",
             Self::QuirkAdd(_) => "quirk_add",
             Self::QuirkRemove(_) => "quirk_remove",
+            Self::PruneClaims(_) => "prune_claims",
         }
     }
 
@@ -133,6 +135,7 @@ impl OperationV1 {
                 | Self::Capture(_)
                 | Self::QuirkAdd(_)
                 | Self::QuirkRemove(_)
+                | Self::PruneClaims(_)
         )
     }
 
@@ -431,6 +434,9 @@ pub struct ReleaseArgs {
 pub struct ClaimsArgs {
     pub story: Option<String>,
     pub state: Option<ClaimState>,
+    /// Filter results to active (unexpired) claims only while still surfacing `staleCount` (v1.6.2).
+    #[serde(default)]
+    pub active_only: bool,
     pub limit: Option<usize>,
     pub cursor: Option<String>,
 }

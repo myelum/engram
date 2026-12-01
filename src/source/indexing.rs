@@ -12,7 +12,7 @@ use crate::source::discovery::{
     RefreshOutcome, RefreshTarget, build_cached_rows, enumerate_eligible_files_with_cache,
     is_cached_row_unchanged, refresh_single_file,
 };
-use crate::source::git::hash_working_blob;
+use crate::source::git::{compute_worktree_baseline, hash_working_blob};
 use crate::source::parser::{PARSER_VERSION, extract_symbols};
 use crate::source::paths::{
     FileSkipReason, RepoIgnoreCache, RootHandle, language_for_path, read_confined_file_with_cache,
@@ -170,7 +170,8 @@ impl SourceEngine {
         // Only a clean, complete sweep marks completion: a busy/raced skip leaves files
         // unindexed, so `indexHint` must survive until a later sweep indexes them (FR4b).
         if skipped.busy == 0 {
-            let _ = cache.mark_full_index_completed(now_secs)?;
+            let baseline = compute_worktree_baseline(self.root.path(), &self.git);
+            let _ = cache.mark_full_index_completed(now_secs, &baseline)?;
         }
         encode_fixed_envelope(
             &IndexData {
@@ -226,7 +227,7 @@ impl SourceEngine {
         )
     }
 
-    fn index_batch(
+    pub(super) fn index_batch(
         &self,
         cache: &mut WorktreeCache,
         page: &[(String, Option<String>)],

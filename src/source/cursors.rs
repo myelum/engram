@@ -209,6 +209,15 @@ pub(super) fn empty_partial_recall(
     skipped: SkippedCounts,
     budget: EffectiveBudget,
 ) -> Result<String, DomainError> {
+    empty_partial_recall_with_hint(skipped, None, budget)
+}
+
+/// Encodes an empty `RecallData` response with `Coverage::Partial` and an optional `indexHint`.
+pub(super) fn empty_partial_recall_with_hint(
+    skipped: SkippedCounts,
+    index_hint: Option<String>,
+    budget: EffectiveBudget,
+) -> Result<String, DomainError> {
     encode_fixed_envelope(
         &RecallData {
             items: Vec::new(),
@@ -217,7 +226,7 @@ pub(super) fn empty_partial_recall(
             next_cursor: None,
             relaxed: false,
             relaxed_query: None,
-            index_hint: None,
+            index_hint,
         },
         false,
         budget,

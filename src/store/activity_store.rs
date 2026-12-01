@@ -5,14 +5,16 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::contract::{
     CanonicalValue, ClaimArgs, ClaimData, DomainError, EffectiveBudget, ErrorCode, HeartbeatArgs,
-    HeartbeatData, LeaseMode, ReleaseArgs, ReleaseData, canonical_obj, format_utc_timestamp,
-    parse_positive_decimal_id,
+    HeartbeatData, PruneClaimsArgs, PruneClaimsData, ReleaseArgs, ReleaseData, canonical_obj,
+    format_utc_timestamp, parse_positive_decimal_id,
 };
 use crate::core::activity::{
-    ClaimDecision, HeartbeatDecision, HeartbeatInput, LiveClaimRow, evaluate_claim_acquisition,
-    evaluate_heartbeat, hash_claim_request, validate_fenced_release,
+    ClaimDecision, HeartbeatDecision, HeartbeatInput, LiveClaimRow,
+    STALE_CLAIM_AUTO_PRUNE_GRACE_SECS, evaluate_claim_acquisition, evaluate_heartbeat,
+    hash_claim_request, is_claim_prunable, validate_fenced_release,
 };
 use crate::core::ledger::hash_domain;
+use crate::store::activity_read::decode_claim_row;
 use crate::store::claim_rules::{explain_lease_lost_tx, verify_story_claimable_at_head};
 use crate::store::ledger::{
     LedgerStore, enforce_storage_cap, load_current_epoch_tx, load_head_snapshot_tx,
@@ -93,6 +95,14 @@ impl LedgerStore {
                 now_secs,
                 expires_at,
                 &req_digest,
+            )?;
+            let _ = sweep_stale_claims_tx(
+                tx,
+                now_secs,
+                &head.hash,
+                epoch,
+                SweepFilter::Exclude(args.story.as_str()),
+                STALE_CLAIM_AUTO_PRUNE_GRACE_SECS,
             )?;
 
             let data = ClaimData {
@@ -297,6 +307,91 @@ impl LedgerStore {
             Ok(event_id)
         })
     }
+
+    /// Prunes expired current-epoch claim leases (logging `expired` transitions and clearing
+    /// `claim_heads`) for an optional `story` filter and `older_than_seconds` grace window.
+    pub fn prune_claims(
+        &mut self,
+        args: &PruneClaimsArgs,
+        clock_fn: &dyn Fn() -> i64,
+        budget: EffectiveBudget,
+    ) -> Result<String, DomainError> {
+        let ledger_path = self.paths.ledger_db.clone();
+        let grace_secs = args.older_than_seconds.unwrap_or(0);
+        self.run_write_tx(clock_fn, |tx, now_secs| {
+            enforce_storage_cap(tx, &ledger_path)?;
+            let head = load_head_snapshot_tx(tx)?;
+            let epoch = load_current_epoch_tx(tx)?;
+            let filter = match args.story.as_deref() {
+                Some(st) => SweepFilter::Only(st),
+                None => SweepFilter::All,
+            };
+            let stories =
+                sweep_stale_claims_tx(tx, now_secs, &head.hash, epoch, filter, grace_secs)?;
+            let data = PruneClaimsData {
+                observed_at: format_utc_timestamp(now_secs),
+                pruned: stories.len() as u64,
+                stories,
+            };
+            preflight_envelope(&data, budget)
+        })
+    }
+}
+
+enum SweepFilter<'a> {
+    All,
+    Only(&'a str),
+    Exclude(&'a str),
+}
+
+impl SweepFilter<'_> {
+    fn matches(&self, story: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(target) => story == *target,
+            Self::Exclude(skip) => story != *skip,
+        }
+    }
+}
+
+/// Logs `expired` events and deletes stale `claim_heads` rows eligible at `(now_secs, grace_secs)`.
+fn sweep_stale_claims_tx(
+    tx: &Transaction<'_>,
+    now_secs: i64,
+    head_hash: &[u8; 32],
+    epoch: i64,
+    filter: SweepFilter<'_>,
+    grace_secs: i64,
+) -> Result<Vec<String>, DomainError> {
+    let rows: Vec<LiveClaimRow> = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT epoch, story, claim_id, run, turn, session, harness, model, worktree,
+                        lease_mode, last_heartbeat_at, expires_at, beat_seq, last_beat_model
+                 FROM claim_heads WHERE epoch = ?1 ORDER BY story ASC",
+            )
+            .map_err(|e| crate::store::map_sqlite_read_err(&e, "failed preparing prune query"))?;
+        let mapped = stmt
+            .query_map(params![epoch], decode_claim_row)
+            .map_err(|e| crate::store::map_sqlite_read_err(&e, "failed running prune query"))?;
+        let mut out = Vec::new();
+        for row in mapped {
+            out.push(
+                row.map_err(|e| crate::store::map_sqlite_read_err(&e, "prune row decode failed"))??,
+            );
+        }
+        out
+    };
+    let mut pruned = Vec::new();
+    for row in rows {
+        if !filter.matches(&row.story) || !is_claim_prunable(&row, now_secs, grace_secs) {
+            continue;
+        }
+        log_expired_event_tx(tx, now_secs, head_hash, epoch, row.claim_id, &row)?;
+        delete_claim_head_tx(tx, epoch, &row.story)?;
+        pruned.push(row.story);
+    }
+    Ok(pruned)
 }
 
 fn log_expired_event_tx(
@@ -469,42 +564,4 @@ fn apply_heartbeat_decision_tx(
             Ok(new_expires_at)
         }
     }
-}
-
-/// Decodes one row from `claim_heads` into a `LiveClaimRow`.
-pub(crate) fn decode_claim_row(
-    r: &rusqlite::Row<'_>,
-) -> rusqlite::Result<Result<LiveClaimRow, DomainError>> {
-    let epoch: i64 = r.get(0)?;
-    let story: String = r.get(1)?;
-    let claim_id: i64 = r.get(2)?;
-    let run: String = r.get(3)?;
-    let turn: String = r.get(4)?;
-    let session: String = r.get(5)?;
-    let harness: String = r.get(6)?;
-    let model: String = r.get(7)?;
-    let worktree: String = r.get(8)?;
-    let mode_s: String = r.get(9)?;
-    let last_hb: i64 = r.get(10)?;
-    let expires_at: i64 = r.get(11)?;
-    let beat_seq: i64 = r.get(12)?;
-    let last_beat_model: Option<String> = r.get(13)?;
-    Ok((|| {
-        Ok(LiveClaimRow {
-            epoch,
-            story,
-            claim_id,
-            run,
-            turn,
-            session,
-            harness,
-            model,
-            worktree,
-            lease_mode: LeaseMode::parse_str(&mode_s)?,
-            last_heartbeat_at: last_hb,
-            expires_at,
-            beat_seq: u64::try_from(beat_seq).unwrap_or(0),
-            last_beat_model,
-        })
-    })())
 }

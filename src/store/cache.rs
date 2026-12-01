@@ -26,6 +26,14 @@ pub const MAX_CACHE_PAYLOAD_BYTES: i64 = 256 * 1024 * 1024;
 /// Maximum total DB + WAL file bytes before skipping cache writes under disk pressure.
 pub const MAX_CACHE_DISK_BYTES: u64 = 384 * 1024 * 1024;
 
+/// Read-only L2 cache readiness snapshot reported by `engram status` (v1.6.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheReadiness {
+    pub indexed_files: u64,
+    pub full_index_at: Option<i64>,
+    pub baseline_id: String,
+}
+
 /// Metadata snapshot of a worktree `cache.db`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheMeta {
@@ -159,8 +167,12 @@ impl WorktreeCache {
             .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed reading full_index_at"))
     }
 
-    /// Records `index --all` completion at `now_secs`; skips cleanly if DB is busy.
-    pub fn mark_full_index_completed(&mut self, now_secs: i64) -> Result<bool, DomainError> {
+    /// Records `index --all` completion at `now_secs` and its worktree `baseline_id`; skips cleanly if DB is busy.
+    pub fn mark_full_index_completed(
+        &mut self,
+        now_secs: i64,
+        baseline_id: &str,
+    ) -> Result<bool, DomainError> {
         let tx = match self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -175,13 +187,43 @@ impl WorktreeCache {
             }
         };
         tx.execute(
-            "UPDATE cache_meta SET full_index_at = ?1 WHERE singleton = 1",
-            params![now_secs],
+            "UPDATE cache_meta SET full_index_at = ?1, baseline_id = ?2 WHERE singleton = 1",
+            params![now_secs, baseline_id],
         )
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed marking full index"))?;
         tx.commit()
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed committing full index"))?;
         Ok(true)
+    }
+
+    /// Counts indexed source files currently stored in `cache.db`.
+    pub fn indexed_file_count(&self) -> Result<u64, DomainError> {
+        let n: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed counting cached files"))?;
+        Ok(u64::try_from(n).unwrap_or(0))
+    }
+
+    /// Read-only probe of `cache.db` readiness for `engram status` (never creates or mutates cache).
+    #[must_use]
+    pub fn read_status_readiness(
+        cache_db: &std::path::Path,
+        project_id: &str,
+        root_id: &str,
+    ) -> Option<CacheReadiness> {
+        let Ok(CacheOpenResult::Ready(cache)) =
+            Self::open_existing(cache_db, project_id, root_id, true)
+        else {
+            return None;
+        };
+        let indexed_files = cache.indexed_file_count().ok()?;
+        let meta = cache.read_meta().ok()?;
+        Some(CacheReadiness {
+            indexed_files,
+            full_index_at: meta.full_index_at,
+            baseline_id: meta.baseline_id,
+        })
     }
 
     /// Reads cached file metadata for one `path_key`.

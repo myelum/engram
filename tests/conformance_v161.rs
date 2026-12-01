@@ -608,13 +608,14 @@ fn v161_inspect_kind_story_expands_story_view_by_default() {
 }
 
 #[test]
-fn v161_binary_version_is_1_6_1() {
+fn v161_binary_version_is_at_least_1_6_1() {
     let p = Project::seeded();
     let ver = p.run(&["--version"]);
     assert_eq!(ver.code, Some(0), "{ver:?}");
     assert!(
-        ver.stdout.contains("1.6.1"),
-        "expected version 1.6.1, got: {:?}",
+        ver.stdout.contains(env!("CARGO_PKG_VERSION")),
+        "expected version {}, got: {:?}",
+        env!("CARGO_PKG_VERSION"),
         ver.stdout
     );
 }

@@ -245,7 +245,7 @@ fn source_and_activity_read_specs() -> Vec<McpToolSpec> {
             "engram_claims",
             "Use to see who holds which story claim and whether it is live or stale.",
             obj(
-                json!({"story":{"type":"string"},"state":{"type":"string"},"limit":{"type":"integer"},"cursor":{"type":"string"}}),
+                json!({"story":{"type":"string"},"state":{"type":"string"},"activeOnly":{"type":"boolean"},"limit":{"type":"integer"},"cursor":{"type":"string"}}),
                 &[],
             ),
         ),

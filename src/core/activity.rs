@@ -1,10 +1,16 @@
 //! Pure lease liveness, fencing, heartbeat sequence, and clock-skew state machine.
 
 use crate::contract::{
-    CanonicalValue, ClaimArgs, ClaimHealthStats, ClaimState, DomainError, ErrorCode, ErrorDetails,
-    LeaseMode, StatusHealth, canonical_obj, format_utc_timestamp,
+    CanonicalValue, ClaimArgs, ClaimHealthStats, ClaimState, DEFAULT_BOOT_TOKENS, DomainError,
+    ErrorCode, ErrorDetails, LeaseMode, StatusHealth, canonical_obj, format_utc_timestamp,
 };
 use crate::core::ledger::hash_domain;
+
+/// Grace period (24 hours) past `expires_at` before stale claims are auto-swept on claim writes.
+pub const STALE_CLAIM_AUTO_PRUNE_GRACE_SECS: i64 = 86_400;
+
+/// Pin-budget warning threshold (`2048` tokens = 50% of default `4096` boot budget).
+pub const BOOT_PIN_WARNING_THRESHOLD_TOKENS: u64 = (DEFAULT_BOOT_TOKENS / 2) as u64;
 
 /// Computes the canonical idempotency digest for a `claim` request.
 ///
@@ -238,6 +244,16 @@ pub const fn compute_claim_state(expires_at: i64, observed_at: i64) -> ClaimStat
     }
 }
 
+/// Returns `true` when a `claim_heads` row is safely prunable at `now_secs` with `grace_secs`.
+///
+/// Honors the backward-clock-skew invariant (`now_secs >= last_heartbeat_at`) so uncertain time
+/// never expires or sweeps a live lease.
+#[must_use]
+pub const fn is_claim_prunable(row: &LiveClaimRow, now_secs: i64, grace_secs: i64) -> bool {
+    let grace = if grace_secs < 0 { 0 } else { grace_secs };
+    now_secs >= row.last_heartbeat_at && now_secs >= row.expires_at.saturating_add(grace)
+}
+
 /// Raw claim lifecycle counts aggregated from `activity_events`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClaimActivityCounts {
@@ -262,6 +278,7 @@ pub struct ReviewQueueCounts {
 pub struct StatusHealthInput {
     pub active_memories: u64,
     pub pinned_memories: u64,
+    pub pinned_tokens: u64,
     pub open_handoffs: u64,
     pub latest_handoff_at: Option<i64>,
     pub claims: ClaimActivityCounts,
@@ -321,9 +338,19 @@ pub fn compute_status_health(input: StatusHealthInput) -> StatusHealth {
             input.queue.drafts
         ));
     }
+    let boot_budget_tokens = DEFAULT_BOOT_TOKENS as u64;
+    if input.pinned_tokens > BOOT_PIN_WARNING_THRESHOLD_TOKENS {
+        hints.push(format!(
+            "Pinned memories use {}/{boot_budget_tokens} tokens (>50% of default boot budget): unpin stale findings/blockers with 'engram unpin --id <ID>'.",
+            input.pinned_tokens
+        ));
+    }
     StatusHealth {
         active_memories: input.active_memories,
         pinned_memories: input.pinned_memories,
+        pinned_count: input.pinned_memories,
+        pinned_tokens: input.pinned_tokens,
+        boot_budget_tokens,
         open_handoffs: input.open_handoffs,
         latest_handoff_at: input.latest_handoff_at,
         claims: ClaimHealthStats {
@@ -521,6 +548,7 @@ mod tests {
         let empty = compute_status_health(StatusHealthInput {
             active_memories: 4,
             pinned_memories: 1,
+            pinned_tokens: 40,
             open_handoffs: 0,
             latest_handoff_at: None,
             claims: ClaimActivityCounts::default(),
@@ -534,6 +562,7 @@ mod tests {
         let at_15 = compute_status_health(StatusHealthInput {
             active_memories: 5,
             pinned_memories: 2,
+            pinned_tokens: 2048,
             open_handoffs: 1,
             latest_handoff_at: Some(1_795_800_000),
             claims: ClaimActivityCounts {
@@ -551,6 +580,7 @@ mod tests {
         let over_15 = compute_status_health(StatusHealthInput {
             active_memories: 5,
             pinned_memories: 2,
+            pinned_tokens: 100,
             open_handoffs: 1,
             latest_handoff_at: Some(1_795_800_000),
             claims: ClaimActivityCounts {
@@ -570,6 +600,7 @@ mod tests {
         let revoked_only = compute_status_health(StatusHealthInput {
             active_memories: 14,
             pinned_memories: 8,
+            pinned_tokens: 400,
             open_handoffs: 3,
             latest_handoff_at: Some(1_795_889_280),
             claims: ClaimActivityCounts {
@@ -588,11 +619,15 @@ mod tests {
                 .iter()
                 .any(|h| h.contains("No explicit claim releases"))
         );
+    }
 
+    #[test]
+    fn status_health_rounding_and_pin_budget_hint_threshold() {
         // Rounding check: 2/3 -> 67, 1/3 -> 33, 7/8 -> 88.
         let r23 = compute_status_health(StatusHealthInput {
             active_memories: 5,
             pinned_memories: 0,
+            pinned_tokens: 0,
             open_handoffs: 1,
             latest_handoff_at: Some(10),
             claims: ClaimActivityCounts {
@@ -605,5 +640,20 @@ mod tests {
         });
         assert_eq!(r23.claims.clean_rate_pct, 67);
         assert_eq!(r23.claims.non_expired_rate_pct, 67);
+
+        let over_pin = compute_status_health(StatusHealthInput {
+            active_memories: 5,
+            pinned_memories: 2,
+            pinned_tokens: 2049,
+            open_handoffs: 1,
+            latest_handoff_at: Some(1_795_800_000),
+            claims: ClaimActivityCounts::default(),
+            queue: ReviewQueueCounts::default(),
+        });
+        assert_eq!(over_pin.pinned_count, 2);
+        assert_eq!(over_pin.pinned_tokens, 2049);
+        assert_eq!(over_pin.boot_budget_tokens, 4096);
+        assert_eq!(over_pin.hints.len(), 1);
+        assert!(over_pin.hints[0].contains("engram unpin --id <ID>"));
     }
 }

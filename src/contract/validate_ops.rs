@@ -322,6 +322,12 @@ pub(super) fn validate_claims(a: &ClaimsArgs) -> Result<(), DomainError> {
     if let Some(st) = &a.story {
         validate_logical_id(st, "story")?;
     }
+    if a.active_only && a.state == Some(crate::contract::ClaimState::Stale) {
+        return Err(DomainError::new(
+            ErrorCode::InvalidInput,
+            "activeOnly conflicts with state=stale",
+        ));
+    }
     validate_limit(a.limit)?;
     Ok(())
 }

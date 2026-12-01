@@ -23,7 +23,7 @@ use crate::transport::cli_ops::{
     emit_domain_error, open_dispatcher, read_bounded_stdin, resolve_bound_paths, write_stderr_code,
     write_stdout,
 };
-use crate::transport::cli_remember::cmd_remember;
+use crate::transport::cli_remember::{cmd_remember, cmd_unpin};
 use crate::transport::cli_ticket::{TicketCommand, TicketRead, cmd_ticket_read, cmd_ticket_write};
 use crate::transport::{cli_hints, cmdlog};
 
@@ -140,6 +140,22 @@ fn run_args_command(ctx: AdminCtx<'_>, command: Command) -> ExitCode {
         Command::Remember(args) => {
             reject_ro_or(ctx.read_only, || cmd_remember(ctx.root, ctx.budget, *args))
         }
+        Command::Unpin {
+            id_pos,
+            id_flag,
+            message,
+            expect_head,
+            request_id,
+        } => reject_ro_or(ctx.read_only, || {
+            cmd_unpin(
+                ctx.root,
+                ctx.budget,
+                id_pos.or(id_flag).unwrap_or_default(),
+                message,
+                expect_head,
+                request_id,
+            )
+        }),
         Command::Ops(args) => cmd_admin_ops(ctx, args),
         Command::Ticket(args) => match (args.command, args.story) {
             (Some(TicketCommand::Read(read)), None) => {

@@ -73,7 +73,12 @@ pub(crate) fn partition_and_rank(
 
 /// Builds one boot row; a leading `title + "\n"` is stripped from text when present, keeping
 /// the original text for the exact 1.5 budget fallback.
-fn hot_row(m: &BootCandidate, heat: u16, path: Option<String>, pinned: bool) -> BootHotItem {
+pub(crate) fn hot_row(
+    m: &BootCandidate,
+    heat: u16,
+    path: Option<String>,
+    pinned: bool,
+) -> BootHotItem {
     let stripped = m
         .title
         .as_ref()
