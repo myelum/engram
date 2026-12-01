@@ -11,6 +11,7 @@ use crate::contract::{
     decode_and_validate_request, resolve_budget, validate_request,
 };
 use crate::transport::cli_admin::{admin_help, is_bare, rewrite_argv};
+use crate::transport::cli_admin_ops::{AdminCtx, cmd_admin_ops};
 use crate::transport::cli_args::{Cli, CliInspectView, Command};
 use crate::transport::cli_map::command_to_operation;
 use crate::transport::cli_ops::{
@@ -74,8 +75,8 @@ fn report_parse_outcome(err: &clap::Error, argv: &[std::ffi::OsString]) -> ExitC
     )
 }
 
-/// `_via_admin` records the `engram admin` prefix; no command depends on it yet.
-fn run_command(cli: Cli, _via_admin: bool) -> ExitCode {
+/// Runs one parsed command; `via_admin` gates the hidden operator commands (AW2b).
+fn run_command(cli: Cli, via_admin: bool) -> ExitCode {
     match cli.command {
         // Only `admin admin` gets this far: the first `admin` is removed before parsing.
         Command::Admin => emit_domain_error(&DomainError::new(
@@ -129,6 +130,18 @@ fn run_command(cli: Cli, _via_admin: bool) -> ExitCode {
                 *args,
             )
         }),
+        Command::Ops(args) => cmd_admin_ops(
+            AdminCtx {
+                root: cli.root.as_deref(),
+                budget: RequestBudget {
+                    tokens: cli.budget,
+                    bytes: cli.budget_bytes,
+                },
+                read_only: cli.read_only,
+                via_admin,
+            },
+            args,
+        ),
         other => run_v1_request_command(
             cli.root.as_deref(),
             cli.budget,
