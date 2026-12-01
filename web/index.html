@@ -64,11 +64,11 @@
 </div>
 
 <dl class="figures">
-  <div><dt>fewer prompt tokens to resume a task</dt><dd>50%</dd></div>
-  <div><dt>fewer prompt tokens to fix a real bug</dt><dd>44%</dd></div>
-  <div><dt>resumed tasks passed, against 16/18 from scratch</dt><dd>18/18</dd></div>
+  <div><dt>fewer prompt tokens to resume a task</dt><dd>42%</dd></div>
+  <div><dt>fewer prompt tokens to fix a real bug</dt><dd>37%</dd></div>
+  <div><dt>bug fixes passed, against 16/24 from scratch</dt><dd>20/24</dd></div>
 </dl>
-<p class="note">Compared with starting from scratch, measured on engram 1.5.0. On bug fixes it passed 10 of 12 runs and from scratch passed 11. <a href="#results">Method</a></p>
+<p class="note">Engram 1.6.0 against starting from scratch, median of four models, round still running. Resuming, Hy4 read 60% more; engram passed 34 of 36 runs, as many as from scratch but fewer than 1.5.0 (35) and 1.4.0 (36). A written handoff passed 19 of 24 bug fixes. <a href="#results">Method</a></p>
 
 <section class="band" id="how">
   <div class="intro">
@@ -86,7 +86,7 @@
 <section class="band" id="results">
   <div class="intro">
     <h2>Measured, then graded</h2>
-    <p>Over 300 agent runs on one 40-crate Rust workspace. Every bug fix was graded after the agent exited: the crate tests, clippy without warnings, a hidden test and a new test in the change.</p>
+    <p>Five models in two rounds on one 40-crate Rust workspace, each compared with its own runs from scratch. Every bug fix was graded after the agent exited: the crate tests, clippy without warnings, a hidden test and a new test in the change.</p>
   </div>
 
   <div class="filters">
@@ -94,29 +94,29 @@
       <button type="button" data-value="resume" aria-pressed="true">Resume</button>
       <button type="button" data-value="discovery" aria-pressed="false">Find code</button>
       <button type="button" data-value="coding" aria-pressed="false">Fix a bug</button>
+      <button type="button" data-value="relay" aria-pressed="false">Hand over</button>
     </div>
-    <div class="seg" role="group" aria-label="Model" data-filter="model">
-      <button type="button" data-value="both" aria-pressed="true">Both models</button>
-      <button type="button" data-value="deepseek" aria-pressed="false">DeepSeek</button>
-      <button type="button" data-value="qwen" aria-pressed="false">Qwen</button>
-    </div>
+    <div class="seg" role="group" aria-label="Model" data-filter="model"></div>
   </div>
   <p class="reading" id="reading" aria-live="polite"></p>
+  <p class="reading-more" id="reading-more"></p>
+  <p class="fine" id="partial" hidden></p>
   <ul class="legend">
-    <li><svg width="12" height="12" aria-hidden="true"><rect width="12" height="12" rx="3" style="fill:var(--mark-us)"/></svg>engram 1.5.0</li>
-    <li><svg width="12" height="12" aria-hidden="true"><rect width="12" height="12" rx="3" style="fill:var(--mark-prev)"/></svg>engram 1.4.0</li>
+    <li><svg width="12" height="12" aria-hidden="true"><rect width="12" height="12" rx="3" style="fill:var(--mark-us)"/></svg>Newest engram of the round</li>
+    <li id="legend-prev"><svg width="12" height="12" aria-hidden="true"><rect width="12" height="12" rx="3" style="fill:var(--mark-prev)"/></svg>The version before</li>
     <li><svg width="12" height="12" aria-hidden="true"><rect x="1" y="1" width="10" height="10" rx="3" style="fill:none;stroke:var(--soft);stroke-width:2"/></svg>Written handoff</li>
-    <li><svg width="12" height="12" aria-hidden="true"><rect width="12" height="12" rx="3" style="fill:var(--mark-ctx)"/></svg>From scratch</li>
-    <li><svg width="12" height="12" aria-hidden="true"><circle cx="6" cy="6" r="5" style="fill:none;stroke:var(--muted);stroke-width:1.5"/></svg>DeepSeek v4.1 Flash</li>
-    <li><svg width="12" height="12" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" style="fill:none;stroke:var(--muted);stroke-width:1.5"/></svg>Qwen 4 Max</li>
+    <li><svg width="12" height="12" aria-hidden="true"><rect width="12" height="12" rx="3" style="fill:var(--mark-ctx)"/></svg><span id="legend-base">From scratch</span></li>
+    <li><svg width="12" height="12" aria-hidden="true"><circle cx="6" cy="6" r="5" style="fill:none;stroke:var(--muted);stroke-width:1.5"/></svg>1.6.0 round</li>
+    <li><svg width="12" height="12" aria-hidden="true"><path d="M6,0.8L11.2,6L6,11.2L0.8,6Z" style="fill:none;stroke:var(--muted);stroke-width:1.5"/></svg>1.5.0 round</li>
   </ul>
   <div class="duo">
-    <figure class="panel">
-      <figcaption><h3>Prompt tokens per run</h3><span id="unit"></span></figcaption>
+    <figure class="panel" id="tapes-panel">
+      <figcaption><h3 id="tapes-model"></h3><span id="unit"></span></figcaption>
+      <p class="verdict-line" id="verdict-line" aria-live="polite"></p>
       <div class="tapes" id="tapes"></div>
     </figure>
     <figure class="panel">
-      <figcaption><h3>Tokens against time</h3><span>Lower and further left is better</span></figcaption>
+      <figcaption><h3 id="plot-title">Every model against its fresh start</h3><span>Lower left is better. Pick a point to see its squares.</span></figcaption>
       <div class="plot" id="plot"></div>
     </figure>
   </div>
@@ -155,23 +155,23 @@
 
   <div class="caveat">
     <h3>Where engram does not win</h3>
-    <ul>
-      <li>On bug fixes, 1.5.0 passed 10 of 12 runs. 1.4.0 passed 12 and a fresh start 11. Every failed bug-fix run, five across all arms, was a 240-second timeout on one bug.</li>
-      <li>With DeepSeek on bug fixes, 1.4.0 used both fewer tokens and less time than 1.5.0.</li>
-      <li>When finding code, 1.5.0 is only even with plain search: fewer tokens with DeepSeek, slightly more with Qwen.</li>
+    <ul id="losses">
+      <li>In the 1.5.0 round, 1.5.0 passed 10 of 12 bug fixes; 1.4.0 passed 12 and a fresh start 11.</li>
+      <li>In the 1.5.0 round, 1.4.0 read fewer tokens and finished sooner than 1.5.0 on DeepSeek bug fixes.</li>
+      <li>In the 1.5.0 round, finding code was only even with plain search: engram read fewer tokens with DeepSeek, slightly more with Qwen.</li>
       <li>In an earlier setup, on static tasks with a handoff note guaranteed fresh, prose was cheaper: 14,812 tokens against 25,060 for engram 1.0.</li>
       <li>In the earlier 1.4 bug-fix setup, a written handoff passed 10 of 10. Engram passed 9 of 10, with one timeout on Qwen 4 Max. From scratch passed 7 of 10.</li>
-      <li>In the earlier setup, Gemini 4 Neon totals include about 19,000 tokens of harness prompt on every turn, so its savings look smaller.</li>
     </ul>
   </div>
   <details>
     <summary>How these were measured</summary>
     <ul>
-      <li>Engram 1.5.0 against 1.4.0: 192 runs on 30 November 2026 through Pi, with DeepSeek v4.1 Flash and Qwen 4 Max at maximum thinking, on a pinned clone of the workspace. Medians include failed runs.</li>
-      <li>Each run saw only a fresh clone, an empty home, its own binary and its own memory. Bug fixes were graded in an offline sandbox.</li>
-      <li>Resume: three unfinished tasks, 120 s limit. Find code: four questions. Bug fixes: two real Rust bugs, 240 s limit.</li>
-      <li>Small samples, 6 to 12 runs per model, task and arm, on one machine and one agent harness. An earlier 144-run pass without sandboxing is not used, because some runs read files outside their clone.</li>
-      <li>Earlier setup, 29 November: three read-only tasks, five methods, three repeats with Qwen and DeepSeek, one with Neon.</li>
+      <li>1.6.0 round, 1 December 2026: GLM 5.3, DeepSeek v4.1 Flash, Hy4 and Muse Spark 1.3 through Pi on OpenCode Go, each at its highest thinking level, on a pinned clone of the workspace. Engram 1.6.0, 1.5.0 and 1.4.0, a written handoff and a start from scratch. The four models ran side by side on one machine, so wall times are slower than one model alone.</li>
+      <li>1.5.0 round, 30 November 2026: 192 runs of DeepSeek v4.1 Flash and Qwen 4 Max through Pi, one model at a time.</li>
+      <li>Each run saw only a fresh clone, an empty home, its own binary and its own memory. Bug fixes were graded in an offline sandbox. Medians include failed and timed-out runs.</li>
+      <li>Resume: three unfinished tasks, 120 s limit. Find code: four questions, 120 s. Bug fixes: two real Rust bugs, 360 s (240 s in the 1.5.0 round). Hand over: the same bugs split between two agents with 360 s each; without engram the first leaves a notes file or a written handoff. Some runs plant a false note between them.</li>
+      <li>Small samples, at most 12 runs per model, task and setup, on one machine and one agent harness.</li>
+      <li>Earlier setup, 29 November: three read-only tasks, five methods, three repeats with Qwen and DeepSeek, one with Neon. Gemini 4 Neon totals include about 19,000 tokens of harness prompt on every turn, so its savings look smaller.</li>
     </ul>
   </details>
 </section>
@@ -228,7 +228,7 @@
   <canvas id="releases" role="img" aria-label="A disc with one engraved band per release, 1.0 to 1.6"></canvas>
   <div>
     <p>Each release engraved one more band: 1.0 ledger · 1.1 fast indexing · 1.2 larger briefings · 1.3 drift detection · 1.4 scoped rules · 1.5 sandbox reads · 1.6 notes arrive with the work.</p>
-    <p>engram 1.6.0. Benchmark numbers on this page were measured on engram 1.5.0 and earlier.</p>
+    <p>engram 1.6.0. Benchmarks: 1.6.0 on four models, with earlier rounds on 1.5.0 and before.</p>
   </div>
 </footer>
 </div>

@@ -1,65 +1,110 @@
-/** What the benchmark panels draw, shaped from the checked data modules in `lib/`. */
+/** What the benchmark panels draw: the setups, the tasks and the reader's current view. */
 
 import { BENCHMARK_DATASETS } from "../lib/benchmark-data.ts";
 import {
-  passingCodingResults,
-  RELEASE_SUITES,
-  type ReleaseArm,
-  type ReleaseModelId,
-  type ReleaseResult,
-  type ReleaseSuiteId,
-  releaseModelResults,
-} from "../lib/release-benchmark-data.ts";
+  type ArmId,
+  MODEL_RUNS,
+  type ModelRun,
+  type SuiteId,
+  type Version,
+} from "../lib/rounds.ts";
 
 /** The task and model the benchmark panels show. */
-export type View = { suite: ReleaseSuiteId; model: ReleaseModelId | "both" };
+export type View = { suite: SuiteId; model: string };
 
-/** A compared setup: its id, legend name and colour token. */
-export type Arm = { readonly id: ReleaseArm; readonly name: string; readonly color: string };
+/** A compared setup and its colour token. */
+export type Arm = { readonly id: ArmId; readonly color: string };
 
-/** Newest engram first; also the legend order. */
+/** Newest engram first; the order of the squares and the table. */
 export const ARMS: readonly Arm[] = [
-  { id: "engram", name: "engram 1.5.0", color: "--mark-us" },
-  { id: "previous", name: "engram 1.4.0", color: "--mark-prev" },
-  { id: "handoff", name: "Written handoff", color: "--soft" },
-  { id: "scratch", name: "From scratch", color: "--mark-ctx" },
+  { id: "engram", color: "--mark-us" },
+  { id: "previous", color: "--mark-prev" },
+  { id: "older", color: "--mark-prev" },
+  { id: "handoff", color: "--soft" },
+  { id: "scratch", color: "--mark-ctx" },
 ];
 
-/** Display names of the models. */
-export const MODELS: Readonly<Record<ReleaseModelId, string>> = {
-  deepseek: "DeepSeek v4.1 Flash",
-  qwen: "Qwen 4 Max",
+/** The baseline's names: as a setup, after "than", as a single run and after "its". */
+type Baseline = {
+  readonly arm: string;
+  readonly than: string;
+  readonly run: string;
+  readonly own: string;
 };
 
-/** The models in display order. */
-export const MODEL_IDS: readonly ReleaseModelId[] = ["deepseek", "qwen"];
+/**
+ * What the others are measured against: a fresh start, or in the hand-over a plain notes file
+ * that the first agent leaves for the second.
+ */
+export function baseline(suite: SuiteId): Baseline {
+  return suite === "relay"
+    ? { arm: "Notes file", than: "with a notes file", run: "the notes-file run", own: "notes file" }
+    : { arm: "From scratch", than: "from scratch", run: "a fresh start", own: "fresh start" };
+}
 
-/** Prompt tokens one square stands for, per suite. */
-export const SQUARE_TOKENS: Readonly<Record<ReleaseSuiteId, number>> = {
-  resume: 100,
-  discovery: 200,
-  coding: 1000,
+/** A setup's name on a task, for a model whose newest engram is `version`. */
+export function armName(arm: ArmId, version: Version, suite: SuiteId): string {
+  const names: Readonly<Record<ArmId, string>> = {
+    engram: `engram ${version}`,
+    previous: version === "1.6.0" ? "engram 1.5.0" : "engram 1.4.0",
+    older: "engram 1.4.0",
+    handoff: "Written handoff",
+    scratch: baseline(suite).arm,
+  };
+  return names[arm];
+}
+
+/** A task with its button label, what it asked of the agent and the 1.6.0 round's time limit. */
+export type Suite = {
+  readonly id: SuiteId;
+  readonly label: string;
+  /** Seconds before a run was stopped and counted as failed. */
+  readonly limit: number;
+  readonly caption: string;
 };
 
-/** The suite's data; throws for an unknown id. */
-export function suiteInfo(id: ReleaseSuiteId) {
-  const suite = RELEASE_SUITES.find((s) => s.id === id);
-  if (!suite) throw new Error(`unknown suite ${id}`);
-  return suite;
+/** The tasks in button order. */
+export const SUITES: readonly Suite[] = [
+  {
+    id: "resume",
+    label: "Resume",
+    limit: 120,
+    caption: "Pick up an unfinished task: three tasks, three repeats, a 120-second limit.",
+  },
+  {
+    id: "discovery",
+    label: "Find code",
+    limit: 120,
+    caption:
+      "Name the file and lines that hold something: four questions, three repeats, a 120-second limit. No written handoff, because a lookup has no earlier session.",
+  },
+  {
+    id: "coding",
+    label: "Fix a bug",
+    limit: 360,
+    caption:
+      "Two real Rust bugs, three repeats, graded after the agent exited. The limit was 360 seconds in the 1.6.0 round and 240 in the 1.5.0 round.",
+  },
+  {
+    id: "relay",
+    label: "Hand over",
+    limit: 360,
+    caption:
+      "One agent does half a bug fix, a second one finishes it. Without engram the first leaves a notes file or a written handoff. Tokens and time are the second agent's. Only the 1.6.0 round ran this task.",
+  },
+];
+
+/** Keeps `key` when that model ran engram on the task, else the first model that did. */
+export function modelFor(runs: readonly ModelRun[], suite: SuiteId, key: string): string {
+  const ran = runs.filter((model) => model.suites[suite]?.engram);
+  return ran.some((model) => model.key === key) ? key : (ran[0]?.key ?? key);
 }
 
-/** One row per arm of the view, in `ARMS` order. */
-export function rowsFor(view: View): readonly (ReleaseResult & { readonly arm: ReleaseArm })[] {
-  const rows =
-    view.model === "both"
-      ? suiteInfo(view.suite).results
-      : releaseModelResults(view.suite).filter((row) => row.model === view.model);
-  return ARMS.flatMap(({ id }) => rows.filter((row) => row.arm === id));
-}
-
-/** Bug-fix token medians over passing runs only, for the table. */
-export function passingTokens(group: View["model"], arm: ReleaseArm): number | undefined {
-  return passingCodingResults(group).find((row) => row.arm === arm)?.tokens;
+/** The model run behind a button; throws for an unknown key. */
+export function modelByKey(key: string): ModelRun {
+  const found = MODEL_RUNS.find((model) => model.key === key);
+  if (!found) throw new Error(`unknown model ${key}`);
+  return found;
 }
 
 /** One model's panel of the earlier setup. */

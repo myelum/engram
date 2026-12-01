@@ -19,7 +19,7 @@ Engram verifies by bytes: same content, same hash. The page makes that visible.
 | Hero | Headline, the seal, the editable demo file and its verdict |
 | Figures | Three headline numbers against starting from scratch |
 | `#how` | A handoff in four steps, each with its seal |
-| `#results` | Filters, token squares, scatter, table, earlier releases, speed, losses, method |
+| `#results` | Task and model filters, takeaway, token squares, scatter, table, earlier releases, speed, losses, method |
 | `#trust` | Three guarantees and "How long a note can stay in the briefing" |
 | `#install` | Four commands, harnesses, what is new |
 | Footer | One engraved band per release |
@@ -31,6 +31,8 @@ panels.
 
 - Add a release to `RELEASES` in `lib/content.ts`: the footer disc gains a band.
 - Update the footer line and the "New in" list in `index.html` by hand.
+- A new benchmark round: regenerate its data (see below), add its models and previous version to
+  `lib/rounds.ts`, then fix the headline figures and bullets that `page.test.ts` rejects.
 
 ## Type
 
@@ -58,14 +60,31 @@ and `public/theme-init.js` applies it before first paint. `index.html`, `theme.t
 
 ## Data
 
-- Charts and tables come from `lib/release-benchmark-data.ts` (checked against the report by its
-  test) and `lib/benchmark-data.ts`.
+- The current round is `lib/round16-data.ts`, medians only, generated from the benchmark's
+  `runs.jsonl`: `bun scripts/bench-data.ts <runs.jsonl>`. No session data reaches the site.
+- The round before is `lib/release-benchmark-data.ts` (checked against the report by its test);
+  the earlier setup is `lib/benchmark-data.ts`. `lib/rounds.ts` joins the two rounds.
 - Numbers written into `index.html` are checked against the data by `page.test.ts`; the briefing
-  times come from `lib/heat-model.ts`.
-- Token squares share one unit per task and fill at one pace, so the cheapest arm stops first.
-- Tokens (log scale) against wall time is a scatter, one point per model and arm. Shape encodes
-  the model (circle DeepSeek, square Qwen), colour the arm. Each model has its own best
-  trade-off line (long dashes DeepSeek, dots Qwen). A failed run adds a dashed ring.
+  times come from `lib/heat-model.ts`. The takeaway, verdicts and most losses are written from the
+  data (`results/reading.ts`), so they cannot drift.
+- Rounds never mix: each model is compared only with its own runs, in its own round.
+- A task's baseline is a fresh start; for Hand over it is the notes file the first agent leaves.
+- Medians include failed and timed-out runs. A round that is still running says how far it is.
+- Say what a median hides: a model that read more, a setup that passed more, a baseline whose
+  typical run hit the time limit.
+
+## Charts
+
+- Left: the picked model's setups as squares. Twenty squares are what the baseline reads. They
+  fill at one pace, so the cheapest setup stops first.
+- Right: every model's newest engram (filled) and written handoff (outline) as shares of its own
+  baseline, prompt tokens across and wall time up, log axes. Circle is the current round, diamond
+  the one before. Lower left is better; the shaded corner says so.
+- The picked model is larger, named first, and a dashed line joins its handoff to its engram.
+- Points are buttons: a click, Enter or Space picks the model, and focus stays on the point.
+- A name is drawn only where it touches its own point and covers no other. The picked model is
+  always named; picking any other point names it.
+- Colour is never the only signal: shape marks the round, fill the setup, words the model.
 - Every chart has a table or states its values as text.
 
 ## Code
@@ -75,7 +94,8 @@ and `public/theme-init.js` applies it before first paint. `index.html`, `theme.t
 | `main.ts` | Wires everything; redraws on theme and width changes |
 | `hero/` | The seal in the hero, the editor and its git blob hash |
 | `seal/figure.ts` | Draws a figure from a hash: layers, rim, small seals, release disc |
-| `results/` | Filters, token squares, scatter, table and release bars |
+| `results/` | Filters, takeaway, token squares, scatter, table and release bars |
+| `scripts/bench-data.ts` | Reduces the benchmark's runs to the medians the page ships |
 | `motion.ts` | Play-once-on-view and tweening |
 | `styles/` | Tokens first, then one file per part; `responsive.css` last |
 

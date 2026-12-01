@@ -1,21 +1,40 @@
-/** Tokens against wall time: one point per arm and model, with each model's best trade-offs. */
+/** Every model against its own fresh start: prompt tokens across, wall time up, both as shares. */
 
 import { byId, clamp } from "../dom.ts";
 import { formatNumber } from "../lib/format.ts";
-import {
-  type ReleaseModelId,
-  type ReleaseModelResult,
-  releaseModelResults,
-} from "../lib/release-benchmark-data.ts";
+import { type Cell, MODEL_RUNS, type ModelRun, type SuiteId } from "../lib/rounds.ts";
 import { type Mode, moving } from "../motion.ts";
-import { ARMS, MODEL_IDS, MODELS, type View } from "./data.ts";
+import { armName, baseline, type View } from "./data.ts";
 
-const L = 40;
-const R = 6;
-const T = 12;
-const B = 38;
+const L = 42;
+const R = 12;
+const T = 20;
+const B = 40;
+const ZONE = "reads less, ends sooner";
+/** By priority: a tick too close to one before it is left out. */
+const TICKS = [1, 0.5, 2, 0.25, 4, 0.75, 1.5, 3];
 
 type Attrs = Readonly<Record<string, string | number>>;
+type Box = readonly [number, number, number, number];
+type Range = readonly [number, number];
+
+type Point = {
+  readonly model: ModelRun;
+  readonly arm: "engram" | "handoff";
+  readonly cell: Cell;
+  /** Prompt tokens and wall time as shares of the same model's fresh start. */
+  readonly x: number;
+  readonly y: number;
+};
+
+type Scale = {
+  readonly W: number;
+  readonly H: number;
+  readonly xs: Range;
+  readonly ys: Range;
+  readonly X: (share: number) => number;
+  readonly Y: (share: number) => number;
+};
 
 function el<K extends keyof SVGElementTagNameMap>(
   tag: K,
@@ -32,172 +51,162 @@ function label(svg: Element, x: number, y: number, words: string, attrs: Attrs =
   el("text", { x, y, ...attrs }, svg).textContent = words;
 }
 
-type Scale = {
-  readonly W: number;
-  readonly H: number;
-  readonly X: (tokens: number) => number;
-  readonly Y: (seconds: number) => number;
-  readonly x0: number;
-  readonly x1: number;
-  readonly y0: number;
-  readonly y1: number;
-  readonly step: number;
-};
-
-function niceStep(raw: number): number {
-  const base = 10 ** Math.floor(Math.log10(raw));
-  return [1, 2, 5, 10].map((m) => m * base).find((v) => v >= raw) ?? base * 10;
+/** The written handoff and the newest engram of each model that ran the task. */
+function pointsOf(suite: SuiteId): readonly Point[] {
+  return MODEL_RUNS.flatMap((model) => {
+    const arms = model.suites[suite];
+    const base = arms?.scratch;
+    if (!base) return [];
+    return (["handoff", "engram"] as const).flatMap((arm) => {
+      const cell = arms[arm];
+      if (!cell) return [];
+      const x = cell.tokens / base.tokens;
+      return [{ model, arm, cell, x, y: cell.wallSeconds / base.wallSeconds }];
+    });
+  });
 }
 
-/** Scales cover every point of the suite, so switching the model does not move the axes. */
-function scaleFor(all: readonly ReleaseModelResult[], W: number, H: number): Scale {
-  const xs = all.map((p) => p.tokens);
-  const ys = all.map((p) => p.wallSeconds);
-  const x0 = Math.min(...xs) / 1.2;
-  const x1 = Math.max(...xs) * 1.2;
-  const step = niceStep((Math.max(...ys) - Math.min(...ys)) / 4);
-  const y0 = Math.floor((Math.min(...ys) * 0.85) / step) * step;
-  const y1 = Math.ceil((Math.max(...ys) * 1.05) / step) * step;
+/** A log range that always holds 50% to 150%, with room around the outer points. */
+function range(values: readonly number[]): Range {
+  return [Math.min(0.45, Math.min(...values) / 1.15), Math.max(1.6, Math.max(...values) * 1.15)];
+}
+
+function scaleFor(points: readonly Point[], W: number, H: number): Scale {
+  const xs = range(points.map((p) => p.x));
+  const ys = range(points.map((p) => p.y));
+  const place = (v: number, [lo, hi]: Range) => Math.log(v / lo) / Math.log(hi / lo);
   return {
     W,
     H,
-    x0,
-    x1,
-    y0,
-    y1,
-    step,
-    X: (v) => L + (Math.log(v / x0) / Math.log(x1 / x0)) * (W - L - R),
-    Y: (v) => T + (1 - (v - y0) / (y1 - y0)) * (H - T - B),
+    xs,
+    ys,
+    X: (v) => L + place(v, xs) * (W - L - R),
+    Y: (v) => T + (1 - place(v, ys)) * (H - T - B),
   };
 }
 
-function drawAxes(svg: SVGSVGElement, s: Scale): void {
-  for (let v = s.y0; v <= s.y1; v += s.step) {
-    el("line", { class: "grid", x1: L, x2: s.W - R, y1: s.Y(v), y2: s.Y(v) }, svg);
-    label(svg, L - 6, s.Y(v) + 4, `${v} s`, { "text-anchor": "end" });
-  }
-  let drawn = Number.NEGATIVE_INFINITY;
-  for (let e = 3; e < 7; e++) {
-    for (const m of [1, 1.5, 2, 3, 5, 7]) {
-      const v = m * 10 ** e;
-      if (v < s.x0 || v > s.x1 || s.X(v) - drawn < 40) continue;
-      drawn = s.X(v);
-      el("line", { class: "grid", x1: drawn, x2: drawn, y1: T, y2: s.H - B }, svg);
-      label(svg, drawn, s.H - B + 16, `${v / 1000}k`, { "text-anchor": "middle" });
-    }
-  }
-  label(svg, s.W - R, s.H - 5, "median prompt tokens, log scale", { "text-anchor": "end" });
+/** The ticks inside the range that stay at least `gap` pixels apart. */
+function ticks(at: (v: number) => number, [lo, hi]: Range, gap: number): readonly number[] {
+  return TICKS.reduce<number[]>((kept, v) => {
+    if (v >= lo && v <= hi && kept.every((other) => Math.abs(at(v) - at(other)) >= gap))
+      kept.push(v);
+    return kept;
+  }, []);
 }
 
-/** A staircase through the points no other point of that model beats on both axes. */
-function drawFrontier(
-  svg: SVGSVGElement,
-  list: readonly ReleaseModelResult[],
-  s: Scale,
-  dash: string,
-): void {
-  let best = Number.POSITIVE_INFINITY;
-  const front = [...list]
-    .sort((a, b) => a.tokens - b.tokens)
-    .filter((p) => {
-      if (p.wallSeconds >= best) return false;
-      best = p.wallSeconds;
-      return true;
-    });
-  const first = front[0];
-  if (!first) return;
-  let d = `M${s.X(first.tokens)},${T}V${s.Y(first.wallSeconds)}`;
-  for (const p of front.slice(1)) d += `H${s.X(p.tokens)}V${s.Y(p.wallSeconds)}`;
-  const style = `fill:none;stroke:var(--muted);stroke-width:1.2;opacity:.8;stroke-dasharray:${dash}`;
-  el("path", { class: "front", d: `${d}H${s.W - R}`, style }, svg);
+function drawAxes(svg: SVGSVGElement, s: Scale, suite: SuiteId): void {
+  const bottom = s.H - B;
+  const good = { class: "good", x: L, y: s.Y(1), width: s.X(1) - L, height: bottom - s.Y(1) };
+  el("rect", good, svg);
+  const line = (v: number) => (v === 1 ? "base" : "grid");
+  for (const v of ticks(s.Y, s.ys, 22)) {
+    el("line", { class: line(v), x1: L, x2: s.W - R, y1: s.Y(v), y2: s.Y(v) }, svg);
+    label(svg, L - 6, s.Y(v) + 4, `${v * 100}%`, { "text-anchor": "end" });
+  }
+  for (const v of ticks(s.X, s.xs, 38)) {
+    el("line", { class: line(v), x1: s.X(v), x2: s.X(v), y1: T, y2: bottom }, svg);
+    label(svg, s.X(v), bottom + 16, `${v * 100}%`, { "text-anchor": "middle" });
+  }
+  label(svg, 0, 11, "wall time");
+  const name = baseline(suite).arm.toLowerCase();
+  label(svg, s.X(1), 11, name, { "text-anchor": "middle" });
+  label(svg, s.W - R, s.H - 5, `prompt tokens, share of ${name}`, { "text-anchor": "end" });
 }
 
-function mark(group: Element, p: ReleaseModelResult, x: number, y: number): SVGElement {
-  const color = ARMS.find((a) => a.id === p.arm)?.color ?? "--muted";
+/** A circle for the 1.6.0 round, a diamond for the round before; filled for engram. */
+function mark(group: Element, p: Point, x: number, y: number, r: number): SVGElement {
   const style =
     p.arm === "handoff"
       ? "fill:var(--bg-deep);stroke:var(--soft);stroke-width:2"
-      : `fill:var(${color});stroke:var(--bg-deep);stroke-width:2`;
-  if (p.model === "qwen")
-    return el("rect", { x: x - 6, y: y - 6, width: 12, height: 12, rx: 1.5, style }, group);
-  return el("circle", { cx: x, cy: y, r: 6.5, style }, group);
+      : "fill:var(--mark-us);stroke:var(--bg-deep);stroke-width:2";
+  if (p.model.version === "1.6.0") return el("circle", { cx: x, cy: y, r: r - 1, style }, group);
+  const d = `M${x},${y - r}L${x + r},${y}L${x},${y + r}L${x - r},${y}Z`;
+  return el("path", { d, style }, group);
 }
 
-/** Labels the newest engram in the first of four spots that covers no other point. */
-function labelEngram(
-  group: Element,
-  p: ReleaseModelResult,
-  others: readonly (readonly [number, number])[],
-  s: Scale,
-): void {
-  const x = s.X(p.tokens);
-  const y = s.Y(p.wallSeconds);
-  const words = `1.5.0 ${p.model === "qwen" ? "Qwen" : "DeepSeek"}`;
-  const wide = words.length * 6.4;
-  const spots = [
-    [1, -9],
-    [1, 15],
-    [-1, -9],
-    [-1, 15],
-  ] as const;
-  const spot = spots.find(([side, dy]) => {
-    const from = side > 0 ? x + 12 : x - 12 - wide;
-    const base = y + dy;
-    return (
-      from >= L &&
-      from + wide <= s.W &&
-      !others.some(
-        ([ox, oy]) => ox > from - 8 && ox < from + wide + 8 && oy > base - 16 && oy < base + 9,
-      )
-    );
-  });
-  const [side, dy] = spot ?? spots[0];
-  label(group, x + side * 12, y + dy, words, {
-    class: "lab",
-    "text-anchor": side > 0 ? "start" : "end",
-  });
-}
+const overlaps = (a: Box, b: Box) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
 
-/** The point itself (with a ring when runs failed) and a larger hit area that shows the tip. */
-function drawPoint(
-  svg: SVGSVGElement,
-  p: ReleaseModelResult,
-  s: Scale,
-  tip: HTMLElement,
-): SVGElement {
-  const x = s.X(p.tokens);
-  const y = s.Y(p.wallSeconds);
-  const group = el("g", {}, svg);
-  const arm = ARMS.find((a) => a.id === p.arm)?.name ?? p.arm;
-  const ringStyle = "fill:none;stroke:var(--warn);stroke-width:1.5;stroke-dasharray:3 2.5";
-  const shapes: SVGElement[] =
-    p.passed < p.runs ? [el("circle", { cx: x, cy: y, r: 11, style: ringStyle }, group)] : [];
-  shapes.push(mark(group, p, x, y));
-  /* Points arrive from the longest way to the newest engram. */
-  const delay = `${(ARMS.length - 1 - ARMS.findIndex((a) => a.id === p.arm)) * 0.25}s`;
-  for (const shape of shapes) {
-    shape.classList.add("pt");
-    shape.style.setProperty("--delay", delay);
-  }
-  const words = `${arm}, ${MODELS[p.model]}: ${formatNumber(p.tokens)} prompt tokens, ${p.wallSeconds.toFixed(1)} seconds, ${p.passed} of ${p.runs} passed`;
-  const hit = el(
-    "circle",
-    {
-      cx: x,
-      cy: y,
-      r: 14,
-      tabindex: 0,
-      role: "img",
-      "aria-label": words,
-      style: "fill:transparent",
-    },
-    group,
+const dot = (x: number, y: number, r: number): Box => [x - r, y - r, x + r, y + r];
+
+/** What a name should stay off: points and names first, then lines and the zone note. */
+type Space = { readonly taken: Box[]; readonly lines: readonly Box[] };
+
+/** The picked model's written handoff and engram, when it has both. */
+function linkEnds(points: readonly Point[], picked: string): readonly [Point, Point] | undefined {
+  const [from, to] = ["handoff", "engram"].map((arm) =>
+    points.find((p) => p.model.key === picked && p.arm === arm),
   );
+  return from && to ? [from, to] : undefined;
+}
+
+function spaceFor(points: readonly Point[], s: Scale, picked: string): Space {
+  const bottom = s.H - B;
+  const lines: Box[] = [
+    [L, s.Y(1) - 1, s.W - R, s.Y(1) + 1],
+    [s.X(1) - 1, T, s.X(1) + 1, bottom],
+    [L + 8, bottom - 19, L + 8 + ZONE.length * 6, bottom - 5],
+  ];
+  const [from, to] = linkEnds(points, picked) ?? [];
+  if (from && to) {
+    const [x1, y1, x2, y2] = [s.X(from.x), s.Y(from.y), s.X(to.x), s.Y(to.y)];
+    for (let t = 0.05; t < 1; t += 0.05) lines.push(dot(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, 2));
+  }
+  return { taken: points.map((p) => dot(s.X(p.x), s.Y(p.y), 7)), lines };
+}
+
+/** Where a name may sit, best first: side (1 right, 0 centred, -1 left), then drop. All touch. */
+const SPOTS = [
+  [1, -8],
+  [1, 15],
+  [-1, -8],
+  [-1, 15],
+  [1, 4],
+  [-1, 4],
+  [0, 22],
+  [0, -13],
+] as const;
+
+/**
+ * Names an engram point in the first free spot. With none free, only the picked model is named,
+ * in the least crowded spot; picking another point names it.
+ */
+function placeLabel(group: Element, p: Point, s: Scale, { taken, lines }: Space): void {
+  const x = s.X(p.x);
+  const y = s.Y(p.y);
+  const words = p.model.version === "1.6.0" ? p.model.short : `${p.model.short} 1.5`;
+  const wide = words.length * 6.4;
+  type Spot = (typeof SPOTS)[number];
+  const boxAt = ([side, dy]: Spot): Box => {
+    const from = x + side * 11 + ((side - 1) * wide) / 2;
+    return [from, y + dy - 11, from + wide, y + dy + 3];
+  };
+  /* Covering a point or a name costs more than crossing a line. */
+  const crowd = (spot: Spot) => {
+    const box = boxAt(spot);
+    if (box[0] < L || box[2] > s.W || box[1] < T || box[3] > s.H - B)
+      return Number.POSITIVE_INFINITY;
+    const hits = (boxes: readonly Box[]) => boxes.filter((other) => overlaps(box, other)).length;
+    return 100 * hits(taken) + Math.min(99, hits(lines));
+  };
+  const best = SPOTS.reduce<Spot>(
+    (kept, spot) => (crowd(spot) < crowd(kept) ? spot : kept),
+    SPOTS[0],
+  );
+  if (crowd(best) >= 100 && !group.classList.contains("on")) return;
+  taken.push(boxAt(best));
+  const [side, dy] = best;
+  const anchor = side > 0 ? "start" : side < 0 ? "end" : "middle";
+  label(group, x + side * 11, y + dy, words, { class: "lab", "text-anchor": anchor });
+}
+
+function bindTip(hit: SVGElement, p: Point, { suite, s, tip }: Draw, setup: string): void {
   const show = () => {
-    tip.innerHTML = `<b>${arm}</b> · ${MODELS[p.model]}<small>${formatNumber(p.tokens)} tokens · ${p.wallSeconds.toFixed(1)} s · ${p.passed}/${p.runs} passed</small>`;
+    const { tokens, wallSeconds, passed, runs } = p.cell;
+    tip.innerHTML = `<b>${p.model.name}</b> · ${setup}<small>${formatNumber(tokens)} tokens, ${Math.round(p.x * 100)}% of ${baseline(suite).run}</small><small>${wallSeconds.toFixed(1)} s · ${passed}/${runs} passed</small>`;
     tip.hidden = false;
+    const x = s.X(p.x);
     tip.style.left = `${clamp(x - tip.offsetWidth / 2, 0, Math.max(0, s.W - tip.offsetWidth))}px`;
-    tip.style.top = `${y - tip.offsetHeight - 14}px`;
+    tip.style.top = `${s.Y(p.y) - tip.offsetHeight - 14}px`;
   };
   const hide = () => {
     tip.hidden = true;
@@ -206,47 +215,104 @@ function drawPoint(
   hit.addEventListener("focus", show);
   hit.addEventListener("pointerleave", hide);
   hit.addEventListener("blur", hide);
+}
+
+type Draw = {
+  readonly suite: SuiteId;
+  readonly s: Scale;
+  readonly tip: HTMLElement;
+  readonly picked: string;
+  readonly pick: (key: string) => void;
+};
+
+/** The point and a larger hit area that shows the tip and picks the model. */
+function drawPoint(svg: SVGSVGElement, p: Point, draw: Draw): SVGElement {
+  const { suite, s, picked, pick } = draw;
+  const x = s.X(p.x);
+  const y = s.Y(p.y);
+  const on = p.model.key === picked;
+  const group = el("g", { class: on ? "on" : "off" }, svg);
+  const shape = mark(group, p, x, y, on ? 9 : 7);
+  shape.classList.add("pt");
+  /* The handoff points land first, then engram moves in. */
+  shape.style.setProperty("--delay", p.arm === "handoff" ? "0s" : "0.35s");
+  const { tokens, wallSeconds, passed, runs } = p.cell;
+  const setup = armName(p.arm, p.model.version, suite);
+  const words = `${p.model.name}, ${setup}: ${formatNumber(tokens)} prompt tokens, ${wallSeconds.toFixed(1)} seconds, ${passed} of ${runs} passed`;
+  const style = "fill:transparent;cursor:pointer";
+  const attrs = { cx: x, cy: y, r: 13, tabindex: 0, role: "button", "aria-label": words, style };
+  const hit = el("circle", { ...attrs, "data-point": `${p.model.key}:${p.arm}` }, group);
+  bindTip(hit, p, draw, setup);
+  bindPick(hit, () => pick(p.model.key));
   return group;
 }
 
-function height(width: number): number {
-  const beside = window.matchMedia("(min-width: 921px)").matches ? byId("tapes").offsetHeight : 0;
-  return Math.round(beside ? clamp(beside, 280, 460) : clamp(width * 0.68, 280, 370));
+/** Picks on a click, Enter or Space, like any button. */
+function bindPick(hit: SVGElement, pick: () => void): void {
+  hit.addEventListener("click", pick);
+  hit.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    pick();
+  });
 }
 
-const DASH: Readonly<Record<ReleaseModelId, string>> = { deepseek: "6 4", qwen: "2 3" };
+/** Swaps in a new drawing and puts the keyboard focus back on the same point. */
+function replaceKeepingFocus(host: HTMLElement, ...nodes: Element[]): void {
+  const focused = host.contains(document.activeElement)
+    ? document.activeElement?.getAttribute("data-point")
+    : undefined;
+  host.replaceChildren(...nodes);
+  if (focused)
+    host.querySelector<SVGElement>(`[data-point="${focused}"]`)?.focus({ preventScroll: true });
+}
 
-/** Redraws the scatter for the view at the host's width. */
-export function drawScatter(view: View, mode: Mode = "rest"): void {
+/** A line from the picked model's written handoff to its engram. */
+function drawLink(svg: SVGSVGElement, points: readonly Point[], picked: string, s: Scale): void {
+  const [from, to] = linkEnds(points, picked) ?? [];
+  if (!from || !to) return;
+  const line = { class: "front", x1: s.X(from.x), y1: s.Y(from.y), x2: s.X(to.x), y2: s.Y(to.y) };
+  el("line", line, svg);
+}
+
+function height(width: number): number {
+  const beside = window.matchMedia("(min-width: 921px)").matches
+    ? byId("tapes-panel").offsetHeight - 90
+    : 0;
+  return Math.round(beside ? clamp(beside, 320, 460) : clamp(width * 1.05, 320, 420));
+}
+
+/** Redraws the chart for the view at the host's width; clicking a point picks its model. */
+export function drawScatter(view: View, pick: (key: string) => void, mode: Mode = "rest"): void {
   const host = byId("plot");
   const W = host.clientWidth;
   if (!W) return;
-  const all = releaseModelResults(view.suite);
-  const shown = all.filter((p) => view.model === "both" || p.model === view.model);
-  const s = scaleFor(all, W, height(W));
-  const aria = "Median prompt tokens against median wall time, one point per arm and model";
+  const points = pointsOf(view.suite);
+  const s = scaleFor(points, W, height(W));
+  const against = baseline(view.suite).own;
   const svg = el("svg", {
     viewBox: `0 0 ${W} ${s.H}`,
     height: s.H,
     role: "group",
-    "aria-label": aria,
+    "aria-label": `Prompt tokens and wall time of each model, as shares of its ${against}`,
   });
   if (mode !== "rest" && moving()) svg.classList.add(mode);
-  drawAxes(svg, s);
-  for (const model of MODEL_IDS) {
-    const list = shown.filter((p) => p.model === model);
-    if (list.length) drawFrontier(svg, list, s, DASH[model]);
-  }
+  drawAxes(svg, s, view.suite);
+  drawLink(svg, points, view.model, s);
+  /* After the grid and the link, so no line crosses the words. */
+  label(svg, L + 8, s.H - B - 8, ZONE, { class: "zone" });
   const tip = document.createElement("div");
   tip.className = "tip";
   tip.hidden = true;
-  for (const p of shown) {
-    const group = drawPoint(svg, p, s, tip);
-    if (p.arm !== "engram") continue;
-    const others = shown
-      .filter((q) => q !== p)
-      .map((q) => [s.X(q.tokens), s.Y(q.wallSeconds)] as const);
-    labelEngram(group, p, others, s);
-  }
-  host.replaceChildren(svg, tip);
+  const space = spaceFor(points, s, view.model);
+  const draw = { suite: view.suite, s, tip, picked: view.model, pick };
+  /* The picked model is drawn last, so it sits on top. */
+  const ordered = [...points].sort(
+    (a, b) => Number(a.model.key === view.model) - Number(b.model.key === view.model),
+  );
+  const drawn = ordered.map((p) => [p, drawPoint(svg, p, draw)] as const);
+  /* The picked model's name gets the first choice of spot. */
+  for (const [p, group] of drawn.reverse()) if (p.arm === "engram") placeLabel(group, p, s, space);
+  replaceKeepingFocus(host, svg, tip);
+  byId("plot-title").textContent = `Every model against its ${against}`;
 }
