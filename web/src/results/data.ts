@@ -87,9 +87,16 @@ export const SUITES: readonly Suite[] = [
     id: "relay",
     label: "Hand over",
     limit: 360,
-    says: "One agent fixes half a bug and a second one finishes it. Without engram, the first leaves a notes file or a written handoff. Tokens and time are the second agent's.",
+    says: "One agent fixes half a bug and a second one finishes it. Without engram, the first leaves a notes file or a written handoff. Tokens and time are the second agent's. Hy4 ran too few hand-overs to show.",
   },
 ];
+
+/** Why a model has no numbers for a task. It names no setup: any one of them may be the gap. */
+export function whyMissing(model: ModelRun, suite: SuiteId): string {
+  if (model.version === "1.5.0" && suite === "relay")
+    return "Hand over ran only in the 1.6.0 round.";
+  return `${model.name} has too few runs of this task to show.`;
+}
 
 /** The time limit of a task in the round that ran `version`. */
 export function limitOf(suite: SuiteId, version: Version): number {

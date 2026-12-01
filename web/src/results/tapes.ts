@@ -5,9 +5,18 @@
 
 import { byId, clamp, cssVar, fit } from "../dom.ts";
 import { formatNumber } from "../lib/format.ts";
-import { type Cell, type ModelRun, PLANNED16, type SuiteId } from "../lib/rounds.ts";
+import type { Cell, ModelRun, SuiteId } from "../lib/rounds.ts";
 import { type Mode, moving, tween } from "../motion.ts";
-import { ARMS, type Arm, armName, baseline, limitOf, modelByKey, type View } from "./data.ts";
+import {
+  ARMS,
+  type Arm,
+  armName,
+  baseline,
+  limitOf,
+  modelByKey,
+  type View,
+  whyMissing,
+} from "./data.ts";
 
 const PER_ROW = 20;
 let stop = () => {};
@@ -25,10 +34,7 @@ type Measure = {
   readonly note: Note;
 };
 
-const sample: Note = ({ cell }, model, suite) => {
-  const going = model.version === "1.6.0" && cell.runs < PLANNED16[suite] ? " so far" : "";
-  return `${cell.runs} runs${going}`;
-};
+const sample: Note = ({ cell }) => `${cell.runs} runs`;
 
 const result: Note = ({ cell }, model, suite) => {
   const stopped = cell.wallSeconds >= limitOf(suite, model.version) ? " · hit the time limit" : "";
@@ -123,13 +129,6 @@ function fillTape({ ctx, size, squares, arm, value, show, shown }: Tape, upto: n
   shown.textContent = show(upto < squares ? (value * Math.floor(upto)) / squares : value);
 }
 
-/** Why a model has nothing to show for a task. */
-function missing(model: ModelRun, suite: SuiteId): string {
-  if (model.version === "1.5.0" && suite === "relay")
-    return "Hand over ran only in the 1.6.0 round.";
-  return `${model.name} has no engram runs of this task yet.`;
-}
-
 /** Draws both charts of the picked model, in the given motion mode. */
 export function drawTapes(view: View, mode: Mode = "rest"): void {
   stop();
@@ -140,7 +139,7 @@ export function drawTapes(view: View, mode: Mode = "rest"): void {
     byId(measure.unit).textContent = rows.length ? unit : "";
     byId(measure.host).innerHTML = rows.length
       ? markup(model, view.suite, rows, measure)
-      : `<p class="none">${missing(model, view.suite)}</p>`;
+      : `<p class="none">${whyMissing(model, view.suite)}</p>`;
   }
   const base = model.suites[view.suite]?.scratch;
   if (!rows.length || !base) return;
