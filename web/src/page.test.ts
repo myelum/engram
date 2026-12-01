@@ -8,6 +8,7 @@ import { getReleaseSuite, type ReleaseArm, releaseResult } from "./lib/release-b
 import {
   type ArmId,
   type Cell,
+  CURRENT,
   MODEL_RUNS,
   medianSaving,
   passTotal,
@@ -76,11 +77,16 @@ function cellOf(model: string, suite: SuiteId, arm: ArmId): Cell {
 
 describe("what the headline medians hide", () => {
   it("names the model that read more and the setups that passed as much or more", () => {
-    const worse =
-      cellOf("hy4", "resume", "engram").tokens / cellOf("hy4", "resume", "scratch").tokens;
-    expect(page).toContain(`Resuming, Hy4 read ${Math.round((worse - 1) * 100)}% more`);
+    const reads = (model: string) =>
+      cellOf(model, "resume", "engram").tokens / cellOf(model, "resume", "scratch").tokens;
+    // The sentence names Hy4 as the one model that read more.
+    expect(reads("hy4")).toBeGreaterThan(1.05);
+    for (const { key } of CURRENT) if (key !== "hy4") expect(reads(key)).toBeLessThanOrEqual(1.05);
+    expect(page).toContain(`Resuming, Hy4 read ${Math.round((reads("hy4") - 1) * 100)}% more`);
     const [resumed, runs] = passTotal("resume", "engram");
     expect(passTotal("resume", "scratch")[0]).toBe(resumed);
+    expect(passTotal("resume", "previous")[0]).toBeGreaterThan(resumed);
+    expect(passTotal("resume", "older")[0]).toBeGreaterThan(resumed);
     expect(page).toContain(
       `engram passed ${resumed} of ${runs} runs, as many as from scratch but fewer than 1.5.0 (${passTotal("resume", "previous")[0]}) and 1.4.0 (${passTotal("resume", "older")[0]}).`,
     );
@@ -117,6 +123,8 @@ describe("what the headline medians hide", () => {
 
 describe("the headline figures", () => {
   it("states the token savings against starting from scratch", () => {
+    expect(medianSaving("resume")).toBeGreaterThan(0);
+    expect(medianSaving("coding")).toBeGreaterThan(0);
     expect(page).toContain(`to resume a task</dt><dd>${medianSaving("resume")}%</dd>`);
     expect(page).toContain(`to fix a real bug</dt><dd>${medianSaving("coding")}%</dd>`);
   });

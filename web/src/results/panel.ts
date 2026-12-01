@@ -2,6 +2,7 @@
 
 import { byId, say } from "../dom.ts";
 import { formatNumber } from "../lib/format.ts";
+import { TRAPS16 } from "../lib/round16-data.ts";
 import {
   CURRENT,
   MODEL_RUNS,
@@ -21,7 +22,7 @@ import {
   SUITES,
   type View,
 } from "./data.ts";
-import { delta, factsOf, losses } from "./reading.ts";
+import { delta, factsOf, losses, trapLosses } from "./reading.ts";
 import { drawTapes } from "./tapes.ts";
 
 const view: View = { suite: "resume", model: "glm" };
@@ -33,7 +34,9 @@ function drawTable(): void {
     ARMS.flatMap(({ id }) => {
       const cell = model.suites[view.suite]?.[id];
       if (!cell) return [];
-      const setup = armName(id, model.version, view.suite);
+      // A model can appear in both rounds, so the earlier round's rows say so.
+      const round = model.version === "1.5.0" ? " · 1.5.0 round" : "";
+      const setup = `${armName(id, model.version, view.suite)}${round}`;
       return [
         `<tr><td>${model.name}<small>${setup}</small></td><td>${formatNumber(cell.tokens)}</td><td>${cell.wallSeconds.toFixed(1)} s</td><td>${cell.passed}/${cell.runs}</td></tr>`,
       ];
@@ -153,7 +156,11 @@ export function buildNotes(): void {
   partial.textContent = `The 1.6.0 round is still running: ${RUNS16_DONE} of ${RUNS16_PLANNED} runs so far, so these numbers will move.`;
   const trap =
     "Hand over: no setup followed the planted false note, so engram's check of notes made no difference there.";
-  const lines = [...losses(CURRENT), ...(NO_TRAP_FOLLOWED ? [trap] : [])];
+  const lines = [
+    ...losses(CURRENT),
+    ...trapLosses(TRAPS16, CURRENT),
+    ...(NO_TRAP_FOLLOWED ? [trap] : []),
+  ];
   byId("losses").insertAdjacentHTML("afterbegin", lines.map((line) => `<li>${line}</li>`).join(""));
 }
 

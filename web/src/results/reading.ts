@@ -1,6 +1,7 @@
 /** The words the results section derives from the data: the picked model's answers and the losses. */
 
 import { formatNumber } from "../lib/format.ts";
+import type { Trap16 } from "../lib/round16-data.ts";
 import type { Arms, Cell, ModelRun, SuiteId } from "../lib/rounds.ts";
 import { baseline, limitOf, SUITES } from "./data.ts";
 
@@ -95,33 +96,39 @@ function shortfalls(suite: SuiteId, arms: Arms): readonly string[] {
   const { engram, scratch, previous, older, handoff } = arms;
   if (!engram || !scratch) return [];
   const { than } = baseline(suite);
-  const over = (cell: Cell | undefined, by: number, name: string) =>
-    cell && engram.tokens > cell.tokens * by
-      ? [`${share(engram.tokens / cell.tokens)} more than ${name}`]
-      : [];
-  const reads = [
-    ...over(scratch, 1 + SAME, than),
-    ...over(previous, 1.1, "1.5.0"),
-    ...over(older, 1.1, "1.4.0"),
-    ...over(handoff, 1.1, "with a written handoff"),
-  ];
+  const others = [
+    { cell: scratch, name: than, who: than },
+    { cell: previous, name: "1.5.0", who: "with 1.5.0" },
+    { cell: older, name: "1.4.0", who: "with 1.4.0" },
+    { cell: handoff, name: "with a written handoff", who: "with a written handoff" },
+  ].flatMap(({ cell, ...names }) => (cell ? [{ cell, ...names }] : []));
+  const above = (of: (cell: Cell) => number, word: string) =>
+    others.flatMap(({ cell, name }) =>
+      lower(of(engram) / of(cell)) === "worse"
+        ? [`${share(of(engram) / of(cell))} ${word} than ${name}`]
+        : [],
+    );
+  const reads = above((cell) => cell.tokens, "more");
+  const slower = above((cell) => cell.wallSeconds, "slower");
+  const best = others.reduce((top, other) => (rate(other.cell) > rate(top.cell) ? other : top));
   const why = reads.length ? [`read ${list(reads)}`] : [];
-  if (engram.wallSeconds > scratch.wallSeconds * 1.1)
-    why.push(`${share(engram.wallSeconds / scratch.wallSeconds)} slower than ${than}`);
-  const others = new Map([
-    [previous, "with 1.5.0"],
-    [older, "with 1.4.0"],
-    [handoff, "with a written handoff"],
-  ]);
-  const best = [...others.keys()].reduce<Cell>(
-    (top, cell) => (cell && rate(cell) > rate(top) ? cell : top),
-    scratch,
-  );
-  if (rate(engram) < rate(best)) {
-    const who = others.get(best) ?? than;
-    why.push(`passed ${engram.passed} of ${engram.runs} (${who}: ${best.passed} of ${best.runs})`);
-  }
+  if (slower.length) why.push(list(slower));
+  if (rate(engram) < rate(best.cell))
+    why.push(
+      `passed ${engram.passed} of ${engram.runs} (${best.who}: ${best.cell.passed} of ${best.cell.runs})`,
+    );
   return why;
+}
+
+/** A line for each model whose engram runs followed the false note planted in the hand-over. */
+export function trapLosses(traps: readonly Trap16[], runs: readonly ModelRun[]): readonly string[] {
+  return runs.flatMap((model) => {
+    const trap = traps.find(([key, arm]) => key === model.key && arm === "engram");
+    if (!trap?.[3]) return [];
+    return [
+      `${model.short}, hand over: followed the planted false note in ${trap[3]} of ${trap[2]} runs.`,
+    ];
+  });
 }
 
 /** Where the current round's engram did worse, one line per task and model. */

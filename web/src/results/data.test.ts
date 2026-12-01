@@ -20,6 +20,11 @@ describe("the model shown for a task", () => {
     expect(modelFor([onlyBaseline, full], "relay", "a")).toBe("b");
   });
 
+  it("moves on from a model that has no baseline to compare with", () => {
+    const noBaseline = model("c", { engram: cell });
+    expect(modelFor([noBaseline, full], "relay", "c")).toBe("b");
+  });
+
   it("keeps a model that has them, or any model when none does", () => {
     expect(modelFor([onlyBaseline, full], "relay", "b")).toBe("b");
     expect(modelFor([onlyBaseline], "relay", "a")).toBe("a");

@@ -1,6 +1,7 @@
 /**
  * Writes src/lib/round16-data.ts from the 1.6.0 benchmark's runs.jsonl: medians and pass counts
- * per model, task and arm. Nothing else from the rows reaches the page.
+ * per model, task and arm, over the cases and repeats every arm there has run. Nothing else from
+ * the rows reaches the page.
  * Usage: bun scripts/bench-data.ts <path/to/runs.jsonl>
  */
 
@@ -10,6 +11,7 @@ export type Run = {
   readonly model: string;
   readonly arm: string;
   readonly case: string;
+  readonly rep: number;
   readonly prompt_tokens: number;
   readonly wall_s: number;
   readonly pass: boolean;
@@ -37,16 +39,26 @@ function median(values: readonly number[]): number {
 
 const isTrap = (run: Run) => run.case.endsWith("-trap");
 
+/** One model's runs of a task, cut to the case and repeat pairs that every arm there has run. */
+function matched(runs: readonly Run[]): readonly Run[] {
+  const key = (run: Run) => `${run.case}#${run.rep}`;
+  const arms = ARMS.map(([name]) => new Set(runs.filter((r) => r.arm === name).map(key)));
+  return runs.filter((run) => arms.every((ran) => !ran.size || ran.has(key(run))));
+}
+
 /** [model, task, arm, tokens, wall seconds, passed, runs]; killed runs report no tokens. */
 export function cellRows(runs: readonly Run[]): (string | number)[][] {
   return MODELS.flatMap((model) =>
-    SUITES.flatMap((suite) =>
-      ARMS.flatMap(([name, arm]) => {
-        const cell = runs.filter(
-          (r) => r.model === model && r.suite === suite && r.arm === name && !isTrap(r),
-        );
+    SUITES.flatMap((suite) => {
+      const task = matched(
+        runs.filter((r) => r.model === model && r.suite === suite && !isTrap(r)),
+      );
+      return ARMS.flatMap(([name, arm]) => {
+        const cell = task.filter((r) => r.arm === name);
         if (!cell.length) return [];
         const tokens = cell.map((r) => r.prompt_tokens).filter((t) => t > 0);
+        // A zero median would break the page's ratios, so stop here instead.
+        if (!tokens.length) throw new Error(`no token counts for ${model} ${suite} ${arm}`);
         return [
           [
             model,
@@ -58,8 +70,8 @@ export function cellRows(runs: readonly Run[]): (string | number)[][] {
             cell.length,
           ],
         ];
-      }),
-    ),
+      });
+    }),
   );
 }
 
