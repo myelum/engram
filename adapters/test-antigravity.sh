@@ -629,6 +629,21 @@ test_auto_init_failure_never_costs_notes() {
   notes_of "$(FAKE_INIT=hang ENGRAM_AUTO_INIT=on ENGRAM_BIN="$fake" invoke s-init-hung)" >/dev/null
 }
 
+# Memory text reaches jq on stdin only, never as an argument another user could list.
+test_memory_text_stays_out_of_argv() {
+  local spy="$tmp/spy" real text
+  real="$(command -v jq)"
+  mkdir -p "$spy"
+  printf '%s\n' '#!/usr/bin/env bash' "printf '%s\\n' \"\$@\" >>'$spy/argv'" \
+    "exec '$real' \"\$@\"" >"$spy/jq"
+  chmod +x "$spy/jq"
+  touch_file s-argv "$REPO/src/a.rs"
+  text="$(notes_of "$(PATH="$spy:$PATH" invoke s-argv)")"
+  [[ "$text" == "$HEADER"* && "$text" == *'Alpha is load bearing'* ]] || fail "spied notes: $text"
+  [[ -s "$spy/argv" ]] || fail "jq spy was not used"
+  ! grep -q 'Alpha is load bearing' "$spy/argv" || fail "memory text reached jq arguments"
+}
+
 main() {
   command -v jq >/dev/null || fail "jq missing"
   make_stubs
@@ -642,6 +657,7 @@ main() {
   test_queue_writers_take_turns
   test_queue_writers_take_turns_without_flock
   test_injects_queued_notes_once
+  test_memory_text_stays_out_of_argv
   test_looks_up_newest_unique_paths_under_workspaces
   test_workspace_subdirectory_uses_the_registered_root
   test_ignores_queue_lines_that_are_not_absolute

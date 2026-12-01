@@ -562,6 +562,27 @@ test_lock_swap_symlink_skipped() {
   [[ "$(cat "$target")" == "untouched" ]] || fail "append followed symlink swapped in during lock wait"
 }
 
+# The raw event reaches jq on stdin only: never as an argument, never in a child's environment.
+test_event_stays_out_of_argv_and_env() {
+  local spy="$tmp/spy" real payload script
+  ensure_repo
+  real="$(command -v jq)"
+  mkdir -p "$spy"
+  printf '%s\n' '#!/usr/bin/env bash' "printf '%s\\n' \"\$@\" >>'$spy/argv'" "env >>'$spy/env'" \
+    "exec '$real' \"\$@\"" >"$spy/jq"
+  chmod +x "$spy/jq"
+  payload="$(jq -cn --arg cwd "$tmp/repo" '{hook_event_name:"Stop",session_id:"s-spy",cwd:$cwd,
+    prompt:"EVENT_MARKER_PROMPT",tool_input:{content:"EVENT_MARKER_TOOL"},agent_id:"a1"}')"
+  for script in "$script_dir/claude-code/engram-hook.sh" "$CONTEXT_HOOK" "$HANDOFF_HOOK"; do
+    printf '%s' "$payload" | PATH="$spy:$PATH" ENGRAM_CMDLOG=on "$script" >/dev/null
+    jq -e '.session == "s-spy" and .subagent == true' <<<"$(last_log)" >/dev/null \
+      || fail "metadata lost for $script: $(last_log)"
+  done
+  [[ -s "$spy/argv" && -s "$spy/env" ]] || fail "jq spy was not used"
+  ! grep -q EVENT_MARKER "$spy/argv" || fail "event content reached jq arguments"
+  ! grep -q EVENT_MARKER "$spy/env" || fail "event content reached a child environment"
+}
+
 main() {
   command -v jq >/dev/null || fail "jq missing"
   local tests=(
@@ -579,6 +600,7 @@ main() {
     test_unsafe_permissions_skip
     test_oversized_line_skipped
     test_lock_swap_symlink_skipped
+    test_event_stays_out_of_argv_and_env
   ) t
   (($# == 0)) || tests=("$@")
   for t in "${tests[@]}"; do

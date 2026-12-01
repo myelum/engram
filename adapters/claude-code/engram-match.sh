@@ -88,8 +88,9 @@ main() {
   [[ -n "$engram_match_text" ]] || emit_empty "$engram_match_empty_reason"
   log_hook_run "$(LC_ALL=C && printf '%s' "${#engram_match_text}")" "" \
     "$engram_match_truncation" "$engram_match_ids"
-  jq -cn --arg text "$engram_match_text" \
-    '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $text}}'
+  # Stored text goes in on stdin, so it never reaches a process list.
+  printf '%s' "$engram_match_text" \
+    | jq -Rsc '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: .}}'
 }
 
 main "$@"

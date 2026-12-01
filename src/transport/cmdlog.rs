@@ -66,7 +66,9 @@ struct Line {
     response: Response,
     ms: u64,
     bytes: usize,
-    root: Option<String>,
+    /// `null` when unresolved; absent when the path is withheld by secret screening.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    root: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     harness: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -193,7 +195,7 @@ impl Pending {
             response: self.response,
             ms: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
             bytes: self.bytes,
-            root: canonical_root(self.root),
+            root: root_field(canonical_root(self.root)),
             harness: env_label("ENGRAM_HARNESS"),
             session: env_label("ENGRAM_SESSION"),
         };
@@ -209,6 +211,15 @@ fn canonical_root(explicit: Option<PathBuf>) -> Option<String> {
     let target = explicit.or_else(|| std::env::current_dir().ok())?;
     let canonical = fs::canonicalize(target).ok()?;
     Some(canonical.to_string_lossy().into_owned())
+}
+
+/// The `root` field of a line. A path that looks like it holds a credential is withheld, because
+/// `init` refuses such a root and the log must not keep what the ledger rejected.
+fn root_field(root: Option<String>) -> Option<Value> {
+    match root {
+        Some(path) if detect_secret(&path).is_some() => None,
+        other => Some(other.map_or(Value::Null, Value::String)),
+    }
 }
 
 /// A caller label from the environment: a short plain token with no credential shape.

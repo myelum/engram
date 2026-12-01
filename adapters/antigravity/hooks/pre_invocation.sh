@@ -198,7 +198,8 @@ main() {
   text="$HEADER$notes"
   log_hook_run "$(LC_ALL=C && printf '%s' "${#text}")" "" "$truncation" "$ids"
   # Never `metadata`: the model must see exactly this text.
-  jq -cn --arg text "$text" '{injectSteps: [{systemMessage: {systemMessage: $text}}]}'
+  # On stdin, so stored text never reaches a process list.
+  printf '%s' "$text" | jq -Rsc '{injectSteps: [{systemMessage: {systemMessage: .}}]}'
 }
 
 main "$@"

@@ -380,6 +380,23 @@ test_term_ignoring_engram_cannot_outlast_the_hook() {
   ((SECONDS - start <= 10)) || fail "TERM-ignoring status held the hook $((SECONDS - start))s"
 }
 
+# Memory text reaches jq on stdin only, never as an argument another user could list.
+test_memory_text_stays_out_of_argv() {
+  local spy="$tmp/spy" real ctx
+  real="$(command -v jq)"
+  mkdir -p "$spy"
+  printf '%s\n' '#!/usr/bin/env bash' "printf '%s\\n' \"\$@\" >>'$spy/argv'" \
+    "exec '$real' \"\$@\"" >"$spy/jq"
+  chmod +x "$spy/jq"
+  printf 'fn gamma() {}\n' >"$REPO/src/argv.rs"
+  remember --kind finding --id F-0a1b2c4f --title "ARGV_MARKER note" --text "Body of gamma." \
+    --evidence src/argv.rs:1-1
+  ctx="$(context_of "$(PATH="$spy:$PATH" hook s-argv "$REPO" "$REPO/src/argv.rs")")"
+  [[ "$ctx" == *ARGV_MARKER* ]] || fail "spied read: $ctx"
+  [[ -s "$spy/argv" ]] || fail "jq spy was not used"
+  ! grep -q ARGV_MARKER "$spy/argv" || fail "memory text reached jq arguments"
+}
+
 main() {
   command -v jq >/dev/null || fail "jq missing"
   make_stub
@@ -399,6 +416,7 @@ main() {
   test_lib_runs_as_a_command
   test_logs_one_line_per_run
   test_term_ignoring_engram_cannot_outlast_the_hook
+  test_memory_text_stays_out_of_argv
   printf 'PASS: match hook checks passed\n'
 }
 
