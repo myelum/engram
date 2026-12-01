@@ -11,13 +11,17 @@ use crate::source::git::{
     GitWorktreeInfo, compute_worktree_baseline, read_git_index_hints_for_git,
 };
 pub use crate::source::indexing::can_stat_skip_bulk_file;
-use crate::source::parser::{PARSER_VERSION, extract_symbols};
+use crate::source::parser::PARSER_VERSION;
 use crate::source::paths::{
-    FileSkipReason, RepoIgnoreCache, RootHandle, SourceLanguage, VerifiedFileRead,
-    is_excluded_relative_path, language_for_path, metadata_mtime_ns, read_confined_file,
+    RepoIgnoreCache, RootHandle, is_excluded_relative_path, language_for_path, metadata_mtime_ns,
 };
+use crate::source::refresh::refresh_deferring_restamp;
+pub use crate::source::refresh::{
+    PublishFileInput, RefreshOutcome, RefreshTarget, publish_verified_read, refresh_single_file,
+};
+pub(crate) use crate::source::refresh::{build_cached_rows, is_cached_row_unchanged};
 use crate::source::walk::{NestedBoundaries, build_pruned_walker, walk_worktree_files};
-use crate::store::cache::{CachedFileRow, CachedSymbolRow, WorktreeCache};
+use crate::store::cache::{RowRestamp, WorktreeCache};
 
 /// Maximum time reserved for pre-FTS dirty discovery inside the 50 ms service deadline.
 pub const DISCOVERY_TIME_RESERVE: Duration = Duration::from_millis(10);
@@ -61,6 +65,7 @@ pub fn run_bounded_discovery(
         reserved_bytes: 0,
         last_examined: cursor.clone(),
         wrapped: true,
+        restamps: Vec::new(),
     };
 
     if phase == "tracked"
@@ -108,7 +113,8 @@ pub fn run_bounded_discovery(
     } else {
         cursor = state.last_examined;
     }
-    let _ = cache.update_discovery_watermark(&phase, &cursor, &baseline)?;
+    // A commit per restamp spent the reserve, so the watermark commit carries them all.
+    let _ = cache.update_discovery_watermark(&phase, &cursor, &baseline, &state.restamps)?;
     Ok(report)
 }
 
@@ -119,6 +125,8 @@ struct DiscoveryState {
     reserved_bytes: u64,
     last_examined: String,
     wrapped: bool,
+    /// Racy rows verified unchanged in this pass; at most one per probe.
+    restamps: Vec<RowRestamp>,
 }
 
 impl DiscoveryState {
@@ -278,7 +286,7 @@ fn visit_discovery_candidate(
     st.reserved_bytes = st.reserved_bytes.saturating_add(size_if_dirty);
     st.last_examined = rel_path.to_owned();
 
-    match refresh_single_file(
+    match refresh_deferring_restamp(
         root,
         git,
         cache,
@@ -288,6 +296,7 @@ fn visit_discovery_candidate(
             now_secs,
         },
         skipped,
+        &mut st.restamps,
     )? {
         RefreshOutcome::Published(_) | RefreshOutcome::Removed => {
             st.changed_files += 1;
@@ -367,224 +376,4 @@ fn probe_dirty_size(
     } else {
         Ok(None)
     }
-}
-
-/// Outcome of refreshing one source file into `cache.db`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RefreshOutcome {
-    Published(u64),
-    Unchanged,
-    Removed,
-    Skipped,
-}
-
-/// Target descriptor for refreshing one source file into `cache.db`.
-pub struct RefreshTarget<'a> {
-    pub rel_path: &'a str,
-    pub index_oid: Option<&'a str>,
-    pub now_secs: i64,
-}
-
-/// Captures `expected_file_gen` BEFORE reading live bytes, enforces uniform ignore + confinement,
-/// hashes, parses outside lock, and publishes fenced against `expected_file_gen`.
-pub fn refresh_single_file(
-    root: &RootHandle,
-    git: &GitWorktreeInfo,
-    cache: &mut WorktreeCache,
-    target: RefreshTarget<'_>,
-    skipped: &mut SkippedCounts,
-) -> Result<RefreshOutcome, DomainError> {
-    let Some(lang) = language_for_path(target.rel_path) else {
-        return Ok(RefreshOutcome::Skipped);
-    };
-    let policy = Some(git.common_dir.as_deref());
-    // Resolve exact OS directory-entry spelling BEFORE capturing the pre-IO `file_gen` fence!
-    let resolved_key =
-        match crate::source::paths::resolve_confined_spelling(root, target.rel_path, policy) {
-            Ok(k) => k,
-            Err(FileSkipReason::Missing) => {
-                if let Some(ex) = cache.get_file(target.rel_path)? {
-                    let _ = cache.remove_file_fenced(target.rel_path, ex.file_gen)?;
-                    return Ok(RefreshOutcome::Removed);
-                }
-                return Ok(RefreshOutcome::Skipped);
-            }
-            Err(reason) => {
-                reason.record(skipped);
-                if let Some(ex) = cache.get_file(target.rel_path)? {
-                    let _ = cache.remove_file_fenced(target.rel_path, ex.file_gen)?;
-                }
-                return Ok(RefreshOutcome::Skipped);
-            }
-        };
-
-    let existing = cache.get_file(&resolved_key)?;
-    let expected_gen = existing.as_ref().map(|r| r.file_gen);
-
-    let read = match read_confined_file(root, &resolved_key, true, policy) {
-        Ok(r) => r,
-        Err(FileSkipReason::Missing) => {
-            if let Some(fg) = expected_gen {
-                let _ = cache.remove_file_fenced(&resolved_key, fg)?;
-                return Ok(RefreshOutcome::Removed);
-            }
-            return Ok(RefreshOutcome::Skipped);
-        }
-        Err(reason) => {
-            reason.record(skipped);
-            if let Some(fg) = expected_gen {
-                let _ = cache.remove_file_fenced(&resolved_key, fg)?;
-            }
-            return Ok(RefreshOutcome::Skipped);
-        }
-    };
-    if read.path_key != resolved_key {
-        skipped.busy += 1;
-        return Ok(RefreshOutcome::Skipped);
-    }
-
-    let blob_id = crate::source::git::hash_working_blob(git.blob_alg, &read.bytes);
-    if is_cached_row_unchanged(existing.as_ref(), &read, &blob_id, target.index_oid) {
-        if let Some(row) = existing.as_ref() {
-            restamp_racy_row(cache, row, target.now_secs);
-        }
-        return Ok(RefreshOutcome::Unchanged);
-    }
-    publish_verified_read(
-        PublishFileInput {
-            read: &read,
-            blob_id: &blob_id,
-            lang,
-            index_oid: target.index_oid,
-            expected_file_gen: expected_gen,
-            now_secs: target.now_secs,
-        },
-        cache,
-        skipped,
-    )
-}
-
-/// Verified file payload ready for fenced cache publication using pre-IO `expected_file_gen`.
-pub struct PublishFileInput<'a> {
-    pub read: &'a VerifiedFileRead,
-    pub blob_id: &'a str,
-    pub lang: SourceLanguage,
-    pub index_oid: Option<&'a str>,
-    pub expected_file_gen: Option<u64>,
-    pub now_secs: i64,
-}
-
-/// Parses and publishes an already-read, verified file into `cache.db`, fenced against the
-/// `expected_file_gen` observed BEFORE reading live source bytes (`ARCHITECTURE.md:159`).
-pub fn publish_verified_read(
-    input: PublishFileInput<'_>,
-    cache: &mut WorktreeCache,
-    skipped: &mut SkippedCounts,
-) -> Result<RefreshOutcome, DomainError> {
-    let Ok(text) = std::str::from_utf8(&input.read.bytes) else {
-        skipped.non_utf8 += 1;
-        return Ok(RefreshOutcome::Skipped);
-    };
-    let extracted = match extract_symbols(input.lang, text) {
-        Ok(s) => s,
-        Err(reason) => {
-            reason.record(skipped);
-            if let Some(fg) = input.expected_file_gen {
-                let _ = cache.remove_file_fenced(&input.read.path_key, fg)?;
-            }
-            return Ok(RefreshOutcome::Skipped);
-        }
-    };
-    let (file_row, symbols) = build_cached_rows(
-        input.read,
-        input.blob_id,
-        input.index_oid,
-        input.expected_file_gen,
-        input.now_secs,
-        extracted,
-    );
-    match cache.publish_file_symbols(input.expected_file_gen, &file_row, &symbols)? {
-        Some(_) => Ok(RefreshOutcome::Published(input.read.size)),
-        None => {
-            skipped.busy += 1;
-            Ok(RefreshOutcome::Skipped)
-        }
-    }
-}
-
-/// Re-stamps `indexed_at` on a racy row just verified unchanged so later discovery passes can
-/// stat-skip it again instead of re-hashing it every pass (racy-git rule, see `indexing.rs`).
-fn restamp_racy_row(cache: &mut WorktreeCache, row: &CachedFileRow, now_secs: i64) {
-    if row.mtime_ns.div_euclid(1_000_000_000) >= row.indexed_at {
-        let _ = cache.restamp_indexed_at_fenced(&row.path_key, row.file_gen, now_secs);
-    }
-}
-
-pub(crate) fn is_cached_row_unchanged(
-    existing: Option<&CachedFileRow>,
-    read: &VerifiedFileRead,
-    blob_id: &str,
-    index_oid: Option<&str>,
-) -> bool {
-    let Some(row) = existing else {
-        return false;
-    };
-    row.blob_id == blob_id
-        && row.parser_version == PARSER_VERSION
-        && row.handle_identity == read.handle_identity
-        && row.size == i64::try_from(read.size).unwrap_or(i64::MAX)
-        && row.mtime_ns == read.mtime_ns
-        && row.index_oid.as_deref() == index_oid
-}
-
-pub(crate) fn build_cached_rows(
-    read: &VerifiedFileRead,
-    blob_id: &str,
-    index_oid: Option<&str>,
-    expected_gen: Option<u64>,
-    now_secs: i64,
-    extracted: Vec<crate::source::parser::ExtractedSymbol>,
-) -> (CachedFileRow, Vec<CachedSymbolRow>) {
-    let mut payload_bytes: i64 = 0;
-    let mut symbols: Vec<CachedSymbolRow> = extracted
-        .into_iter()
-        .map(|s| {
-            payload_bytes += if s.is_call {
-                (s.name.len() + 24) as i64
-            } else {
-                (s.name.len() + s.signature.len() + 64) as i64
-            };
-            CachedSymbolRow {
-                rowid: 0,
-                path_key: read.path_key.clone(),
-                blob_id: blob_id.to_owned(),
-                parser_version: PARSER_VERSION,
-                kind: s.kind,
-                is_call: s.is_call,
-                name: s.name,
-                enclosing_symbol: s.enclosing_symbol,
-                signature: s.signature,
-                first_line: s.first_line,
-                last_line: s.last_line,
-                ordinal: s.ordinal,
-                span_hash: None,
-            }
-        })
-        .collect();
-    crate::source::span::span_hashes_for(&read.bytes, &mut symbols);
-    let file_row = CachedFileRow {
-        path_key: read.path_key.clone(),
-        display_path: read.path_key.clone(),
-        handle_identity: read.handle_identity.clone(),
-        size: i64::try_from(read.size).unwrap_or(i64::MAX),
-        mtime_ns: read.mtime_ns,
-        index_oid: index_oid.map(str::to_owned),
-        blob_id: blob_id.to_owned(),
-        parser_version: PARSER_VERSION,
-        state: "ok".to_owned(),
-        file_gen: expected_gen.unwrap_or(0),
-        indexed_at: now_secs,
-        payload_bytes,
-    };
-    (file_row, symbols)
 }

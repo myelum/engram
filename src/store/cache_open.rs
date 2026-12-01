@@ -4,7 +4,7 @@ use std::fs::{self, File, OpenOptions};
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use uuid::Uuid;
 
 use crate::contract::{DomainError, ErrorCode};
@@ -17,6 +17,12 @@ use crate::store::ledger_init::sidecar_path;
 use crate::store::{
     ensure_private_dir, open_private_file_create, verify_db_and_sidecars, verify_private_path,
 };
+
+// Test seam: how long each `open_existing` on this thread takes, standing in for a slow
+// filesystem so the deadline-clock test does not depend on the one under `TMPDIR`.
+#[cfg(test)]
+thread_local!(pub(crate) static TEST_OPEN_DELAY: std::cell::Cell<Duration> =
+    const { std::cell::Cell::new(Duration::ZERO) });
 
 /// Outcome of opening or rebuilding a worktree cache without disturbing live readers/writers.
 pub enum CacheOpenResult {
@@ -36,6 +42,8 @@ impl WorktreeCache {
         root_id: &str,
         read_only: bool,
     ) -> Result<CacheOpenResult, DomainError> {
+        #[cfg(test)]
+        std::thread::sleep(TEST_OPEN_DELAY.get());
         let Some(parent) = db_path.parent() else {
             return Ok(CacheOpenResult::NeedsRebuild);
         };
@@ -128,10 +136,14 @@ impl WorktreeCache {
 
 /// Writes the schema and `cache_meta` into the empty file at `db_path`. The caller holds the
 /// exclusive `cache.lock`.
+///
+/// Everything after the connection pragmas commits once: an interrupted creation leaves a file
+/// without an application id, which the next open rebuilds. One commit per statement also cost an
+/// fsync each (about 180 ms on btrfs).
 fn create_cache_db(db_path: &Path, project_id: &str, root_id: &str) -> Result<(), DomainError> {
     // Declared before `conn`: the writable close deletes the sidecars, then the keeper restores them.
     let _sidecars = SidecarKeeper::new(db_path);
-    let conn = Connection::open_with_flags(
+    let mut conn = Connection::open_with_flags(
         db_path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
@@ -145,21 +157,25 @@ fn create_cache_db(db_path: &Path, project_id: &str, root_id: &str) -> Result<()
          PRAGMA wal_autocheckpoint = 1000;",
     )
     .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting cache PRAGMAs"))?;
-    conn.execute_batch(CACHE_SCHEMA_SQL)
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed starting cache setup"))?;
+    tx.execute_batch(CACHE_SCHEMA_SQL)
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed initializing cache schema"))?;
-    conn.pragma_update(None, "application_id", CACHE_APPLICATION_ID)
+    tx.pragma_update(None, "application_id", CACHE_APPLICATION_ID)
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting cache app_id"))?;
-    conn.pragma_update(None, "user_version", CACHE_FORMAT_VERSION)
+    tx.pragma_update(None, "user_version", CACHE_FORMAT_VERSION)
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting cache user_version"))?;
 
     let incarnation = Uuid::new_v4().hyphenated().to_string();
-    conn.execute(
+    tx.execute(
         "INSERT INTO cache_meta (singleton, project_id, root_id, format_version, incarnation, generation, next_file_gen, discovery_phase, discovery_cursor, baseline_id)
          VALUES (1, ?1, ?2, ?3, ?4, 1, 1, 'tracked', '', '')",
         params![project_id, root_id, CACHE_FORMAT_VERSION, incarnation],
     )
     .map_err(|_| DomainError::new(ErrorCode::IoError, "failed inserting cache_meta"))?;
-    Ok(())
+    tx.commit()
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed committing cache setup"))
 }
 
 enum LockedRecheck {
@@ -444,6 +460,52 @@ mod tests {
         assert!(
             sidecar(&db, "-wal").exists() && sidecar(&db, "-shm").exists(),
             "the writable close deleted the WAL sidecars"
+        );
+    }
+
+    #[test]
+    fn a_creation_that_fails_midway_leaves_no_partial_schema() {
+        let (_tmp, db) = temp_db();
+        // The schema's last table already exists, so creation fails after the earlier ones.
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch("CREATE TABLE call_sites (x);")
+            .unwrap();
+
+        assert!(create_cache_db(&db, "project", "root").is_err());
+
+        let left: String = Connection::open(&db)
+            .unwrap()
+            .query_row(
+                "SELECT group_concat(name) FROM sqlite_schema ORDER BY name",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            left, "call_sites",
+            "a failed creation left a partial schema"
+        );
+    }
+
+    #[test]
+    fn a_cache_killed_before_its_setup_commit_is_rebuilt() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path().join("worktree");
+        ensure_private_dir(&dir).unwrap();
+        let db = dir.join("cache.db");
+        drop(open_private_file_create(&db, true).unwrap());
+        // What a kill before the commit leaves: a WAL-mode file with nothing in it.
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch("PRAGMA journal_mode = WAL;")
+            .unwrap();
+
+        let opened = WorktreeCache::open_or_rebuild_quiesced(&db, "project", "root").unwrap();
+
+        assert!(
+            matches!(opened, CacheOpenResult::Ready(c) if c.read_meta().unwrap().project_id == "project"),
+            "the empty cache was not rebuilt"
         );
     }
 
