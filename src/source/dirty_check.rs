@@ -155,12 +155,28 @@ fn dot_git(root: &Path, dir: &Path) -> DotGit {
     }
 }
 
-/// True when the first bytes of `file` hold a `gitdir:` line; an unreadable file does not.
+/// True when the first bytes of `file` hold a `gitdir:` line; an unreadable or irregular file does
+/// not. The type is checked on the open handle, so a swap after the caller's stat cannot slip in.
 fn has_gitdir_line(file: &Path) -> bool {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt;
+        // A swapped-in FIFO must not hang the probe, nor a link lead it elsewhere.
+        options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits().cast_signed());
+    }
+    let Ok(open) = options.open(file) else {
+        return false;
+    };
+    if !open.metadata().is_ok_and(|meta| meta.is_file()) {
+        return false;
+    }
     let mut bytes = Vec::new();
-    let read =
-        fs::File::open(file).and_then(|open| open.take(MAX_GIT_FILE_BYTES).read_to_end(&mut bytes));
-    read.is_ok()
+    open.take(MAX_GIT_FILE_BYTES)
+        .read_to_end(&mut bytes)
+        .is_ok()
         && bytes
             .split(|b| *b == b'\n')
             .any(|l| l.starts_with(b"gitdir:"))
@@ -366,5 +382,32 @@ mod tests {
         let meta = super::Barriers::new(&root).stat("a/lib.rs");
 
         assert!(meta.is_none(), "stat went through the link: {meta:?}");
+    }
+
+    /// The caller's type check can be stale, so the helper itself meets the swapped-in entry.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_swapped_in_for_a_git_file_never_blocks() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let fifo = tmp.path().join(".git");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        let (send, recv) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(super::has_gitdir_line(&fifo)));
+
+        let found = recv.recv_timeout(std::time::Duration::from_secs(2));
+
+        assert_eq!(found, Ok(false), "the open blocked on the FIFO");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_swapped_in_for_a_git_file_is_not_followed() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (target, link) = (tmp.path().join("target"), tmp.path().join(".git"));
+        std::fs::write(&target, "gitdir: elsewhere\n").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        assert!(!super::has_gitdir_line(&link));
     }
 }
