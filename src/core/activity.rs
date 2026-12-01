@@ -202,6 +202,16 @@ pub struct ClaimActivityCounts {
     pub expired: u64,
 }
 
+/// Draft and dispute counts over HEAD's active memories (v1.6).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReviewQueueCounts {
+    /// All active drafts, expired ones included.
+    pub drafts: u64,
+    /// Drafts already expired at the status time.
+    pub expired_drafts: u64,
+    pub disputed_memories: u64,
+}
+
 /// Pure inputs for deriving `engram status` adoption and lease-health telemetry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StatusHealthInput {
@@ -210,6 +220,7 @@ pub struct StatusHealthInput {
     pub open_handoffs: u64,
     pub latest_handoff_at: Option<i64>,
     pub claims: ClaimActivityCounts,
+    pub queue: ReviewQueueCounts,
 }
 
 fn rounded_pct(numerator: u128, denominator: u128) -> u8 {
@@ -259,6 +270,12 @@ pub fn compute_status_health(input: StatusHealthInput) -> StatusHealth {
                 .to_owned(),
         );
     }
+    if input.queue.drafts > 0 {
+        hints.push(format!(
+            "{} drafts await review: engram admin review",
+            input.queue.drafts
+        ));
+    }
     StatusHealth {
         active_memories: input.active_memories,
         pinned_memories: input.pinned_memories,
@@ -273,6 +290,9 @@ pub fn compute_status_health(input: StatusHealthInput) -> StatusHealth {
             non_expired_rate_pct,
         },
         hints,
+        drafts: input.queue.drafts,
+        expired_drafts: input.queue.expired_drafts,
+        disputed_memories: input.queue.disputed_memories,
     }
 }
 
@@ -363,6 +383,7 @@ mod tests {
             open_handoffs: 0,
             latest_handoff_at: None,
             claims: ClaimActivityCounts::default(),
+            queue: ReviewQueueCounts::default(),
         });
         assert_eq!(empty.claims.clean_rate_pct, 100);
         assert_eq!(empty.hints.len(), 2);
@@ -380,6 +401,7 @@ mod tests {
                 revoked: 2,
                 expired: 3,
             },
+            queue: ReviewQueueCounts::default(),
         });
         assert_eq!(at_15.claims.clean_rate_pct, 75);
         assert_eq!(at_15.claims.non_expired_rate_pct, 85);
@@ -396,6 +418,7 @@ mod tests {
                 revoked: 2,
                 expired: 4,
             },
+            queue: ReviewQueueCounts::default(),
         });
         assert_eq!(over_15.claims.clean_rate_pct, 70);
         assert_eq!(over_15.claims.non_expired_rate_pct, 80);
@@ -414,6 +437,7 @@ mod tests {
                 revoked: 37,
                 expired: 13,
             },
+            queue: ReviewQueueCounts::default(),
         });
         assert_eq!(revoked_only.claims.clean_rate_pct, 0);
         assert_eq!(revoked_only.claims.non_expired_rate_pct, 74);
@@ -436,6 +460,7 @@ mod tests {
                 revoked: 0,
                 expired: 0,
             },
+            queue: ReviewQueueCounts::default(),
         });
         assert_eq!(r23.claims.clean_rate_pct, 67);
         assert_eq!(r23.claims.non_expired_rate_pct, 67);

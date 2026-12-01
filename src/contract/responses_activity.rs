@@ -6,11 +6,20 @@ use serde::Serialize;
 
 use crate::contract::responses_resume::{HandoffCheck, TrackedFileRef};
 use crate::contract::types::{ClaimState, LeaseMode};
-use crate::contract::types_v16::HandoffTier;
+use crate::contract::types_v16::{HandoffTier, Settings};
 
 /// Serde skip predicate: the default `rich` tier stays off the wire (v1.6).
 pub(crate) fn is_rich_tier(tier: &HandoffTier) -> bool {
     *tier == HandoffTier::Rich
+}
+
+const fn is_zero_count(n: &u64) -> bool {
+    *n == 0
+}
+
+/// Serde skip predicate: all-default settings stay off the wire (v1.6).
+fn is_default_settings(settings: &Settings) -> bool {
+    *settings == Settings::default()
 }
 
 /// Response payload for `claim`.
@@ -204,6 +213,15 @@ pub struct StatusHealth {
     pub latest_handoff_at: Option<i64>,
     pub claims: ClaimHealthStats,
     pub hints: Vec<String>,
+    /// Active draft memories at HEAD, expired ones included (v1.6).
+    #[serde(skip_serializing_if = "is_zero_count")]
+    pub drafts: u64,
+    /// The subset of `drafts` with `expiresAt` at or before the status time (v1.6).
+    #[serde(skip_serializing_if = "is_zero_count")]
+    pub expired_drafts: u64,
+    /// Active memories with `verificationStatus=disputed` (v1.6).
+    #[serde(skip_serializing_if = "is_zero_count")]
+    pub disputed_memories: u64,
 }
 
 /// Operator `status` response payload.
@@ -228,4 +246,7 @@ pub struct StatusData {
     pub cache_wal_bytes: u64,
     pub roots: BTreeMap<String, String>,
     pub health: StatusHealth,
+    /// Effective project settings; omitted while every value is the v1.5 default (v1.6).
+    #[serde(skip_serializing_if = "is_default_settings")]
+    pub settings: Settings,
 }

@@ -60,12 +60,14 @@ impl LedgerStore {
         let pinned_memories = count_pinned_memories_tx(&self.conn, &active_map)?;
         let latest_handoff_at = latest_handoff_at_tx(&self.conn)?;
         let claim_counts = load_claim_activity_counts_tx(&self.conn)?;
+        let (queue, settings) = crate::store::status_v16::load_v16_status_tx(&self.conn, now_secs)?;
         let health = compute_status_health(StatusHealthInput {
             active_memories,
             pinned_memories,
             open_handoffs,
             latest_handoff_at,
             claims: claim_counts,
+            queue,
         });
         let roots = list_registered_roots(&self.conn)?;
         let ledger_wal =
@@ -92,6 +94,7 @@ impl LedgerStore {
             cache_wal_bytes: file_size_or_zero(&cache_wal),
             roots,
             health,
+            settings,
         })
     }
 
