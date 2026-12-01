@@ -233,6 +233,23 @@ pub(super) enum Command {
         #[arg(long, hide = true)]
         story: Option<String>,
     },
+    /// Active memories anchored, scoped or checked at one file path.
+    #[command(hide = true)]
+    Match {
+        /// Root-relative file path.
+        #[arg(long)]
+        path: String,
+        /// Memory revision to leave out (repeatable).
+        #[arg(long, value_name = "REV")]
+        exclude: Vec<String>,
+    },
+    /// Test commands suggested for changed paths (never executed).
+    #[command(hide = true)]
+    Impact {
+        /// Root-relative changed paths.
+        #[arg(value_name = "PATH", required = true)]
+        paths: Vec<String>,
+    },
     /// Refresh derived L2 cache for one path, one discovery page, or the full worktree (`--all`).
     #[command(hide = true)]
     Index {
