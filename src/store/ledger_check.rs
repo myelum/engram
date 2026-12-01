@@ -100,19 +100,37 @@ impl LedgerStore {
     pub fn deep_check(&self) -> Result<u64, DomainError> {
         deep_check_conn(&self.conn, &self.project_id)
     }
+
+    /// Operator `--read-only check`: runs every read-only integrity check and skips SQLite's
+    /// writable FTS5 `integrity-check` command.
+    pub fn deep_check_read_only(&self) -> Result<u64, DomainError> {
+        deep_check_conn_mode(&self.conn, &self.project_id, false)
+    }
 }
 
 /// Runs the full deep integrity check in a single consistent savepoint transaction
 /// (works on both standalone connections and inside active migration transactions).
 pub fn deep_check_conn(conn: &Connection, project_id: &str) -> Result<u64, DomainError> {
+    deep_check_conn_mode(conn, project_id, true)
+}
+
+fn deep_check_conn_mode(
+    conn: &Connection,
+    project_id: &str,
+    verify_fts: bool,
+) -> Result<u64, DomainError> {
     conn.execute_batch("SAVEPOINT engram_deep_check;")
         .map_err(|_| DomainError::new(ErrorCode::Corrupt, "failed starting check savepoint"))?;
-    let res = deep_check_inner(conn, project_id);
+    let res = deep_check_inner(conn, project_id, verify_fts);
     let _ = conn.execute_batch("RELEASE SAVEPOINT engram_deep_check;");
     res
 }
 
-fn deep_check_inner(conn: &Connection, project_id: &str) -> Result<u64, DomainError> {
+fn deep_check_inner(
+    conn: &Connection,
+    project_id: &str,
+    verify_fts: bool,
+) -> Result<u64, DomainError> {
     let ic: Vec<String> = {
         let mut stmt = conn
             .prepare("PRAGMA integrity_check")
@@ -139,17 +157,19 @@ fn deep_check_inner(conn: &Connection, project_id: &str) -> Result<u64, DomainEr
             "SQLite foreign_key_check detected orphaned references",
         ));
     }
-    // rank=1 instructs SQLite FTS5 to verify external content against `memory_text` row-by-row.
-    conn.execute(
-        "INSERT INTO memory_fts(memory_fts, rank) VALUES('integrity-check', 1)",
-        [],
-    )
-    .map_err(|_| {
-        DomainError::new(
-            ErrorCode::Corrupt,
-            "memory_fts external-content integrity-check failed",
+    if verify_fts {
+        // rank=1 instructs SQLite FTS5 to verify external content against `memory_text` row-by-row.
+        conn.execute(
+            "INSERT INTO memory_fts(memory_fts, rank) VALUES('integrity-check', 1)",
+            [],
         )
-    })?;
+        .map_err(|_| {
+            DomainError::new(
+                ErrorCode::Corrupt,
+                "memory_fts external-content integrity-check failed",
+            )
+        })?;
+    }
 
     verify_revision_hashes(conn)?;
     verify_id_sets(conn)?;

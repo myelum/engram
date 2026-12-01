@@ -471,6 +471,15 @@ fn validate_recall(a: &RecallArgs) -> Result<(), DomainError> {
     if let Some(p) = &a.path {
         validate_relative_path(p, "path")?;
     }
+    if let Some(story) = &a.story {
+        validate_logical_id(story, "story")?;
+        if a.cursor.is_some() {
+            return Err(DomainError::new(
+                ErrorCode::InvalidInput,
+                "recall with story does not take a cursor",
+            ));
+        }
+    }
     validate_limit(a.limit)?;
     Ok(())
 }

@@ -24,7 +24,7 @@ use crate::transport::cli_ops::{
     write_stdout,
 };
 use crate::transport::cli_remember::cmd_remember;
-use crate::transport::cli_ticket::{TicketCommand, cmd_ticket_read, cmd_ticket_write};
+use crate::transport::cli_ticket::{TicketCommand, TicketRead, cmd_ticket_read, cmd_ticket_write};
 use crate::transport::{cli_hints, cmdlog};
 
 /// Runs the `engram` CLI and returns the stable process exit code (`0, 2, 3, 4, 5`).
@@ -92,15 +92,7 @@ fn run_command(cli: Cli, via_admin: bool) -> ExitCode {
         Command::Init { auto: false } => reject_ro_or(cli.read_only, || cmd_init(cli.root)),
         Command::Init { auto: true } => reject_ro_or(cli.read_only, || cmd_init_auto(cli.root)),
         Command::Status => cmd_status(cli.root.as_deref(), cli.read_only),
-        Command::Check => {
-            if cli.read_only {
-                return emit_domain_error(&DomainError::new(
-                    ErrorCode::PermissionDenied,
-                    "check requires read-write access for SQLite FTS5 integrity-check; omit --read-only",
-                ));
-            }
-            cmd_check(cli.root.as_deref())
-        }
+        Command::Check => cmd_check(cli.root.as_deref(), cli.read_only),
         Command::Backup { out } => cmd_backup(cli.root.as_deref(), &out, cli.read_only),
         Command::Restore { from, dest_dir } => {
             reject_ro_or(cli.read_only, || cmd_restore(&from, &dest_dir))
@@ -149,12 +141,21 @@ fn run_args_command(ctx: AdminCtx<'_>, command: Command) -> ExitCode {
             reject_ro_or(ctx.read_only, || cmd_remember(ctx.root, ctx.budget, *args))
         }
         Command::Ops(args) => cmd_admin_ops(ctx, args),
-        Command::Ticket(TicketCommand::Read(read)) => {
-            cmd_ticket_read(ctx.root, ctx.budget, ctx.read_only, read)
-        }
-        Command::Ticket(TicketCommand::Write(write)) => reject_ro_or(ctx.read_only, || {
-            cmd_ticket_write(ctx.root, ctx.budget, write)
-        }),
+        Command::Ticket(args) => match (args.command, args.story) {
+            (Some(TicketCommand::Read(read)), None) => {
+                cmd_ticket_read(ctx.root, ctx.budget, ctx.read_only, read)
+            }
+            (Some(TicketCommand::Write(write)), None) => reject_ro_or(ctx.read_only, || {
+                cmd_ticket_write(ctx.root, ctx.budget, write)
+            }),
+            (None, Some(id)) => {
+                cmd_ticket_read(ctx.root, ctx.budget, ctx.read_only, TicketRead::Show { id })
+            }
+            _ => emit_domain_error(&DomainError::new(
+                ErrorCode::InvalidInput,
+                "ticket requires a subcommand (ready, show, new, set, link, unlink)",
+            )),
+        },
         Command::HandoffSave(args) if args.auto => reject_ro_or(ctx.read_only, || {
             cmd_handoff_save_auto(ctx.root, ctx.budget, *args)
         }),

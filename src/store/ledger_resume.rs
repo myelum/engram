@@ -136,6 +136,45 @@ impl LedgerStore {
         )
     }
 
+    /// Root-relative file paths linked to `story_id` at HEAD: latest handoff files plus evidence
+    /// paths of live story-linked memories. Returns `NotFound` when the story does not exist.
+    pub fn story_files(
+        &mut self,
+        story_id: &str,
+        now_secs: i64,
+    ) -> Result<BTreeSet<String>, DomainError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(|_| {
+                DomainError::new(ErrorCode::IoError, "failed starting story files read tx")
+            })?;
+        let snap = resolve_snapshot_tx(&tx, None)?;
+        let (ticket_map, _) = load_id_set_map(&tx, IdSetKind::Ticket, &snap.ticket_set)?;
+        let Some(rev) = ticket_map.get(story_id) else {
+            return Err(DomainError::new(ErrorCode::NotFound, "story not found"));
+        };
+        if load_ticket_rev(&tx, rev)?.record.kind != TicketKind::Story {
+            return Err(DomainError::new(ErrorCode::NotFound, "story not found"));
+        }
+        let epoch = load_current_epoch_tx(&tx)?;
+        let handoff = load_latest_story_handoff_tx(&tx, epoch, story_id, &snap.hash)?;
+        let mut paths = collect_handoff_paths(handoff.as_ref());
+        let (active_map, _) =
+            load_id_set_map(&tx, IdSetKind::ActiveMemory, &snap.active_memory_set)?;
+        let as_of_secs = floor_to_minute_secs(now_secs);
+        for live in load_live_memories(&tx, &active_map, as_of_secs)? {
+            let m = live.memory;
+            if m.story.as_deref() != Some(story_id) {
+                continue;
+            }
+            for ev in m.evidence.iter().chain(&m.extra_evidence) {
+                paths.insert(ev.path.clone());
+            }
+        }
+        Ok(paths)
+    }
+
     fn collect_story_state<F>(
         &mut self,
         query: StoryReadQuery<'_>,

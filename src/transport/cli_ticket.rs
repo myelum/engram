@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 use serde_json::Value;
 
 use crate::app::{AppDispatcher, Capabilities, DispatchResult, SystemClock};
@@ -22,6 +22,17 @@ use crate::transport::cli_ops::{
 /// Refusal of the `story` view on an epic; `ticket show` then uses the default view.
 const NOT_A_STORY: &str = "inspect view:'story' requires the target ticket to be a story";
 
+/// Arguments for `engram ticket`: a subcommand, or hidden `--story ID` as `ticket show ID`.
+#[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub(super) struct TicketArgs {
+    /// Hidden alias for `engram ticket show <ID>`.
+    #[arg(long, value_name = "ID", hide = true)]
+    pub(super) story: Option<String>,
+    #[command(subcommand)]
+    pub(super) command: Option<TicketCommand>,
+}
+
 /// `engram ticket` verbs, split so only writes meet the `--read-only` gate.
 #[derive(Debug, Subcommand)]
 pub(super) enum TicketCommand {
@@ -35,6 +46,7 @@ pub(super) enum TicketCommand {
 #[derive(Debug, Subcommand)]
 pub(super) enum TicketRead {
     /// List actionable unblocked todo stories.
+    #[command(alias = "list")]
     Ready {
         /// Snapshot SHA-256 hash (defaults to HEAD).
         #[arg(long)]

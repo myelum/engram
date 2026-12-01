@@ -11,7 +11,6 @@ use crate::transport::cli_args::{
     CliBriefFormat, CliClaimState, CliInspectKind, CliInspectView, CliLeaseMode, CliMemStatus,
     Command,
 };
-use crate::transport::cli_hints::story_flag_error;
 use crate::transport::cli_ops::{
     new_uuid_v4, parse_cli_handoff_checks, read_bounded_notes_file, read_bounded_notes_stdin,
     read_commit_changes_stdin, read_handoff_save_stdin,
@@ -165,7 +164,9 @@ fn map_ledger_read_cmd(command: Command) -> Result<OperationV1, DomainError> {
 }
 
 /// `recall` searches code symbols, or with `--memories` the ledger (the `memory_search` op).
-/// Without a query, `recall --path P` is the outline of P (v1.6 FR1).
+/// Without a query, `recall --path P` is the outline of P (v1.6 FR1) and `recall --story S`
+/// behaves like `brief --story S`; with a query and `--story S`, code recall searches S's files
+/// first and `--memories` filters by S.
 fn map_recall_cmd(command: Command) -> Result<OperationV1, DomainError> {
     let Command::Recall {
         query_pos,
@@ -186,9 +187,6 @@ fn map_recall_cmd(command: Command) -> Result<OperationV1, DomainError> {
             "unexpected command",
         ));
     };
-    if let Some(id) = story.as_deref() {
-        return Err(story_flag_error(id));
-    }
     let Some(query) = query_pos.or(query_flag) else {
         if graph || body {
             return Err(DomainError::new(
@@ -196,12 +194,35 @@ fn map_recall_cmd(command: Command) -> Result<OperationV1, DomainError> {
                 "--graph and --body need a query",
             ));
         }
-        // clap requires --path here: a query-less recall without it never reaches this point.
-        return Ok(OperationV1::Outline(OutlineArgs {
-            path: path.unwrap_or_default(),
-            include_calls,
-            limit,
-            cursor,
+        if let Some(path) = path {
+            return Ok(OperationV1::Outline(OutlineArgs {
+                path,
+                include_calls,
+                limit,
+                cursor,
+            }));
+        }
+        if cursor.is_some() {
+            return Err(DomainError::new(
+                ErrorCode::InvalidInput,
+                "--cursor requires a query or --path",
+            ));
+        }
+        if kind.is_some() {
+            return Err(DomainError::new(
+                ErrorCode::InvalidInput,
+                "--kind requires a query",
+            ));
+        }
+        // clap requires at least one of query, --path, or --story; here only --story is set.
+        return Ok(OperationV1::Brief(BriefArgs {
+            story,
+            snapshot: None,
+            as_of: None,
+            markdown: false,
+            task: None,
+            body: false,
+            commits: false,
         }));
     };
     Ok(if memories {
@@ -211,7 +232,7 @@ fn map_recall_cmd(command: Command) -> Result<OperationV1, DomainError> {
             query,
             snapshot: None,
             kind: kind.map(Into::into),
-            story: None,
+            story,
             path: None,
             status: MemorySetStatus::Active,
             limit,
@@ -226,8 +247,42 @@ fn map_recall_cmd(command: Command) -> Result<OperationV1, DomainError> {
             cursor,
             graph,
             body,
+            story,
         })
     })
+}
+
+fn map_outline_cmd(
+    path_pos: Option<String>,
+    path_flag: Option<String>,
+    include_calls: bool,
+    limit: Option<usize>,
+    cursor: Option<String>,
+    story: Option<String>,
+) -> Result<OperationV1, DomainError> {
+    if let Some(path) = path_pos.or(path_flag) {
+        return Ok(OperationV1::Outline(OutlineArgs {
+            path,
+            include_calls,
+            limit,
+            cursor,
+        }));
+    }
+    if cursor.is_some() {
+        return Err(DomainError::new(
+            ErrorCode::InvalidInput,
+            "--cursor requires a file path",
+        ));
+    }
+    Ok(OperationV1::Brief(BriefArgs {
+        story,
+        snapshot: None,
+        as_of: None,
+        markdown: false,
+        task: None,
+        body: false,
+        commits: false,
+    }))
 }
 
 fn map_source_and_write_cmd(command: Command) -> Result<OperationV1, DomainError> {
@@ -239,17 +294,7 @@ fn map_source_and_write_cmd(command: Command) -> Result<OperationV1, DomainError
             limit,
             cursor,
             story,
-        } => {
-            if let Some(id) = story.as_deref() {
-                return Err(story_flag_error(id));
-            }
-            Ok(OperationV1::Outline(OutlineArgs {
-                path: path_pos.or(path_flag).unwrap_or_default(),
-                include_calls,
-                limit,
-                cursor,
-            }))
-        }
+        } => map_outline_cmd(path_pos, path_flag, include_calls, limit, cursor, story),
         Command::Index {
             path_pos,
             path_flag,

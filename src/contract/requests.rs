@@ -206,6 +206,9 @@ pub struct RecallArgs {
     /// Attach the verified, capped and secret-screened source body to each hit (RT1).
     #[serde(default)]
     pub body: bool,
+    /// Optional story ID: search the story's linked files first before repo-wide matches.
+    #[serde(default)]
+    pub story: Option<String>,
 }
 
 /// Arguments for `outline`.
