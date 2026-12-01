@@ -200,6 +200,12 @@ pub struct RecallArgs {
     pub include_calls: bool,
     pub limit: Option<usize>,
     pub cursor: Option<String>,
+    /// Attach a bounded 1-hop graph (callers, siblings, tests) to each hit (RT1).
+    #[serde(default)]
+    pub graph: bool,
+    /// Attach the verified, capped and secret-screened source body to each hit (RT1).
+    #[serde(default)]
+    pub body: bool,
 }
 
 /// Arguments for `outline`.
