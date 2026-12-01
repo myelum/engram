@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use gix::index::entry::Mode;
@@ -14,6 +15,9 @@ use crate::source::git::{BlobHashAlg, hash_working_blob};
 use crate::source::paths::{RootHandle, metadata_mtime_ns, read_confined_file};
 use crate::source::policy::is_reparse_or_symlink;
 use crate::store::roots::GIT_ENTRY;
+
+/// Bytes of a `.git` file read for its `gitdir:` line.
+const MAX_GIT_FILE_BYTES: u64 = 8 * 1024;
 
 /// One HEAD tree leaf.
 pub(super) struct HeadEntry {
@@ -34,14 +38,15 @@ impl HeadEntry {
 pub(super) struct HeadTree {
     /// Leaf paths with their blob and mode; submodules are left out.
     pub(super) entries: BTreeMap<String, HeadEntry>,
-    /// The entry cap or the budget stopped the traversal, so an absent path is unknown, not new.
+    /// The entry cap, the budget or an unreadable tree left paths out, so an absent path is
+    /// unknown, not new.
     pub(super) incomplete: bool,
     /// A name was not UTF-8, so it is missing.
     pub(super) unnamed: bool,
 }
 
-/// Reads the HEAD tree (empty on unborn HEAD; an unreadable tree is left out, so staged files then
-/// count as new). Only object ids wait on the stack, and the deadline and each tree's size are
+/// Reads the HEAD tree (empty on unborn HEAD; an unreadable subtree is left out and marks the view
+/// incomplete). Only object ids wait on the stack, and the deadline and each tree's size are
 /// checked before it is loaded.
 pub(super) fn head_tree(
     repo: &gix::Repository,
@@ -61,6 +66,7 @@ pub(super) fn head_tree(
             break;
         }
         let Ok(header) = repo.find_header(id) else {
+            head.incomplete = true;
             continue;
         };
         let Some(left) = bytes_left.checked_sub(header.size()) else {
@@ -69,6 +75,7 @@ pub(super) fn head_tree(
         };
         bytes_left = left;
         let Ok(tree) = repo.find_tree(id) else {
+            head.incomplete = true;
             continue;
         };
         for entry in tree.iter().flatten() {
@@ -102,14 +109,67 @@ pub(super) fn head_tree(
 enum Barrier {
     /// A link or junction: a plain stat or read would land wherever it points.
     Link,
-    /// A directory holding a `.git` entry: another repository's worktree.
+    /// A directory whose `.git` entry reaches the asked [`DotGit`] level.
     NestedRepo,
+}
+
+/// What a directory's `.git` entry amounts to, weakest first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum DotGit {
+    Absent,
+    /// An entry Git would not take for a repository. The untracked walk still prunes it.
+    Stray,
+    /// Another repository's worktree.
+    Repository,
+}
+
+/// Judges `dir`'s `.git` entry: a directory holding `HEAD` or a file with a `gitdir:` line is a
+/// repository. A link is followed only when it resolves inside `root`. An entry that cannot be
+/// stat'ed is absent: the path is then examined, not hidden.
+fn dot_git(root: &Path, dir: &Path) -> DotGit {
+    let mut entry = dir.join(GIT_ENTRY);
+    let Ok(mut meta) = fs::symlink_metadata(&entry) else {
+        return DotGit::Absent;
+    };
+    if is_reparse_or_symlink(&meta) {
+        let Ok(target) = fs::canonicalize(&entry) else {
+            return DotGit::Stray;
+        };
+        if !target.starts_with(root) {
+            return DotGit::Stray;
+        }
+        let Ok(target_meta) = fs::symlink_metadata(&target) else {
+            return DotGit::Stray;
+        };
+        (entry, meta) = (target, target_meta);
+    }
+    let repository = if meta.is_dir() {
+        fs::symlink_metadata(entry.join("HEAD")).is_ok_and(|head| !head.is_dir())
+    } else {
+        meta.is_file() && has_gitdir_line(&entry)
+    };
+    if repository {
+        DotGit::Repository
+    } else {
+        DotGit::Stray
+    }
+}
+
+/// True when the first bytes of `file` hold a `gitdir:` line; an unreadable file does not.
+fn has_gitdir_line(file: &Path) -> bool {
+    let mut bytes = Vec::new();
+    let read =
+        fs::File::open(file).and_then(|open| open.take(MAX_GIT_FILE_BYTES).read_to_end(&mut bytes));
+    read.is_ok()
+        && bytes
+            .split(|b| *b == b'\n')
+            .any(|l| l.starts_with(b"gitdir:"))
 }
 
 /// Barrier lookup for one probe. Links are checked every time; `.git` entries are remembered.
 pub(super) struct Barriers<'a> {
     root: &'a Path,
-    git_dirs: HashMap<String, bool>,
+    git_dirs: HashMap<String, DotGit>,
 }
 
 impl<'a> Barriers<'a> {
@@ -121,8 +181,8 @@ impl<'a> Barriers<'a> {
     }
 
     /// The first barrier above `rel`'s leaf, found top-down so no stat passes through a link.
-    /// A `.git` that cannot be stat'ed is no barrier here: the path is then examined, not hidden.
-    fn above(&mut self, rel: &str) -> Option<Barrier> {
+    /// A directory is a barrier when its `.git` entry is at least `level`.
+    fn above(&mut self, rel: &str, level: DotGit) -> Option<Barrier> {
         for (end, _) in rel.match_indices('/') {
             let dir = &rel[..end];
             let full = self.root.join(dir);
@@ -134,7 +194,8 @@ impl<'a> Barriers<'a> {
                 && *self
                     .git_dirs
                     .entry(dir.to_owned())
-                    .or_insert_with(|| fs::symlink_metadata(full.join(GIT_ENTRY)).is_ok());
+                    .or_insert_with(|| dot_git(self.root, &full))
+                    >= level;
             if nested {
                 return Some(Barrier::NestedRepo);
             }
@@ -142,9 +203,10 @@ impl<'a> Barriers<'a> {
         None
     }
 
-    /// `rel`'s own metadata, or `None` without a stat when a barrier stands above it.
+    /// `rel`'s own metadata, or `None` without a stat when a link or any `.git` entry stands above
+    /// it: the untracked walk does not go there, so the path must not be left to it.
     pub(super) fn stat(&mut self, rel: &str) -> Option<fs::Metadata> {
-        if self.above(rel).is_some() {
+        if self.above(rel, DotGit::Stray).is_some() {
             return None;
         }
         fs::symlink_metadata(self.root.join(rel)).ok()
@@ -222,7 +284,7 @@ impl EntryCheck<'_> {
         let committed = self.head.entries.get(rel);
         let new = committed.is_none() && !self.head.incomplete;
         let staged = committed.is_some_and(|head| head.differs(entry));
-        match self.barriers.above(rel) {
+        match self.barriers.above(rel, DotGit::Repository) {
             Some(Barrier::Link) => return Change::Modified,
             Some(Barrier::NestedRepo) if new => return Change::StagedNew,
             Some(Barrier::NestedRepo) if staged => return Change::Modified,
