@@ -55,7 +55,10 @@ impl Sandbox {
             .env("HOME", &self.home)
             .env("TMPDIR", &self.tmp)
             .env_remove("XDG_RUNTIME_DIR")
-            .env_remove("ENGRAM_AUTO_INIT");
+            // Opt-ins from the parent shell change behaviour; a test sets them through `env`.
+            .env_remove("ENGRAM_AUTO_INIT")
+            .env_remove("ENGRAM_CMDLOG")
+            .env_remove("ENGRAM_HANDOFF_START");
         for (key, value) in env {
             cmd.env(key, value);
         }
