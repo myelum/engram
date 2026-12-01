@@ -479,7 +479,7 @@ fn v16_mcp_brief_schema_offers_a_task_and_requires_nothing() {
 }
 
 #[test]
-fn v16_brief_takes_exactly_one_of_story_and_task() {
+fn v16_brief_takes_at_most_one_of_story_and_task() {
     let code_of = |args: Value| {
         let raw = serde_json::to_vec(&json!({"v": 1, "op": "brief", "args": args})).unwrap();
         decode_and_validate_request(&raw).err().map(|e| e.code)
@@ -497,7 +497,6 @@ fn v16_brief_takes_exactly_one_of_story_and_task() {
     }
     for bad in [
         sized(513),
-        json!({}),
         json!({"task": ""}),
         json!({"task": "   "}),
         json!({"task": "two\nlines"}),

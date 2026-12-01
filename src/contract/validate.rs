@@ -374,7 +374,18 @@ fn validate_brief(a: &BriefArgs) -> Result<(), DomainError> {
                 );
             }
         }
-        _ => return invalid("brief takes exactly one of story and task"),
+        // Neither: the dirty-tree brief.
+        (None, None) => {
+            if a.body {
+                return invalid("brief body applies only to a task");
+            }
+            if a.snapshot.is_some() || a.as_of.is_some() || a.markdown {
+                return invalid(
+                    "a brief without story or task reads the live worktree; snapshot, asOf and markdown do not apply",
+                );
+            }
+        }
+        (Some(_), Some(_)) => return invalid("brief takes at most one of story and task"),
     }
     if let Some(s) = &a.snapshot {
         validate_sha256_hex(s, "snapshot")?;

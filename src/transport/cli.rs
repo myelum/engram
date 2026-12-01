@@ -11,7 +11,7 @@ use crate::contract::{
     DomainError, ErrorCode, OperationV1, RequestBudget, RequestV1, WIRE_VERSION,
     decode_and_validate_request, resolve_budget, validate_request,
 };
-use crate::core::task_brief::render_task_brief_markdown;
+use crate::core::task_brief::{render_dirty_brief_markdown, render_task_brief_markdown};
 use crate::transport::cli_admin::{admin_help, is_bare, rewrite_argv};
 use crate::transport::cli_admin_ops::{AdminCtx, cmd_admin_ops};
 use crate::transport::cli_args::{Cli, CliBriefFormat, CliInspectView, Command};
@@ -251,8 +251,8 @@ fn run_v1_request_command(
 }
 
 /// `brief --format md`: prints only the Markdown of a successful answer. A story brief carries it
-/// in `data.markdown`; a task brief is rendered here. A story brief trimmed to the budget says so
-/// on stderr, because its Markdown does not.
+/// in `data.markdown`; a task brief and a dirty-tree brief are rendered here. A story brief trimmed
+/// to the budget says so on stderr, because its Markdown does not.
 fn print_brief_markdown(envelope: &str) -> ExitCode {
     let Ok(page) = serde_json::from_str::<Value>(envelope) else {
         return emit_domain_error(&DomainError::new(
@@ -260,17 +260,23 @@ fn print_brief_markdown(envelope: &str) -> ExitCode {
             "brief page decode failed",
         ));
     };
-    let is_task = page["data"]["task"].is_string();
-    let markdown = if is_task {
-        render_task_brief_markdown(&page)
-    } else if let Some(carried) = page["data"]["markdown"].as_str() {
-        carried.to_owned()
+    let render: Option<fn(&Value) -> String> = if page["data"]["task"].is_string() {
+        Some(render_task_brief_markdown)
+    } else if page["data"]["clean"].is_boolean() {
+        Some(render_dirty_brief_markdown)
     } else {
+        None
+    };
+    let markdown = match (render, page["data"]["markdown"].as_str()) {
+        (Some(render), _) => render(&page),
+        (None, Some(carried)) => carried.to_owned(),
         // The packer drops the Markdown, last, when the envelope has no room for it.
-        return emit_domain_error(&DomainError::new(
-            ErrorCode::BudgetTooSmall,
-            "brief Markdown does not fit; raise --budget and --budget-bytes",
-        ));
+        (None, None) => {
+            return emit_domain_error(&DomainError::new(
+                ErrorCode::BudgetTooSmall,
+                "brief Markdown does not fit; raise --budget and --budget-bytes",
+            ));
+        }
     };
     // Stored and source text can carry terminal escapes: of the control characters, only
     // newline and tab reach stdout.
@@ -282,7 +288,7 @@ fn print_brief_markdown(envelope: &str) -> ExitCode {
         return ExitCode::from(ErrorCode::IoError.exit_code());
     }
     cmdlog::note_response(envelope);
-    if !is_task && page["truncated"] == true {
+    if render.is_none() && page["truncated"] == true {
         write_stderr_code(
             "truncated",
             "brief trimmed to the budget; --format json lists what was left out",

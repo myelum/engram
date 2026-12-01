@@ -259,6 +259,9 @@ impl AppDispatcher {
                 body,
                 ..
             }) => return self.task_brief_op(task, body, budget),
+            OperationV1::Brief(BriefArgs { story: None, .. }) => {
+                return self.dirty_brief_op(budget);
+            }
             OperationV1::Settings(a) => return self.settings_op(a, budget),
             OperationV1::SettingsSet(a) => return self.settings_set_op(a, budget),
             OperationV1::Review(a) => return self.review_op(a, budget),

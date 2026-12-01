@@ -220,18 +220,10 @@ fn v16_brief_format_md_and_task_cli() {
 fn v16_brief_format_md_errors_stay_json() {
     let p = Project::seeded(&[]);
 
-    let bare = p.cli(&["brief", "--format", "md"]);
-    assert_eq!(bare.code, Some(2), "{bare:?}");
-    assert_eq!(
-        bare.error("invalid_input"),
-        "format md needs a story or a task"
-    );
-
     // Each case names what its message must point at.
     for (args, culprit) in [
-        (&["brief"][..], "story and task"),
         (
-            &["brief", TASK, "--story", "S-1", "--format", "md"],
+            &["brief", TASK, "--story", "S-1", "--format", "md"][..],
             "story and task",
         ),
         (&["brief", TASK, "--markdown"], "markdown"),

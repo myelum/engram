@@ -1,15 +1,16 @@
-//! RT5: pure task-brief packing under the boot budget, and the Markdown view of a packed page.
+//! RT5/RT7: pure packing of the task brief and the zero-arg brief under the boot budget, and the
+//! Markdown view of a packed page.
 
 use std::fmt::Write as _;
 
 use serde_json::Value;
 
 use crate::contract::{
-    DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ErrorDetails, TaskBriefData, WIRE_VERSION,
-    encode_envelope_with_lf, fits,
+    DirtyBriefData, DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ErrorDetails,
+    TaskBriefData, WIRE_VERSION, encode_envelope_with_lf, fits,
 };
 
-/// Memories and symbols that budget trimming never drops.
+/// Memories and symbols (task brief) or files (zero-arg brief) that budget trimming never drops.
 const KEPT_ROWS: usize = 3;
 
 /// Encodes a task brief inside `budget`, dropping in order: bodies, graphs, memories past the
@@ -72,6 +73,71 @@ fn drop_next(data: &mut TaskBriefData) -> bool {
     true
 }
 
+/// Encodes a zero-arg brief inside `budget`, dropping in order: outline names, the handoff's next
+/// steps and verification, memories past each file's first, listed paths, the handoff, files past
+/// the third. Fails with `budget_too_small` when what is left still does not fit. `truncated` is
+/// set for any drop, and when `incomplete` says rows may already be missing.
+pub fn pack_dirty_brief(
+    mut data: DirtyBriefData,
+    incomplete: bool,
+    budget: EffectiveBudget,
+) -> Result<String, DomainError> {
+    let mut truncated = incomplete;
+    loop {
+        let env = EnvelopeOk {
+            v: WIRE_VERSION,
+            ok: true,
+            truncated,
+            data: &data,
+        };
+        let (encoded, meas) = encode_envelope_with_lf(&env)
+            .map_err(|_| DomainError::new(ErrorCode::InternalError, "dirty brief encode failed"))?;
+        if fits(meas, budget) {
+            return Ok(encoded);
+        }
+        if !drop_next_dirty(&mut data) {
+            return Err(DomainError::new(
+                ErrorCode::BudgetTooSmall,
+                "dirty brief payload exceeds budget",
+            )
+            .with_details(ErrorDetails {
+                needed_tokens: Some(meas.tokens),
+                needed_bytes: Some(meas.bytes),
+                ..ErrorDetails::default()
+            }));
+        }
+        truncated = true;
+    }
+}
+
+/// Drops the next least valuable part of a zero-arg brief; false when only the floor is left.
+fn drop_next_dirty(data: &mut DirtyBriefData) -> bool {
+    if data.files.iter().any(|f| !f.symbols.is_empty()) {
+        for file in &mut data.files {
+            file.symbols.clear();
+        }
+        return true;
+    }
+    if let Some(handoff) = &mut data.latest_handoff
+        && (!handoff.next_steps.is_empty() || handoff.verification.is_some())
+    {
+        handoff.next_steps.clear();
+        handoff.verification = None;
+        return true;
+    }
+    if let Some(file) = data.files.iter_mut().rev().find(|f| f.memories.len() > 1) {
+        return file.memories.pop().is_some();
+    }
+    let lists = [&mut data.untracked, &mut data.deleted, &mut data.modified];
+    if let Some(list) = lists.into_iter().find(|list| !list.is_empty()) {
+        return list.pop().is_some();
+    }
+    if data.latest_handoff.take().is_some() {
+        return true;
+    }
+    data.files.len() > KEPT_ROWS && data.files.pop().is_some()
+}
+
 /// Renders a packed task-brief envelope as compact Markdown (`brief --format md`). Test commands are
 /// printed, never run. The last section says when rows were left out or a source was not read.
 #[must_use]
@@ -105,6 +171,71 @@ pub fn render_task_brief_markdown(envelope: &Value) -> String {
         push_truncation(&mut out, &data["omitted"]);
     }
     out
+}
+
+/// Renders a packed zero-arg brief envelope as compact Markdown (`brief --format md` with neither
+/// story nor task).
+#[must_use]
+pub fn render_dirty_brief_markdown(envelope: &Value) -> String {
+    let data = &envelope["data"];
+    let mut out = "# Brief: working tree\n".to_owned();
+    if data["clean"] == true {
+        let _ = writeln!(out, "\nClean tree. Next: {}", text(data, "hint"));
+    }
+    if let Some(branch) = data["branch"].as_str() {
+        let _ = writeln!(out, "\nBranch: {branch}");
+    }
+    for (key, title) in [
+        ("modified", "Modified"),
+        ("deleted", "Deleted"),
+        ("untracked", "Untracked"),
+    ] {
+        push_section(&mut out, title, rows(data, key), |out, path| {
+            let _ = writeln!(out, "- {}", path.as_str().unwrap_or_default());
+        });
+    }
+    push_section(&mut out, "Files", rows(data, "files"), push_dirty_file);
+    push_handoff(&mut out, &data["latestHandoff"]);
+    if envelope["truncated"] == true {
+        out.push_str("\n## Truncated\n- rows were left out or not read\n");
+    }
+    out
+}
+
+fn push_dirty_file(out: &mut String, file: &Value) {
+    let _ = writeln!(out, "### {}", text(file, "path"));
+    let names: Vec<&str> = rows(file, "symbols")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    if !names.is_empty() {
+        let _ = writeln!(out, "- Symbols: {}", names.join(", "));
+    }
+    for memory in rows(file, "memories") {
+        push_memory(out, memory);
+    }
+}
+
+fn push_handoff(out: &mut String, handoff: &Value) {
+    if handoff.is_null() {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "\n## Latest Handoff\n- {}: {}",
+        text(handoff, "at"),
+        indented(text(handoff, "summary"))
+    );
+    for step in rows(handoff, "nextSteps") {
+        let _ = writeln!(
+            out,
+            "- Next: {}",
+            indented(step.as_str().unwrap_or_default())
+        );
+    }
+    if let Some(verification) = handoff["verification"].as_str() {
+        let _ = writeln!(out, "- Verification: {}", indented(verification));
+    }
 }
 
 fn text<'a>(row: &'a Value, key: &str) -> &'a str {
@@ -231,11 +362,11 @@ fn push_truncation(out: &mut String, omitted: &Value) {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{pack_task_brief, render_task_brief_markdown};
+    use super::{pack_dirty_brief, pack_task_brief, render_task_brief_markdown};
     use crate::contract::{
-        CommitFactItem, EffectiveBudget, ErrorCode, GraphNeighbor, MatchItem, MatchReason,
-        MemoryKind, PredicateStatus, QuirkItem, SymbolGraph, SymbolHit, TaskBriefData,
-        TaskBriefOmitted, TaskBriefTest,
+        BootHandoffHint, CommitFactItem, DirtyBriefData, DirtyFileItem, EffectiveBudget, ErrorCode,
+        GraphNeighbor, HandoffTier, MatchItem, MatchReason, MemoryKind, PredicateStatus, QuirkItem,
+        SymbolGraph, SymbolHit, TaskBriefData, TaskBriefOmitted, TaskBriefTest,
     };
 
     const ROOMY: EffectiveBudget = EffectiveBudget {
@@ -428,5 +559,83 @@ mod tests {
             markdown(brief(0, 0), true),
             "# Brief: task\n\n## Truncated\n- a source was not fully read; rows may be missing\n"
         );
+    }
+
+    fn dirty(files: usize) -> DirtyBriefData {
+        let file = |n: usize| DirtyFileItem {
+            path: format!("src/{n}.rs"),
+            memories: vec![memory(n * 10), memory(n * 10 + 1)],
+            symbols: vec![format!("symbol_{n}")],
+        };
+        DirtyBriefData {
+            branch: Some("work".to_owned()),
+            modified: vec!["src/0.rs".to_owned()],
+            untracked: vec!["src/1.rs".to_owned()],
+            files: (0..files).map(file).collect(),
+            latest_handoff: Some(BootHandoffHint {
+                id: "1".to_owned(),
+                at: "2026-11-30T00:00:00Z".to_owned(),
+                story: None,
+                branch: None,
+                summary: "summary ".repeat(20),
+                next_steps: vec!["next step ".repeat(10)],
+                verification: None,
+                tier: HandoffTier::Rich,
+            }),
+            ..DirtyBriefData::default()
+        }
+    }
+
+    /// Names, handoff next steps, memories, listed paths, handoff present and files of one page.
+    fn dirty_shape(env: &Value) -> [usize; 6] {
+        let data = &env["data"];
+        let len = |v: &Value| v.as_array().map_or(0, Vec::len);
+        let per_file = |key: &str| {
+            let files = data["files"].as_array().unwrap();
+            files.iter().map(|f| len(&f[key])).sum()
+        };
+        [
+            per_file("symbols"),
+            len(&data["latestHandoff"]["nextSteps"]),
+            per_file("memories"),
+            len(&data["modified"]) + len(&data["untracked"]),
+            usize::from(data.get("latestHandoff").is_some()),
+            len(&data["files"]),
+        ]
+    }
+
+    #[test]
+    fn dirty_budget_drops_names_first_and_keeps_three_files() {
+        let mut budget = ROOMY;
+        let mut seen = Vec::new();
+        let floor = loop {
+            match pack_dirty_brief(dirty(4), false, budget) {
+                Ok(page) => {
+                    let env: Value = serde_json::from_str(&page).unwrap();
+                    assert_eq!(env["truncated"], !seen.is_empty(), "{env}");
+                    seen.push(dirty_shape(&env));
+                    budget.bytes = page.len() - 1;
+                }
+                Err(err) => break err,
+            }
+        };
+
+        let expected = [
+            [4, 1, 8, 2, 1, 4],
+            [0, 1, 8, 2, 1, 4],
+            [0, 0, 8, 2, 1, 4],
+            [0, 0, 7, 2, 1, 4],
+            [0, 0, 6, 2, 1, 4],
+            [0, 0, 5, 2, 1, 4],
+            [0, 0, 4, 2, 1, 4],
+            [0, 0, 4, 1, 1, 4],
+            [0, 0, 4, 0, 1, 4],
+            [0, 0, 4, 0, 0, 4],
+            [0, 0, 3, 0, 0, 3],
+        ];
+        assert_eq!(seen, expected);
+        assert_eq!(floor.code, ErrorCode::BudgetTooSmall);
+        let needed = floor.details.and_then(|d| d.needed_bytes).unwrap();
+        assert_eq!(needed, budget.bytes + 1);
     }
 }
