@@ -125,20 +125,21 @@ export const RELEASES: readonly Release[] = [
     version: "1.5",
     title: "Fits where you work",
     detail:
-      "Notes arrive at session start, recall finds names by their parts, and reads work inside sandboxes. Shipping now.",
+      "Notes arrive at session start, recall finds names by their parts, and reads work inside sandboxes.",
+  },
+  {
+    version: "1.6",
+    title: "Arrives with the work",
+    detail:
+      "brief starts from a task or your changes. With the adapters, a file’s notes arrive as an agent works on it, and changed work gets a checkpoint. Shipping now.",
   },
 ];
 
-/** The next release: its ring stays empty until it moves into `RELEASES`. */
-export const PLANNED: PlannedRelease = {
-  version: "1.6",
-  items: [
-    "Safe writes from agents",
-    "A brief built from the task itself",
-    "Memory that arrives when code is touched",
-    "Checks that enforce your rules",
-  ],
-};
+/**
+ * The announced next release: its ring stays empty until it moves into `RELEASES`. `undefined`
+ * while none is announced, and the row then ends at the newest release.
+ */
+export const PLANNED: PlannedRelease | undefined = undefined;
 
 export const QUICK_START: readonly { readonly command: string; readonly note: string }[] = [
   { command: "cargo build --release", note: "One Rust binary." },
