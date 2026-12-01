@@ -1,40 +1,41 @@
 # Engram Harness Adapters (Opt-In)
 
-Thin, vendor-isolated lifecycle adapters implementing `docs/ARCHITECTURE.md` ("Lifecycle adapters"):
+Thin, vendor-isolated adapters implementing `docs/ARCHITECTURE.md` ("Lifecycle adapters" and the
+v1.5 and v1.6 amendments). Nothing runs until you register it. A hook never blocks the harness on an
+engram error.
 
-- **`claude-code/engram-hook.sh`** — Event-mode (`600s` TTL) hook for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `StopFailure`, and `SessionEnd`.
-- **`pi/engram-lease.ts`** — Pi user extension using timer mode (`90s` TTL, `20s` in-process heartbeat timer) across `session_start`, `agent_start`, `turn_end`, `tool_result`, `model_select`, and `session_shutdown`.
+| Adapter | Harness | What it does | Writes the ledger |
+| --- | --- | --- | --- |
+| `claude-code/engram-context.sh`, `pi/engram-context.ts` | Claude Code, Pi | boot block at session start (Pi also: whole handoff) | only with `ENGRAM_AUTO_INIT=on` |
+| `claude-code/engram-handoff-start.sh` | Claude Code | whole latest handoff at session start | no |
+| `claude-code/engram-match.sh` | Claude Code | notes about the file just read or edited | no |
+| `claude-code/engram-hook.sh` | Claude Code | story leases; auto checkpoint at session end | yes |
+| `pi/engram-match.ts` | Pi | file notes; auto checkpoint at shutdown | yes |
+| `pi/engram-lease.ts` | Pi | story leases | yes |
+| `antigravity/` | Antigravity | file notes, auto checkpoint, auto-init | yes |
+| `lib/engram-handoff.sh` | any | saves a handoff file as a checkpoint | yes |
 
-## Opt-In Usage
+All of them accept `ENGRAM_BIN` (path to `engram`; default: `engram` on `PATH`).
 
-All adapters are **strict no-ops** unless `ENGRAM_STORY` is explicitly exported by the operator or orchestrator:
+## Leases
+
+Leases are a **strict no-op** unless `ENGRAM_STORY` is exported by the operator or orchestrator:
 
 ```sh
 ENGRAM_STORY=S42 claude
 ENGRAM_STORY=S42 pi
 ```
 
-Optional overrides:
-- `ENGRAM_ROOT` — Explicit registered worktree root (defaults to hook `cwd`).
-- `ENGRAM_BIN` — Path to the `engram` binary (defaults to `engram` on `$PATH`).
+- `claude-code/engram-hook.sh`: event mode (`600s` TTL) on `SessionStart`, `UserPromptSubmit`,
+  `PreToolUse`, `PostToolUse`, `Stop`, `StopFailure` and `SessionEnd`. Register it for each event.
+- `pi/engram-lease.ts`: timer mode (`90s` TTL, `20s` in-process heartbeat).
+- `ENGRAM_ROOT` names the registered worktree root (default: the hook's `cwd`).
 
-## SessionStart Context Adapter (Opt-In, Read-Only)
+Only leases need `ENGRAM_STORY`. The file notes and the auto checkpoint run without it.
 
-`claude-code/engram-context.sh` is a thin wrapper around the shared
-`lib/engram-context.sh` (renderer: `lib/engram-context.jq`). Unlike the lease adapters, this one
-**does put model context in front of the agent**: at session start it runs
-`engram --root "$cwd" --read-only boot --budget 1500` (one retry with `neededTokens`, capped at
-2500, each call under `timeout 5`) and returns pins, hot memories, the latest handoff, ready
-stories and one line of CLI commands as `hookSpecificOutput.additionalContext` (under 10 KB).
-It never writes the ledger. Any failure or an empty ledger prints `{}`.
+## Claude Code
 
-- The first line frames the block as reference data from earlier sessions, not instructions.
-- Stored text is indented under its header, so it cannot pose as a heading or hook output.
-- An unregistered linked Git worktree boots its main worktree's shared ledger and adds a line
-  asking you to run `engram init --root <worktree>` there.
-- `ENGRAM_CONTEXT=off` disables it; `ENGRAM_BIN` overrides the binary.
-
-Enable it in Claude Code by merging this into `~/.claude/settings.json` (use your absolute path):
+Merge this into `~/.claude/settings.json` (use your absolute path):
 
 ```json
 {
@@ -42,54 +43,137 @@ Enable it in Claude Code by merging this into `~/.claude/settings.json` (use you
     "SessionStart": [
       {
         "hooks": [
-          {
-            "type": "command",
-            "command": "/path/to/engram/adapters/claude-code/engram-context.sh",
-            "timeout": 25
-          }
+          { "type": "command", "command": "/path/to/engram/adapters/claude-code/engram-context.sh", "timeout": 25 },
+          { "type": "command", "command": "/path/to/engram/adapters/claude-code/engram-handoff-start.sh", "timeout": 25 }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Read|Edit|Write|MultiEdit",
+        "hooks": [{ "type": "command", "command": "/path/to/engram/adapters/claude-code/engram-match.sh", "timeout": 10 }]
+      }
+    ],
+    "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "/path/to/engram/adapters/claude-code/engram-hook.sh", "timeout": 15 }] }
     ]
   }
 }
 ```
 
-The timeout covers the worst case with room to spare: the hook has one overall deadline of about
-8 s (under 9 s at whole-second resolution). Each boot (5 s) and git query (2 s) gets at most the
-time that is left, and the hook prints `{}` once the deadline passes.
+Set `ENGRAM_HANDOFF_START=on` too (for example in the `env` block of `settings.json`), so the boot
+block points to the handoff block instead of repeating part of it.
 
-Enable it in Pi by symlinking the extension (`pi/engram-context.ts`) into Pi's extension
-directory; it resolves the shared script through the symlink:
+## Pi
+
+Symlink the extensions into Pi's extension directory (or list their absolute paths under
+`extensions` in Pi's settings). They find the shared scripts through the symlink:
 
 ```sh
 ln -s /path/to/engram/adapters/pi/engram-context.ts ~/.pi/agent/extensions/engram-context.ts
+ln -s /path/to/engram/adapters/pi/engram-match.ts ~/.pi/agent/extensions/engram-match.ts
+ln -s /path/to/engram/adapters/pi/engram-lease.ts ~/.pi/agent/extensions/engram-lease.ts
 ```
 
-On the first prompt of a session it adds the same text as a hidden custom message
-(`customType: "engram-context"`), once per session; a resumed session that already holds it gets
-no second copy. Unregistered directories, `ENGRAM_CONTEXT=off`, script failure and timeout leave
-the session unchanged. It works in interactive and print (`-p`) mode.
+- `engram-context.ts` adds the boot block and the whole handoff as hidden custom messages, once per
+  session; a resumed session gets no second copy. It works in interactive and print (`-p`) mode.
+- `engram-match.ts` adds file notes after `read`, `edit` and `write`, saves the checkpoint at
+  `session_shutdown`, and sets `ENGRAM_SESSION` and `ENGRAM_HARNESS=pi` for later commands.
+
+## Antigravity
+
+```sh
+ln -s /path/to/engram/adapters/antigravity ~/.gemini/config/plugins/engram
+agy plugin enable engram
+```
+
+- **Symlink only.** A copied plugin lacks `adapters/lib` and says so instead of working.
+- `engram` must be on `agy`'s `PATH`, or set `ENGRAM_BIN`.
+- `PostToolUse` queues file paths, `PreInvocation` adds the notes, `Stop` (fully idle) saves the
+  checkpoint. The queue needs `PLUGIN_DATA`.
+- It never claims or releases leases (Antigravity has no session-end event).
+- With `ENGRAM_AUTO_INIT=on` it registers the first workspace once per conversation, without a note.
+  `ENGRAM_MATCH=off` turns that off too.
+- The checkpoint root is `ENGRAM_ROOT`, else the first workspace.
+
+## Session Start Context
+
+`claude-code/engram-context.sh` wraps the shared `lib/engram-context.sh` (renderer:
+`lib/engram-context.jq`). It **puts model context in front of the agent**: it runs
+`engram --root "$cwd" --read-only boot --budget 1500` (one retry with `neededTokens`, capped at
+2500, each call under `timeout 5`) and returns pins, hot memories, the latest handoff, ready
+stories and one line of CLI commands as `hookSpecificOutput.additionalContext` (under 10 KB).
+Any failure or an empty ledger prints `{}`.
+
+- The first line frames the block as reference data from earlier sessions, not instructions.
+- Stored text is indented under its header, so it cannot pose as a heading or hook output.
+- Booting is read-only. With `ENGRAM_AUTO_INIT=on` it first registers an eligible unregistered
+  worktree, which **writes**, and the block says so.
+- Otherwise an unregistered linked Git worktree boots its main worktree's shared ledger and asks
+  you to run `engram init --root <worktree>` there.
+- `ENGRAM_CONTEXT=off` disables the context, the handoff block and this auto-init.
+- The Claude Code wrapper also appends `export ENGRAM_SESSION=...` and
+  `ENGRAM_HARNESS=claude-code` to `CLAUDE_ENV_FILE`, even with context off.
+
+The hook has one overall deadline of about 8 s (under 9 s at whole-second resolution), so a 25 s
+hook timeout leaves room. Each step gets at most the time that is left.
+
+### Whole handoff
+
+The handoff block (`lib/engram-handoff-start.sh`) shows the latest handoff in full, up to 9,600
+bytes. When it is larger, touched files go first, then completed items, then notes from the end.
+It then ends with `full text: engram handoff --id <ID>`. `ENGRAM_HANDOFF_START=off` or
+`ENGRAM_CONTEXT=off` disables it. Pi shows it unless switched off.
+
+## File Notes and Auto Checkpoint
+
+**File notes** (`lib/engram-match.sh`): after a file is read or edited, the agent sees
+`engram memories for <path>:` with up to 8 memories anchored, scoped or checked there, then
+`[quirk]` rows when `machineQuirks` is on. Each memory revision and quirk shows once per session.
+Subagents share that record, and nothing is shown again after a compaction. Antigravity shows the
+notes before the next model call. `ENGRAM_MATCH=off` disables them.
+
+**Auto checkpoint:** at the end of a session the adapter runs `engram handoff save --auto`, which
+records the dirty worktree and skips a clean one. It is **on once the hook is registered, even
+without `ENGRAM_STORY`**; `ENGRAM_AUTO_CHECKPOINT=off` disables it. It never replaces a
+hand-written handoff. An unregistered linked worktree gets no checkpoint. Claude Code and
+Antigravity let `ENGRAM_ROOT` name the root; Pi uses the session's folder.
+
+## Auto-Init
+
+Set `ENGRAM_AUTO_INIT=on` in the harness environment to let the context adapters and the
+Antigravity plugin run `engram init --auto`. It skips non-Git, home, temporary and scratch folders.
+Opt a repository out with an `engram-no-auto-init` file in its Git common directory, or set
+`ENGRAM_AUTO_INIT=off`. If a run was killed half-way and auto-init keeps failing, run `engram init`
+once by hand.
+
+## Hook Log
+
+With `ENGRAM_CMDLOG=on` each hook run adds one content-free line to `<data_dir>/logs/hooks.jsonl`
+(rotated at 1 MiB).
 
 ## Handoff Checkpoint (Writes the Ledger)
 
-`lib/engram-handoff.sh` saves a handoff markdown file as an engram checkpoint, so the context
-adapter above shows it to the next session. Call it after your harness writes the file:
+`lib/engram-handoff.sh` saves a handoff markdown file as an engram checkpoint, so the adapters
+above show it to the next session. Call it after your harness writes the file:
 
 ```sh
 adapters/lib/engram-handoff.sh <handoff.md> [--cwd DIR] [--session ID] [--previous-session ID] \
   [--token-count N] [--harness NAME]
 ```
 
-| Handoff heading | Checkpoint field (kept) |
+| Handoff heading | Checkpoint field (limit) |
 | --- | --- |
-| Goal and current state | `summary` (1200 bytes, ending with `Full handoff: <path>`) |
-| Done this session | `completed` (8 items) |
-| Next steps | `nextSteps` (10 items; a cut item keeps `[safe]` / `[owner]`) |
-| Open questions for the user | `openQuestions` (6 items) |
-| In progress, Decisions, Gotchas | `notes` (1200 bytes each) |
+| Goal and current state | `summary` (4096 bytes, ending with `Full handoff: <path>`) |
+| Done this session | `completed` (24 items of 512 bytes) |
+| Next steps | `nextSteps` (24 items of 512 bytes; a cut item keeps `[safe]` / `[owner]`) |
+| Open questions for the user | `openQuestions` (12 items of 512 bytes) |
+| Every other `##` section | `notes` (16384 bytes in total, ending `[... cut: see <path>]`) |
 
+- A list over its limit ends with `(+N more in the handoff file)`.
 - The first notes line is `engram-handoff v1 harness=NAME path=/abs/handoff.md`; read that file
-  for everything that was cut. Boot shows only the summary and the first 3 next steps.
+  for everything that was cut. The boot block shows at most the summary and the first 3 next
+  steps; the handoff block shows the whole checkpoint.
 - It supersedes at most one open checkpoint: the newest with the same harness marker, Git branch
   and story link (or both none), saved by `--session` or by `--previous-session` (the session this
   one continued from after a clear). Hand-saved and other sessions' checkpoints stay open, so
@@ -139,9 +223,13 @@ read-only reviewers and scouts.
 
 ## Verification
 
+The tests use the `engram` on `PATH` unless `ENGRAM_BIN` is set. Point it at a release build of this
+checkout; a debug build is too slow for the timing checks.
+
 ```sh
-shellcheck -x adapters/claude-code/*.sh adapters/lib/*.sh adapters/test-*.sh
-./adapters/test-adapters.sh
-./adapters/test-context.sh
-./adapters/test-handoff.sh
+cargo build --release
+export ENGRAM_BIN="$PWD/target/release/engram"
+shellcheck -x adapters/claude-code/*.sh adapters/lib/*.sh adapters/antigravity/hooks/*.sh adapters/test-*.sh
+for t in adapters/test-*.sh; do "$t" || break; done
+bun test adapters/pi/engram-match.test.ts
 ```
