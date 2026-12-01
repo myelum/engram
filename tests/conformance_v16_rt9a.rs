@@ -442,6 +442,118 @@ fn v16_capture_expiry_follows_draft_ttl_days() {
     );
 }
 
+/// Turns on `agentWrites=provisional`, the only policy under which commits deduplicate puts.
+fn set_provisional(repo: &Repo) {
+    let set = json!({ "v": 1, "op": "settings_set", "args": {
+        "requestId": request_id(60), "key": "agentWrites", "value": "provisional"
+    }});
+    let (env, _) = run(&mut repo.open(Capabilities::operator()), &set);
+    assert_eq!(env["ok"], true, "{env}");
+}
+
+/// Stores a finding that a capture draft with the same `text` and no evidence repeats.
+fn put_finding(app: &mut AppDispatcher, id: &str, text: &str) {
+    let req = json!({ "v": 1, "op": "commit", "args": {
+        "expectHead": app.head_hash().unwrap(), "requestId": request_id(61), "message": "note",
+        "changes": [{ "type": "memory.put", "id": id, "kind": "finding", "text": text,
+            "origin": "agent", "verificationStatus": "unverified" }]
+    }});
+    let (env, _) = run(app, &req);
+    assert_eq!(env["ok"], true, "{env}");
+}
+
+/// One commit per entry of `bodies`, all with the same subject and path, so the same draft text.
+fn repeated_commits(bodies: &[&str]) -> (Repo, Vec<String>) {
+    let repo = Repo::new(true);
+    let ids = bodies.iter().map(|body| bump(&repo, body)).collect();
+    (repo, ids)
+}
+
+fn bump(repo: &Repo, body: &str) -> String {
+    repo.write("v.txt", body);
+    repo.commit("chore: bump")
+}
+
+const BUMP_TEXT: &str = "chore: bump\nfiles: v.txt";
+
+fn assert_never_stored(repo: &Repo, id: &str) {
+    let sql = "SELECT COUNT(*) FROM memory_rev WHERE logical_id = ?1";
+    let revs: i64 = repo.db().query_row(sql, [id], |r| r.get(0)).unwrap();
+    assert_eq!(revs, 0, "{id} must not be stored");
+}
+
+#[test]
+fn v16_capture_receipt_names_the_stored_memory_a_draft_landed_on() {
+    let (repo, [c1, c2, c3]) = three_commits();
+    set_provisional(&repo);
+    let mut app = repo.open(Capabilities::full());
+    put_finding(&mut app, "F-STORED", "docs: readme\nfiles: README.md");
+
+    let req = capture_req(1, json!({ "commits": 3 }));
+    let (env, raw) = run(&mut app, &req);
+    let data = &env["data"];
+    assert_eq!(
+        ids(data, "created"),
+        [format!("CAP-{c2}"), format!("CAP-{c1}")],
+        "{env}"
+    );
+    assert_eq!(ids(data, "existing"), ["F-STORED"], "{env}");
+    assert_never_stored(&repo, &format!("CAP-{c3}"));
+    assert_eq!(data["head"], app.head_hash().unwrap().as_str());
+    assert_eq!(run(&mut app, &req).1, raw, "replay");
+}
+
+#[test]
+fn v16_capture_identical_drafts_report_only_the_stored_one() {
+    let (repo, commits) = repeated_commits(&["1\n", "2\n", "3\n"]);
+    set_provisional(&repo);
+    let mut app = repo.open(Capabilities::full());
+
+    let req = capture_req(1, json!({ "commits": 3 }));
+    let (env, raw) = run(&mut app, &req);
+    let newest = format!("CAP-{}", commits[2]);
+    assert_eq!(ids(&env["data"], "created"), [newest], "{env}");
+    // Both older drafts landed on a memory of this same capture: nothing to add.
+    assert!(env["data"].get("existing").is_none(), "{env}");
+    assert_never_stored(&repo, &format!("CAP-{}", commits[1]));
+    assert_never_stored(&repo, &format!("CAP-{}", commits[0]));
+    assert_eq!(run(&mut app, &req).1, raw, "replay");
+}
+
+#[test]
+fn v16_capture_that_deduplicates_every_draft_lists_each_target_once() {
+    let (repo, _) = repeated_commits(&["1\n", "2\n"]);
+    set_provisional(&repo);
+    let mut app = repo.open(Capabilities::full());
+    put_finding(&mut app, "F-STORED", BUMP_TEXT);
+    let before = app.head_hash().unwrap();
+
+    let req = capture_req(1, json!({ "commits": 2 }));
+    let (env, raw) = run(&mut app, &req);
+    assert!(env["data"].get("created").is_none(), "{env}");
+    assert_eq!(ids(&env["data"], "existing"), ["F-STORED"], "{env}");
+    // The commit path still appends one snapshot, which touches the target.
+    let head = app.head_hash().unwrap();
+    assert_ne!(head, before);
+    assert_eq!(env["data"]["head"], head.as_str());
+    assert_eq!(run(&mut app, &req).1, raw, "replay");
+    assert_eq!(app.head_hash().unwrap(), head);
+}
+
+#[test]
+fn v16_capture_never_repeats_a_target_that_is_also_a_recorded_draft() {
+    let (repo, commits) = repeated_commits(&["1\n"]);
+    set_provisional(&repo);
+    let mut app = repo.open(Capabilities::full());
+    capture(&mut app, 1, json!({ "commits": 1 }));
+    bump(&repo, "2\n");
+
+    // The new draft lands on the older one, which the capture also finds recorded.
+    let data = capture(&mut app, 2, json!({ "commits": 2 }));
+    assert!(data.get("created").is_none(), "{data}");
+    assert_eq!(ids(&data, "existing"), [format!("CAP-{}", commits[0])]);
+}
+
 #[test]
 fn v16_capture_needs_write_permission() {
     let (repo, _) = three_commits();
