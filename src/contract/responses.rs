@@ -383,7 +383,7 @@ pub struct CommitAppliedSummary {
 }
 
 /// One `applied.deduplicated` entry: the id the put asked for and the id it landed on.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeduplicatedPut {
     pub requested: String,

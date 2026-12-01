@@ -118,42 +118,47 @@ impl WorktreeCache {
         let _pre = open_private_file_create(db_path, true)?;
         drop(_pre);
 
-        let conn = Connection::open_with_flags(
-            db_path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed creating worktree cache.db"))?;
-        conn.busy_timeout(Duration::from_millis(0))
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting cache timeout"))?;
-        conn.execute_batch(
-            "PRAGMA foreign_keys = ON;\
-             PRAGMA journal_mode = WAL;\
-             PRAGMA synchronous = FULL;\
-             PRAGMA wal_autocheckpoint = 1000;",
-        )
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting cache PRAGMAs"))?;
-        conn.execute_batch(CACHE_SCHEMA_SQL).map_err(|_| {
-            DomainError::new(ErrorCode::IoError, "failed initializing cache schema")
-        })?;
-        conn.pragma_update(None, "application_id", CACHE_APPLICATION_ID)
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting cache app_id"))?;
-        conn.pragma_update(None, "user_version", CACHE_FORMAT_VERSION)
-            .map_err(|_| {
-                DomainError::new(ErrorCode::IoError, "failed setting cache user_version")
-            })?;
-
-        let incarnation = Uuid::new_v4().hyphenated().to_string();
-        conn.execute(
-            "INSERT INTO cache_meta (singleton, project_id, root_id, format_version, incarnation, generation, next_file_gen, discovery_phase, discovery_cursor, baseline_id)
-             VALUES (1, ?1, ?2, ?3, ?4, 1, 1, 'tracked', '', '')",
-            params![project_id, root_id, CACHE_FORMAT_VERSION, incarnation],
-        )
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed inserting cache_meta"))?;
-        drop(conn);
+        create_cache_db(db_path, project_id, root_id)?;
         drop(lock_file);
 
         Self::open_existing(db_path, project_id, root_id, false)
     }
+}
+
+/// Writes the schema and `cache_meta` into the empty file at `db_path`. The caller holds the
+/// exclusive `cache.lock`.
+fn create_cache_db(db_path: &Path, project_id: &str, root_id: &str) -> Result<(), DomainError> {
+    // Declared before `conn`: the writable close deletes the sidecars, then the keeper restores them.
+    let _sidecars = SidecarKeeper::new(db_path);
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|_| DomainError::new(ErrorCode::IoError, "failed creating worktree cache.db"))?;
+    conn.busy_timeout(Duration::from_millis(0))
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting cache timeout"))?;
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;\
+         PRAGMA journal_mode = WAL;\
+         PRAGMA synchronous = FULL;\
+         PRAGMA wal_autocheckpoint = 1000;",
+    )
+    .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting cache PRAGMAs"))?;
+    conn.execute_batch(CACHE_SCHEMA_SQL)
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed initializing cache schema"))?;
+    conn.pragma_update(None, "application_id", CACHE_APPLICATION_ID)
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting cache app_id"))?;
+    conn.pragma_update(None, "user_version", CACHE_FORMAT_VERSION)
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting cache user_version"))?;
+
+    let incarnation = Uuid::new_v4().hyphenated().to_string();
+    conn.execute(
+        "INSERT INTO cache_meta (singleton, project_id, root_id, format_version, incarnation, generation, next_file_gen, discovery_phase, discovery_cursor, baseline_id)
+         VALUES (1, ?1, ?2, ?3, ?4, 1, 1, 'tracked', '', '')",
+        params![project_id, root_id, CACHE_FORMAT_VERSION, incarnation],
+    )
+    .map_err(|_| DomainError::new(ErrorCode::IoError, "failed inserting cache_meta"))?;
+    Ok(())
 }
 
 enum LockedRecheck {
@@ -429,6 +434,16 @@ mod tests {
         let db = tmp.path().join("cache.db");
         fs::write(&db, b"").unwrap();
         (tmp, db)
+    }
+
+    #[test]
+    fn creating_a_cache_keeps_its_wal_sidecars() {
+        let (_tmp, db) = temp_db();
+        create_cache_db(&db, "project", "root").unwrap();
+        assert!(
+            sidecar(&db, "-wal").exists() && sidecar(&db, "-shm").exists(),
+            "the writable close deleted the WAL sidecars"
+        );
     }
 
     #[test]

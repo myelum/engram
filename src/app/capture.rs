@@ -5,15 +5,16 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use rusqlite::{Connection, Transaction};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::app::AppDispatcher;
 use crate::contract::{
-    CanonicalValue, CaptureArgs, CaptureData, CaptureTestArgs, ChangeOp, CommitArgs, DomainError,
-    EffectiveBudget, ErrorCode, EvidenceRef, MemoryKind, OperationV1, RequestBudget, RequestV1,
-    VerificationStatus, WIRE_VERSION, canonical_obj, detect_secret, format_utc_timestamp, limits,
-    validate_request,
+    CanonicalValue, CaptureArgs, CaptureData, CaptureTestArgs, ChangeOp, CommitArgs,
+    DeduplicatedPut, DomainError, EffectiveBudget, ErrorCode, EvidenceRef, MemoryKind, OperationV1,
+    RequestBudget, RequestV1, VerificationStatus, WIRE_VERSION, canonical_obj, detect_secret,
+    format_utc_timestamp, limits, validate_request,
 };
 use crate::core::ledger::{hash_commit_request, hash_domain};
 use crate::source::SourceEngine;
@@ -184,15 +185,13 @@ impl CaptureWrite<'_> {
         }
         enforce_storage_cap(tx, self.ledger_db)?;
         let head = load_head_snapshot_tx(tx)?;
-        let (missing, existing) = split_existing(tx, &head, self.drafts)?;
-        let mut data = CaptureData {
-            head: hex::encode(head.hash),
-            created: missing.iter().map(|d| d.id.clone()).collect(),
-            existing,
-        };
+        let (missing, recorded) = split_existing(tx, &head, self.drafts)?;
+        let mut head_hex = hex::encode(head.hash);
+        let mut deduplicated = Vec::new();
         if !missing.is_empty() {
-            data.head = self.commit_drafts(tx, &data.head, &missing, now)?;
+            (head_hex, deduplicated) = self.commit_drafts(tx, &head_hex, &missing, now)?;
         }
+        let data = capture_data(head_hex, self.drafts, &recorded, &deduplicated);
         let receipt = preflight_envelope(&data, self.budget)?;
         save_request_receipt(
             tx,
@@ -207,14 +206,15 @@ impl CaptureWrite<'_> {
         Ok(receipt)
     }
 
-    /// Appends one snapshot holding all `drafts` through the ordinary commit path; returns it.
+    /// Appends one snapshot for `drafts` through the ordinary commit path; returns it with the
+    /// drafts that path deduplicated instead of storing.
     fn commit_drafts(
         &self,
         tx: &Transaction<'_>,
         head: &str,
         drafts: &[&Draft],
         now: i64,
-    ) -> Result<String, DomainError> {
+    ) -> Result<(String, Vec<DeduplicatedPut>), DomainError> {
         let ttl_days = i64::from(load_settings_tx(tx)?.draft_ttl_days);
         let expires_at = format_utc_timestamp(now.saturating_add(ttl_days * DAY_SECS));
         let changes = drafts
@@ -229,7 +229,7 @@ impl CaptureWrite<'_> {
             tokens: usize::MAX,
             bytes: usize::MAX,
         };
-        execute_commit_tx(
+        let receipt = execute_commit_tx(
             tx,
             &args,
             ACTOR,
@@ -240,7 +240,71 @@ impl CaptureWrite<'_> {
             unbounded,
             CommitPolicy { operator: false },
         )?;
-        Ok(hex::encode(load_head_snapshot_tx(tx)?.hash))
+        let head = hex::encode(load_head_snapshot_tx(tx)?.hash);
+        Ok((head, deduplicated_puts(&receipt)?))
+    }
+}
+
+/// `data.applied.deduplicated` of a commit receipt, which omits the field when it is empty.
+fn deduplicated_puts(receipt: &str) -> Result<Vec<DeduplicatedPut>, DomainError> {
+    #[derive(Deserialize)]
+    struct Envelope {
+        data: Data,
+    }
+    #[derive(Deserialize)]
+    struct Data {
+        applied: Applied,
+    }
+    #[derive(Deserialize)]
+    struct Applied {
+        #[serde(default)]
+        deduplicated: Vec<DeduplicatedPut>,
+    }
+    let envelope: Envelope = serde_json::from_str(receipt).map_err(|e| {
+        DomainError::new(
+            ErrorCode::InternalError,
+            format!("capture cannot read its commit receipt: {e}"),
+        )
+    })?;
+    Ok(envelope.data.applied.deduplicated)
+}
+
+/// The receipt, in draft order. A deduplicated draft was not stored, so it is never `created`; the
+/// memory it landed on is `existing` unless this capture created it. No id is listed twice.
+fn capture_data(
+    head: String,
+    drafts: &[Draft],
+    recorded: &[String],
+    deduplicated: &[DeduplicatedPut],
+) -> CaptureData {
+    let landed_on = |id: &String| {
+        let row = deduplicated.iter().find(|row| row.requested == *id);
+        row.map(|row| &row.existing)
+    };
+    let created: Vec<String> = drafts
+        .iter()
+        .map(|d| &d.id)
+        .filter(|id| !recorded.contains(id) && landed_on(id).is_none())
+        .cloned()
+        .collect();
+    let mut existing: Vec<String> = Vec::new();
+    for Draft { id, .. } in drafts {
+        let named = if recorded.contains(id) {
+            Some(id)
+        } else {
+            landed_on(id)
+        };
+        if let Some(named) = named
+            && !created.contains(named)
+            && !existing.contains(named)
+        {
+            existing.push(named.clone());
+        }
+    }
+    CaptureData {
+        head,
+        created,
+        existing,
     }
 }
 
