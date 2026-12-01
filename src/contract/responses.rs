@@ -371,6 +371,31 @@ pub struct CommitAppliedSummary {
     pub claims_revoked: u32,
     #[serde(skip_serializing_if = "is_zero")]
     pub handoffs_resolved: u32,
+    /// Ids that `agentWrites=provisional` stored as drafts.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub drafted: Vec<String>,
+    /// Puts that landed on an identical active memory.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deduplicated: Vec<DeduplicatedPut>,
+    /// Existing memories close in text to a put.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub similar: Vec<SimilarPut>,
+}
+
+/// One `applied.deduplicated` entry: the id the put asked for and the id it landed on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeduplicatedPut {
+    pub requested: String,
+    pub existing: String,
+}
+
+/// One `applied.similar` entry: a put id and the ids of memories with close text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SimilarPut {
+    pub id: String,
+    pub similar_ids: Vec<String>,
 }
 
 const fn is_false(b: &bool) -> bool {
