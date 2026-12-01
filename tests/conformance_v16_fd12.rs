@@ -45,16 +45,13 @@ fn run_cli(root: &Path, data: &Path, args: &[&str], stdin_bytes: Option<&[u8]>) 
     (parsed, code)
 }
 
-fn v16_op_fixtures() -> [(&'static str, Value, bool); 2] {
+fn v16_op_fixtures() -> [(&'static str, Value, bool); 1] {
     let rev_hex = "a".repeat(64);
-    [
-        ("review", json!({ "limit": 50 }), false),
-        (
-            "match",
-            json!({ "path": "src/lib.rs", "exclude": [rev_hex] }),
-            false,
-        ),
-    ]
+    [(
+        "match",
+        json!({ "path": "src/lib.rs", "exclude": [rev_hex] }),
+        false,
+    )]
 }
 
 #[test]
@@ -97,13 +94,10 @@ fn v16_new_ops_decode_and_report_not_available() {
         }
     }
 
-    // Invalid input is rejected at the wire boundary before reaching the app stub.
+    // Invalid review input is rejected at the wire boundary before dispatch (AW7 implemented it).
     let bad_review = json!({ "v": 1, "op": "review", "args": { "limit": 201 } }).to_string();
     let (bad_resp, bad_code) = run_cli(&root, &data, &["request"], Some(bad_review.as_bytes()));
     assert_eq!(bad_code, 2);
     assert_eq!(bad_resp["error"]["code"], "invalid_input");
-    assert_ne!(
-        bad_resp["error"]["message"],
-        "review is not available in this build"
-    );
+    assert_eq!(bad_resp["error"]["message"], "limit must be in 1..=200");
 }
