@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
+use crate::transport::cli_admin_ops::AdminCommand;
 pub(super) use crate::transport::cli_values::{
     CliClaimState, CliHandoffSaveArgs, CliInspectKind, CliInspectView, CliLeaseMode, CliMemStatus,
     CliMemoryKind, CliRememberArgs,
@@ -432,6 +433,9 @@ pub(super) enum Command {
     /// Operator commands (run `engram admin` to list them).
     // Listed for top-level help only: `cli_admin::rewrite_argv` removes `admin` before parsing.
     Admin,
+    /// Hidden `engram admin` operator commands (AW2b); gated on the `admin` prefix.
+    #[command(flatten)]
+    Ops(AdminCommand),
     /// Save a bounded structured session handoff for clean-session resume (flags or --stdin JSON).
     #[command(name = "handoff-save", alias = "handoff_save", hide = true)]
     HandoffSave(Box<CliHandoffSaveArgs>),
