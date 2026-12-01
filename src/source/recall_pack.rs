@@ -167,8 +167,8 @@ impl SourceEngine {
         absent.then(|| FULL_INDEX_HINT.to_owned())
     }
 
-    /// The single retry after a first page with no hit. A lone word repeats the literal symbol
-    /// search, so its page replaces a fully examined literal one only when it finds a hit.
+    /// The single retry after a first page with no hit and nothing left unexamined. A lone word
+    /// repeats the literal symbol search, so its page replaces the literal one only on a hit.
     pub(super) fn retry_zero_hit(
         &self,
         cache: &mut WorktreeCache,
@@ -176,11 +176,14 @@ impl SourceEngine {
         literal: VerifiedRecallOutcome,
         skipped: &mut SkippedCounts,
     ) -> Result<VerifiedRecallOutcome, DomainError> {
+        // An unfinished literal page keeps its continuation cursor.
+        if literal.has_unexamined {
+            return Ok(literal);
+        }
         if let Some(terms) = relaxed_terms(query) {
             return self.relaxed_outcome(cache, &terms, skipped);
         }
-        // An unfinished literal page keeps its continuation cursor.
-        if let Some(term) = lone_term(query).filter(|_| !literal.has_unexamined) {
+        if let Some(term) = lone_term(query) {
             let mut tried = skipped.clone();
             let found = self.relaxed_outcome(cache, &[term], &mut tried)?;
             if !found.pairs.is_empty() {

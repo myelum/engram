@@ -43,13 +43,29 @@ fn run_auto_save(
 ) -> Result<DispatchResult, DomainError> {
     let paths = resolve_bound_paths(root)?;
     let mut dispatcher = AppDispatcher::open(paths, Capabilities::full(), Arc::new(SystemClock))?;
+    let session = args.session.clone().or_else(env_session);
+    // A retry answers from its receipt: the worktree may have changed or become clean since.
+    if let Some(request_id) = args.request_id.as_deref()
+        && let Some(json_with_lf) = dispatcher.auto_save_replay(
+            request_id,
+            args.story.as_deref(),
+            session.as_deref(),
+            &budget,
+        )?
+    {
+        return Ok(DispatchResult {
+            json_with_lf,
+            ok: true,
+            exit_code: 0,
+        });
+    }
     let dirty = dispatcher.dirty_state()?;
     if dirty.is_clean() {
         return Ok(clean_skip_result());
     }
     let req = validate_request(RequestV1 {
         v: WIRE_VERSION,
-        op: OperationV1::HandoffSave(Box::new(build_auto_args(&args, &dirty))),
+        op: OperationV1::HandoffSave(Box::new(build_auto_args(&args, session, &dirty))),
         budget,
     })?;
     Ok(dispatcher.dispatch(req))
@@ -76,9 +92,13 @@ fn clean_skip_result() -> DispatchResult {
     }
 }
 
-/// Builds the tier-auto save from the dirty state; only `--story`, `--session` and `--request-id`
-/// are honoured from the flags, the rest of the checkpoint is derived from the worktree.
-fn build_auto_args(args: &CliHandoffSaveArgs, dirty: &DirtyState) -> HandoffSaveArgs {
+/// Builds the tier-auto save from the dirty state; only `--story`, `--session` (or its resolved
+/// fallback) and `--request-id` come from the caller, the rest is derived from the worktree.
+fn build_auto_args(
+    args: &CliHandoffSaveArgs,
+    session: Option<String>,
+    dirty: &DirtyState,
+) -> HandoffSaveArgs {
     let branch_label = dirty.branch.as_deref().unwrap_or("unknown branch");
     // A truncated probe only knows lower bounds, so no count is stated as exact.
     let plus = if dirty.truncated { "+" } else { "" };
@@ -92,7 +112,7 @@ fn build_auto_args(args: &CliHandoffSaveArgs, dirty: &DirtyState) -> HandoffSave
         request_id: args.request_id.clone().unwrap_or_else(new_uuid_v4),
         story: args.story.clone(),
         branch: dirty.branch.clone(),
-        session: args.session.clone().or_else(env_session),
+        session,
         harness: None,
         model: None,
         token_count: None,
