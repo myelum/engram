@@ -40,15 +40,24 @@ pub use validate::{decode_and_validate_request, decode_mcp_tool_call, validate_r
 pub(crate) use validate_ops::validate_stored_evidence;
 pub use validate_v11::{MAX_HANDOFF_FILES, validate_handoff_readable_within_server_max};
 
+/// Budget an error envelope must fit when the caller negotiated none.
+const ERROR_FLOOR: EffectiveBudget = EffectiveBudget {
+    tokens: MIN_BUDGET_TOKENS,
+    bytes: MIN_BUDGET_BYTES,
+};
+
+/// True when `err` keeps its own message under the server floor, so callers adding variable text
+/// can bound it instead of losing the whole message.
+#[must_use]
+pub fn error_fits_floor(err: &DomainError) -> bool {
+    encode_envelope_with_lf(&err.to_envelope(false)).is_ok_and(|(_, meas)| fits(meas, ERROR_FLOOR))
+}
+
 /// Serializes an error envelope guaranteed to fit within a budget ceiling (or server floor),
 /// dropping optional `details` and falling back to a short fixed message if needed.
 #[must_use]
 pub fn format_error_envelope(err: &DomainError, budget: Option<EffectiveBudget>) -> String {
-    let floor = EffectiveBudget {
-        tokens: 128,
-        bytes: 512,
-    };
-    let target = budget.unwrap_or(floor);
+    let target = budget.unwrap_or(ERROR_FLOOR);
     let with_details = err.to_envelope(true);
     if let Ok((encoded, meas)) = encode_envelope_with_lf(&with_details)
         && fits(meas, target)

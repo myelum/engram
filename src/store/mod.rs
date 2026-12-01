@@ -47,7 +47,7 @@ pub use self::roots::{
     RegisteredRootEntry, RootRegistryFile, load_root_registry, resolve_registered_root,
     save_root_registry, update_root_registry,
 };
-use crate::contract::{DomainError, ErrorCode};
+use crate::contract::{DomainError, ErrorCode, error_fits_floor};
 
 /// Message prefix of [`data_dir_read_only_error`].
 const DATA_DIR_READ_ONLY: &str = "engram data directory is read-only";
@@ -257,6 +257,20 @@ pub fn set_private_dir_mode(path: &Path) -> Result<(), DomainError> {
     Ok(())
 }
 
+/// A private-storage refusal: `sentence`, then the offending path (lossy UTF-8). A path too long
+/// for the error envelope floor loses its front, so the message never becomes "Request failed.".
+fn refuse_path(code: ErrorCode, sentence: &str, path: &Path) -> DomainError {
+    let shown = path.to_string_lossy();
+    for (start, _) in shown.char_indices().step_by(8) {
+        let mark = if start == 0 { "" } else { "…" };
+        let err = DomainError::new(code, format!("{sentence}: {mark}{}", &shown[start..]));
+        if error_fits_floor(&err) {
+            return err;
+        }
+    }
+    DomainError::new(code, sentence)
+}
+
 /// Refuses unsafe ownership, symlinks/reparse points, special files, or group/world permissions.
 pub fn verify_private_path(path: &Path, expect_dir: bool) -> Result<(), DomainError> {
     let meta = fs::symlink_metadata(path).map_err(|_| {
@@ -266,9 +280,10 @@ pub fn verify_private_path(path: &Path, expect_dir: bool) -> Result<(), DomainEr
         )
     })?;
     if meta.file_type().is_symlink() {
-        return Err(DomainError::new(
+        return Err(refuse_path(
             ErrorCode::PermissionDenied,
             "refusing symlink in private storage directory",
+            path,
         ));
     }
     #[cfg(windows)]
@@ -276,9 +291,10 @@ pub fn verify_private_path(path: &Path, expect_dir: bool) -> Result<(), DomainEr
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
         if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(DomainError::new(
+            return Err(refuse_path(
                 ErrorCode::PermissionDenied,
                 "refusing reparse point in private storage directory",
+                path,
             ));
         }
     }
@@ -288,9 +304,10 @@ pub fn verify_private_path(path: &Path, expect_dir: bool) -> Result<(), DomainEr
         meta.is_file()
     };
     if !type_ok {
-        return Err(DomainError::new(
+        return Err(refuse_path(
             ErrorCode::Corrupt,
             "unexpected filesystem entry type in storage directory",
+            path,
         ));
     }
     #[cfg(unix)]
@@ -298,16 +315,18 @@ pub fn verify_private_path(path: &Path, expect_dir: bool) -> Result<(), DomainEr
         use std::os::unix::fs::MetadataExt;
         let euid = rustix::process::geteuid().as_raw();
         if meta.uid() != euid {
-            return Err(DomainError::new(
+            return Err(refuse_path(
                 ErrorCode::PermissionDenied,
                 "storage path is not owned by the current user",
+                path,
             ));
         }
         let mode = meta.mode() & 0o777;
         if mode & 0o077 != 0 {
-            return Err(DomainError::new(
+            return Err(refuse_path(
                 ErrorCode::PermissionDenied,
                 "storage path permissions are too permissive; require owner-only 0700/0600",
+                path,
             ));
         }
     }
