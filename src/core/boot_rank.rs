@@ -2,9 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use crate::contract::{BootHotItem, MemoryKind, VerificationStatus};
+use crate::contract::{BootHotItem, MemoryKind, OutcomeCounts, VerificationStatus};
 use crate::core::boot::{BootCandidate, BootScope};
-use crate::core::heat::{BOOT_MIN_HEAT, PIN_HEAT, compute_heat};
+use crate::core::heat::{BOOT_MIN_HEAT, PIN_HEAT, compute_heat_with_outcomes};
 
 /// Partitions active memories into sorted mandatory pins and heat-ranked ordinary candidates.
 /// Global boot drops scoped pins and returns their count (H5); story/epic boots demote them
@@ -36,7 +36,13 @@ pub(crate) fn partition_and_rank(
             continue;
         }
         // Scoped pins in story/epic boots fall through to the ordinary 1.5 demotion path.
-        let heat = compute_heat(m.kind, false, m.last_touch, as_of_secs);
+        // Outcome scaling never applies to pins, even demoted ones (B1).
+        let outcomes = if m.pinned {
+            OutcomeCounts::default()
+        } else {
+            m.outcomes
+        };
+        let heat = compute_heat_with_outcomes(m.kind, false, m.last_touch, as_of_secs, outcomes);
         if heat < BOOT_MIN_HEAT {
             continue;
         }
