@@ -140,7 +140,12 @@ engram_log_hook() {
     local ts data_dir line builder
     ((${#payload} <= 65536)) || payload=""
     case "$harness" in claude-code|claude|codex|pi|unknown) ;; *) harness="unknown" ;; esac
-    case "$hook" in SessionStart:context|SessionStart:handoff-start) ;; *) hook="unknown" ;; esac
+    case "$hook" in
+      SessionStart:context|SessionStart:handoff-start|PostToolUse:match) ;;
+      SessionStart:lifecycle|UserPromptSubmit:lifecycle|PreToolUse:lifecycle|PostToolUse:lifecycle) ;;
+      Stop:lifecycle|StopFailure:lifecycle|SessionEnd:lifecycle|unknown:lifecycle) ;;
+      *) hook="unknown" ;;
+    esac
     case "$truncation" in none|boot_budget|block_cap|handoff_cut) ;; *) truncation="none" ;; esac
     if [[ -n "$empty_reason" && ! "$empty_reason" =~ ^(off|no_jq|no_binary|unregistered|timeout|no_data|error:[A-Za-z0-9_.-]{1,64})$ ]]; then
       empty_reason=""

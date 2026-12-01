@@ -142,4 +142,149 @@ EXPIRED_CNT="$("$ENGRAM_BIN" --root "$REPO" status | jq '.data.health.claims.exp
 INTEGRITY="$("$ENGRAM_BIN" --root "$REPO" check | jq -r '.data.integrity')"
 [ "$INTEGRITY" = "ok" ] || { echo "FAIL: ledger check failed!" >&2; exit 1; }
 
+# 6. Claude Code SessionEnd: releases the fence AND saves a tier-auto checkpoint (H7).
+unset ENGRAM_ROOT ENGRAM_AUTO_CHECKPOINT ENGRAM_CMDLOG || true
+export ENGRAM_STORY="S1"
+CK="$TMP_DIR/ck"
+git_ck() { git -C "$CK" -c user.name=admin -c user.email=admin@example.invalid "$@" >/dev/null 2>&1; }
+mkdir -p "$CK"
+git -c init.defaultBranch=main init -q "$CK"
+printf 'one\n' >"$CK/f.txt"
+git_ck add f.txt && git_ck commit -m init
+CK_HEAD="$("$ENGRAM_BIN" --root "$CK" init | jq -r '.data.head')"
+printf '%s' "${REQ_SEED/"$HEAD"/"$CK_HEAD"}" | "$ENGRAM_BIN" --root "$CK" request >/dev/null
+
+# Sends lifecycle event `$1` of session `$2` for the checkpoint repo; expects `{}` and exit 0.
+ck_event() {
+  local out
+  out="$(printf '{"hook_event_name":"%s","session_id":"%s","cwd":"%s","turn_id":"t1"}\n' "$1" "$2" "$CK" \
+    | "$SCRIPT_DIR/claude-code/engram-hook.sh")" || { echo "FAIL: $1 exited non-zero" >&2; exit 1; }
+  [ "$out" = "{}" ] || { echo "FAIL: $1 expected {}, got: $out" >&2; exit 1; }
+}
+# Applies jq filter `$1` to every handoff of the checkpoint repo, newest first.
+ck_handoffs() {
+  "$ENGRAM_BIN" --root "$CK" --read-only handoff --include-resolved --limit 100 | jq -r ".data.items | $1"
+}
+ck_claims() { "$ENGRAM_BIN" --root "$CK" claims --story S1 | jq '.data.items | length'; }
+ck_expect() {
+  [ "$(ck_handoffs length)" = "$1" ] || { echo "FAIL: $2: $(ck_handoffs 'tojson')" >&2; exit 1; }
+}
+
+ck_event SessionEnd ck-clean
+ck_expect 0 "clean tree must not be checkpointed"
+ck_event SessionStart ck-s1
+ck_event UserPromptSubmit ck-s1
+printf 'two\n' >>"$CK/f.txt"
+ck_event Stop ck-s1
+[ "$(ck_claims)" = "1" ] || { echo "FAIL: Stop released the claim" >&2; exit 1; }
+ck_expect 0 "Stop must not checkpoint"
+ck_event SessionEnd ck-s1
+[ "$(ck_claims)" = "0" ] || { echo "FAIL: SessionEnd did not release the fence" >&2; exit 1; }
+ck_expect 1 "SessionEnd did not save an auto checkpoint"
+[ "$(ck_handoffs '.[0] | [.tier, .session, .story] | join(",")')" = "auto,ck-s1,S1" ] \
+  || { echo "FAIL: auto checkpoint metadata: $(ck_handoffs 'tojson')" >&2; exit 1; }
+
+printf 'three\n' >"$CK/g.txt"
+ck_event UserPromptSubmit ck-off
+ENGRAM_AUTO_CHECKPOINT=off ck_event SessionEnd ck-off
+[ "$(ck_claims)" = "0" ] || { echo "FAIL: off must still release the fence" >&2; exit 1; }
+ck_expect 1 "ENGRAM_AUTO_CHECKPOINT=off still saved"
+ck_event SessionEnd '../bad id'
+ck_expect 1 "a bad session id was saved"
+(cd "$CK" && printf '{"hook_event_name":"SessionEnd","session_id":"ck-nocwd"}\n' \
+  | "$SCRIPT_DIR/claude-code/engram-hook.sh" >/dev/null)
+ck_expect 1 "checkpoint without cwd or ENGRAM_ROOT wrote the PWD ledger"
+
+unset ENGRAM_STORY
+ck_event UserPromptSubmit ck-nostory
+ck_event Stop ck-nostory
+[ "$(ck_claims)" = "0" ] || { echo "FAIL: no story must never claim" >&2; exit 1; }
+ck_expect 1 "non-SessionEnd events without a story wrote the ledger"
+ck_event SessionEnd ck-nostory
+ck_expect 2 "SessionEnd without a story did not checkpoint"
+[ "$(ck_handoffs '.[0] | [.tier, .session, (.story // "none")] | join(",")')" = "auto,ck-nostory,none" ] \
+  || { echo "FAIL: storyless checkpoint metadata: $(ck_handoffs 'tojson')" >&2; exit 1; }
+
+# A failing or hung engram never breaks SessionEnd; the checkpoint call is cut after 5 s.
+printf '%s\n' '#!/usr/bin/env bash' 'exit 2' >"$TMP_DIR/broken-engram"
+printf '%s\n' '#!/usr/bin/env bash' 'exec sleep 30' >"$TMP_DIR/hung-engram"
+chmod +x "$TMP_DIR/broken-engram" "$TMP_DIR/hung-engram"
+ENGRAM_BIN="$TMP_DIR/broken-engram" ck_event SessionEnd ck-broken
+STARTED="$SECONDS"
+ENGRAM_BIN="$TMP_DIR/hung-engram" ck_event SessionEnd ck-hung
+[ $((SECONDS - STARTED)) -le 7 ] || { echo "FAIL: hung checkpoint held SessionEnd" >&2; exit 1; }
+ENGRAM_BIN="$TMP_DIR/missing-engram" ck_event SessionEnd ck-missing
+
+# Opt-in hook log: one content-free line per run.
+printf 'four\n' >"$CK/h.txt"
+ENGRAM_CMDLOG=on ck_event SessionEnd ck-logged
+ENGRAM_CMDLOG=on ck_event Stop ck-logged
+HOOK_LOG="$ENGRAM_DATA_DIR/logs/hooks.jsonl"
+[ "$(wc -l <"$HOOK_LOG")" = "2" ] || { echo "FAIL: expected one hook log line per run" >&2; exit 1; }
+jq -se 'all(.[]; .harness == "claude-code" and .session == "ck-logged" and .bytes == 0)
+  and .[0].emptyReason == null and .[1].emptyReason == "off"
+  and [.[].hook] == ["SessionEnd:lifecycle", "Stop:lifecycle"]' "$HOOK_LOG" >/dev/null \
+  || { echo "FAIL: hook log lines: $(cat "$HOOK_LOG")" >&2; exit 1; }
+
+# A release that stays busy through every retry must not abort SessionEnd or skip the checkpoint.
+cat >"$TMP_DIR/busy-engram" <<'EOF'
+#!/usr/bin/env bash
+# Grants claims, answers every release as busy-retryable, records checkpoint calls in $CALLS.
+if [[ " $* " == *" handoff save "* ]]; then
+  printf 'save\n' >>"$CALLS"
+  printf '{"ok":true,"data":{}}\n'
+elif grep -q '"op":"claim"'; then
+  printf '{"ok":true,"data":{"claimId":"c1"}}\n'
+else
+  printf '{"ok":false,"error":{"code":"busy","retryable":true}}\n'
+fi
+EOF
+chmod +x "$TMP_DIR/busy-engram"
+export ENGRAM_STORY="S1" CALLS="$TMP_DIR/busy.calls"
+ENGRAM_BIN="$TMP_DIR/busy-engram" ck_event UserPromptSubmit ck-busy
+ENGRAM_BIN="$TMP_DIR/busy-engram" ck_event SessionEnd ck-busy
+[ "$(cat "$CALLS" 2>/dev/null)" = "save" ] \
+  || { echo "FAIL: busy release skipped the checkpoint" >&2; exit 1; }
+
+# The whole release phase (lock wait and retries) is bounded to 3 s, then the checkpoint still runs.
+cat >"$TMP_DIR/slow-engram" <<'EOF'
+#!/usr/bin/env bash
+# Like busy-engram, but every release hangs and ignores TERM.
+if [[ " $* " == *" handoff save "* ]]; then
+  printf 'save\n' >>"$CALLS"
+  printf '{"ok":true,"data":{}}\n'
+elif grep -q '"op":"claim"'; then
+  printf '{"ok":true,"data":{"claimId":"c1"}}\n'
+else
+  trap '' TERM
+  sleep 4
+  printf '{"ok":false,"error":{"code":"busy","retryable":true}}\n'
+fi
+EOF
+chmod +x "$TMP_DIR/slow-engram"
+export CALLS="$TMP_DIR/slow.calls"
+ENGRAM_BIN="$TMP_DIR/slow-engram" ck_event UserPromptSubmit ck-slow
+STARTED="$SECONDS"
+ENGRAM_BIN="$TMP_DIR/slow-engram" ck_event SessionEnd ck-slow
+[ $((SECONDS - STARTED)) -le 4 ] || { echo "FAIL: hung release held SessionEnd" >&2; exit 1; }
+[ "$(cat "$CALLS" 2>/dev/null)" = "save" ] \
+  || { echo "FAIL: hung release skipped the checkpoint" >&2; exit 1; }
+
+# Another hook holding the fence lock must not stretch SessionEnd either.
+if command -v flock >/dev/null 2>&1; then
+  export CALLS="$TMP_DIR/held.calls"
+  ENGRAM_BIN="$TMP_DIR/busy-engram" ck_event UserPromptSubmit ck-held
+  HELD_LOCK="$ENGRAM_DATA_DIR/adapter-state/$(printf 'claude:ck-held:S1' | sha256sum | cut -c1-32).lock"
+  [ -f "$HELD_LOCK" ] || { echo "FAIL: fence lock not found" >&2; exit 1; }
+  flock -o "$HELD_LOCK" sleep 6 >/dev/null 2>&1 &
+  HOLDER=$!
+  sleep 0.2
+  STARTED="$SECONDS"
+  ENGRAM_BIN="$TMP_DIR/busy-engram" ck_event SessionEnd ck-held
+  [ $((SECONDS - STARTED)) -le 2 ] || { echo "FAIL: SessionEnd waited on a held lock" >&2; exit 1; }
+  [ "$(cat "$CALLS" 2>/dev/null)" = "save" ] \
+    || { echo "FAIL: held lock skipped the checkpoint" >&2; exit 1; }
+  kill "$HOLDER" 2>/dev/null || true
+fi
+
 echo "PASS: all Claude Code and Pi adapter lifecycle checks passed"
