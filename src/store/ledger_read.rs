@@ -9,7 +9,7 @@ use crate::contract::{
     MemoryKind, MemorySearchArgs, MemorySearchData, MemorySearchItem, MemorySetStatus,
     format_utc_timestamp, parse_utc_timestamp, validate_limit,
 };
-use crate::core::heat::{compute_heat, floor_to_minute_secs};
+use crate::core::heat::{compute_heat_with_outcomes, floor_to_minute_secs};
 use crate::store::ledger::{
     LedgerStore, SnapshotHeader, decode_hex_hash, load_head_snapshot_tx, load_snapshot_by_hash_tx,
 };
@@ -232,7 +232,8 @@ fn rank_decay_rows(
         if kind_filter.is_some_and(|k| m.kind != k) {
             continue;
         }
-        let heat = compute_heat(m.kind, m.pinned, m.last_touch, as_of_secs);
+        let heat =
+            compute_heat_with_outcomes(m.kind, m.pinned, m.last_touch, as_of_secs, m.outcomes);
         let sort_key = format!(
             "{}:{:04}:{:020}:{}",
             u8::from(!m.pinned),

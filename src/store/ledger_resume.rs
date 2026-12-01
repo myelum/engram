@@ -13,7 +13,7 @@ use crate::contract::{
     TicketNeighbor, format_utc_timestamp, parse_utc_timestamp,
 };
 use crate::core::brief::{BriefPackInput, pack_brief, scope_matches_story_paths};
-use crate::core::heat::{PIN_HEAT, compute_heat, floor_to_minute_secs};
+use crate::core::heat::{PIN_HEAT, compute_heat_with_outcomes, floor_to_minute_secs};
 use crate::core::resume::{ResumePackInput, evaluate_resume_checks, pack_resume};
 use crate::core::tickets::TicketRecord;
 use crate::store::handoff_store::load_latest_story_handoff_tx;
@@ -439,7 +439,8 @@ where
             continue;
         }
         if m.story.as_deref() == Some(story_id) {
-            let heat = compute_heat(m.kind, false, m.last_touch, as_of_secs);
+            let heat =
+                compute_heat_with_outcomes(m.kind, false, m.last_touch, as_of_secs, m.outcomes);
             let (path, freshness) = match &m.evidence {
                 Some(ev) => (
                     Some(ev.path.clone()),

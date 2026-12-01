@@ -3,7 +3,7 @@
 //! Pure functions over snapshot memory state and an explicit UTC timestamp (`as_of`).
 //! Uses a shipped 256-entry integer table (1/256 half-life steps); no runtime `pow()`.
 
-use crate::contract::MemoryKind;
+use crate::contract::{MemoryKind, OutcomeCounts};
 pub use crate::core::boot::{
     BOOT_MAX_READY_STORIES, BootCandidate, BootHandoffCandidate, BootPackInput, BootScope,
     pack_boot_envelope,
@@ -316,6 +316,27 @@ pub fn compute_heat(kind: MemoryKind, pinned: bool, last_touch_secs: i64, as_of_
     (numerator / denominator) as u16
 }
 
+/// Computes heat with explicit outcome scaling (B1): `base × (2+used) / (2+used+ignored)`,
+/// integer floor. Pins and invariants are never scaled; zero outcomes keep the 1.5 value.
+#[must_use]
+pub fn compute_heat_with_outcomes(
+    kind: MemoryKind,
+    pinned: bool,
+    last_touch_secs: i64,
+    as_of_secs: i64,
+    outcomes: OutcomeCounts,
+) -> u16 {
+    let base = compute_heat(kind, pinned, last_touch_secs, as_of_secs);
+    if pinned || kind == MemoryKind::Invariant {
+        return base;
+    }
+    let used = u64::from(outcomes.used);
+    let ignored = u64::from(outcomes.ignored);
+    let scaled = u64::from(base) * (2 + used) / (2 + used + ignored);
+    // The factor is at most 1, so `scaled <= base <= 1000` and the cast cannot truncate.
+    scaled as u16
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,6 +373,103 @@ mod tests {
         assert_eq!(
             compute_heat(MemoryKind::Invariant, true, t0, t0 + 10_000 * 86_400),
             1000
+        );
+    }
+
+    #[test]
+    fn v16_zero_outcomes_equal_legacy_heat_for_every_kind() {
+        let t0 = 1_795_700_000;
+        let kinds = [
+            MemoryKind::Invariant,
+            MemoryKind::Decision,
+            MemoryKind::Blocker,
+            MemoryKind::Finding,
+            MemoryKind::File,
+            MemoryKind::DeadEnd,
+        ];
+        let cases = kinds.into_iter().flat_map(|kind| {
+            [false, true].into_iter().flat_map(move |pinned| {
+                [0, 3_600, 86_400, 7 * 86_400, 30 * 86_400].map(move |age| (kind, pinned, age))
+            })
+        });
+        for (kind, pinned, age) in cases {
+            assert_eq!(
+                compute_heat_with_outcomes(kind, pinned, t0, t0 + age, OutcomeCounts::default()),
+                compute_heat(kind, pinned, t0, t0 + age),
+                "{kind:?} pinned={pinned} age={age}"
+            );
+        }
+    }
+
+    #[test]
+    fn v16_outcome_scaling_floors_and_skips_pins_and_invariants() {
+        let t0 = 1_795_700_000;
+        let counts = |used: u32, ignored: u32| OutcomeCounts {
+            used,
+            ignored,
+            contradicted: 0,
+        };
+        // Fresh decision base is 950: 950×2/4=475, 950×3/5=570.
+        assert_eq!(
+            compute_heat_with_outcomes(MemoryKind::Decision, false, t0, t0, counts(0, 2)),
+            475
+        );
+        assert_eq!(
+            compute_heat_with_outcomes(MemoryKind::Decision, false, t0, t0, counts(1, 2)),
+            570
+        );
+        // floor(950×2/3) = 633, not 634; scaling applies to the decayed base too.
+        assert_eq!(
+            compute_heat_with_outcomes(MemoryKind::Decision, false, t0, t0, counts(0, 1)),
+            633
+        );
+        assert_eq!(
+            compute_heat_with_outcomes(
+                MemoryKind::Decision,
+                false,
+                t0,
+                t0 + 30 * 86_400,
+                counts(0, 1)
+            ),
+            316
+        );
+        // Contradicted alone never scales.
+        assert_eq!(
+            compute_heat_with_outcomes(
+                MemoryKind::Decision,
+                false,
+                t0,
+                t0,
+                OutcomeCounts {
+                    contradicted: 5,
+                    ..OutcomeCounts::default()
+                }
+            ),
+            950
+        );
+        // Pins keep PIN_HEAT; invariants keep their unscaled decay value.
+        assert_eq!(
+            compute_heat_with_outcomes(MemoryKind::Decision, true, t0, t0, counts(0, 9)),
+            PIN_HEAT
+        );
+        assert_eq!(
+            compute_heat_with_outcomes(MemoryKind::Invariant, false, t0, t0, counts(0, 9)),
+            1000
+        );
+        assert_eq!(
+            compute_heat_with_outcomes(
+                MemoryKind::Invariant,
+                false,
+                t0,
+                t0 + 90 * 86_400,
+                counts(0, 9)
+            ),
+            compute_heat(MemoryKind::Invariant, false, t0, t0 + 90 * 86_400)
+        );
+        // A zero base stays zero even with used outcomes.
+        assert_eq!(
+            compute_heat_with_outcomes(MemoryKind::File, false, t0, t0 + 33 * 86_400, counts(9, 0)),
+            0
         );
     }
 
