@@ -1,26 +1,33 @@
-//! v1.6 commit rules: owner pin policy (W3), session write cap (W5), provisional drafts (W1) and
-//! promotion (W2). Only the operator channel passes the pin, draft and promotion rules. All run in
-//! the write transaction, before any write.
+//! v1.6 commit rules: owner pin policy (W3), session write cap (W5), provisional drafts (W1),
+//! promotion (W2), exact dedup (W4) and similar ids (B1). Only the operator channel passes the pin,
+//! draft and promotion rules. All run in the write transaction: admission before any write, dedup
+//! and similar ids as each put applies.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, ToSql, params};
 
 use crate::contract::{
-    AgentWritesPolicy, ChangeOp, CommitAppliedSummary, DomainError, ErrorCode, PinPolicy, Settings,
-    format_utc_timestamp, parse_utc_timestamp,
+    AgentWritesPolicy, ChangeOp, CommitAppliedSummary, DeduplicatedPut, DomainError, ErrorCode,
+    PinPolicy, Settings, SimilarPut, format_utc_timestamp, parse_utc_timestamp,
 };
-use crate::core::ledger::hash_memory_rev;
+use crate::core::ledger::{MemoryRevPreimage, hash_memory_rev};
+use crate::core::query::STOP_WORDS;
 use crate::store::commit_memory::preimage_from_stored;
 use crate::store::ledger::{SnapshotHeader, load_head_snapshot_tx};
+use crate::store::ledger_read::query_memory_fts_text_ids;
 use crate::store::ledger_sets::{
-    IdSetKind, load_id_set_buckets, load_id_set_map, load_memory_rev, lookup_id_in_set_bucket,
+    IdSetKind, StoredMemoryRev, load_id_set_buckets, load_id_set_map, load_memory_rev,
+    lookup_id_in_set_bucket,
 };
 use crate::store::map_sqlite_read_err;
 use crate::store::settings_store::load_settings_tx;
 
 const SECS_PER_DAY: i64 = 86_400;
+/// Stored puts of one commit that get an `applied.similar` check, and the ids reported for each.
+const SIMILAR_PUTS: u32 = 8;
+const SIMILAR_IDS: usize = 3;
 
 /// Launch-bound facts the commit rules need besides the stored settings.
 #[derive(Debug, Clone, Copy, Default)]
@@ -68,7 +75,8 @@ pub fn admit_changes<'a>(
     Ok(admitted)
 }
 
-fn confirmed_refusal() -> DomainError {
+/// The refusal for a non-operator change of a confirmed memory.
+pub(crate) fn confirmed_refusal() -> DomainError {
     DomainError::new(
         ErrorCode::PermissionDenied,
         "confirmed memory; operator edits only",
@@ -339,4 +347,122 @@ fn pinned_content(
     Ok(memory
         .pinned
         .then(|| hash_memory_rev(&preimage_from_stored(&memory, false, 0))))
+}
+
+/// True when the commit runs under the provisional rule, the only one that dedups (D6):
+/// `admit_changes` lists every put it rewrote in `drafted`, and dedup moves ids to `deduplicated`.
+pub fn dedups_puts(applied: &CommitAppliedSummary) -> bool {
+    !applied.drafted.is_empty() || !applied.deduplicated.is_empty()
+}
+
+/// The active memory a put repeats (W4): equal kind, story, scopePaths, primary evidence path and
+/// text. Expired memories are hidden, so they never absorb a put. A confirmed memory wins over a
+/// draft, then the smallest id. A put with links is never one: a touch would drop them.
+pub fn find_duplicate(
+    conn: &Connection,
+    active: &BTreeMap<String, [u8; 32]>,
+    put: &MemoryRevPreimage,
+    now_secs: i64,
+) -> Result<Option<String>, DomainError> {
+    if !put.supersedes.is_empty() || !put.contradicts.is_empty() {
+        return Ok(None);
+    }
+    let sql = "SELECT r.logical_id, r.rev FROM memory_rev r
+         JOIN memory_text t ON t.text_id = r.text_id WHERE t.text_hash = ?1";
+    let mut matches = Vec::new();
+    for (id, rev) in active_holders(conn, active, sql, put.text_hash.as_slice())? {
+        let memory = load_memory_rev(conn, &rev)?;
+        let expired = memory.expires_at.is_some_and(|at| now_secs >= at);
+        if !expired && same_dedup_key(&memory, put) {
+            matches.push((memory.draft, id));
+        }
+    }
+    Ok(matches.into_iter().min().map(|(_, id)| id))
+}
+
+/// The dedup key besides the text.
+fn same_dedup_key(memory: &StoredMemoryRev, put: &MemoryRevPreimage) -> bool {
+    memory.kind == put.kind
+        && memory.story == put.story
+        && memory.scope_paths == put.scope_paths
+        && memory.evidence.as_ref().map(|e| &e.path) == put.evidence.as_ref().map(|e| &e.path)
+}
+
+/// Moves `requested` from `drafted` to `deduplicated`: nothing was stored under it.
+pub fn record_duplicate(applied: &mut CommitAppliedSummary, requested: &str, existing: String) {
+    applied.drafted.retain(|id| id != requested);
+    let row = DeduplicatedPut {
+        requested: requested.to_owned(),
+        existing,
+    };
+    applied.deduplicated.retain(|earlier| *earlier != row);
+    applied.deduplicated.push(row);
+}
+
+/// The memory the latest deduplicated put of `requested` landed on earlier in this commit.
+pub fn dedup_target<'a>(applied: &'a CommitAppliedSummary, requested: &str) -> Option<&'a str> {
+    let mut rows = applied.deduplicated.iter().rev();
+    let row = rows.find(|row| row.requested == requested)?;
+    Some(&row.existing)
+}
+
+/// Records `applied.similar` for a just-stored put `(id, text)` (B1): up to three other active
+/// memories whose text holds every word of `text` but FR2a stop words, in id order.
+pub fn report_similar(
+    conn: &Connection,
+    active: &BTreeMap<String, [u8; 32]>,
+    applied: &mut CommitAppliedSummary,
+    (id, text): (&str, &str),
+) -> Result<(), DomainError> {
+    if applied.memories_put > SIMILAR_PUTS {
+        return Ok(());
+    }
+    // Whole words only: the index holds `sha256` or `S42` as one token, so the split identifier
+    // parts that recall's `relaxed_terms` adds would never match.
+    let words = text.split_whitespace().map(str::to_lowercase);
+    let terms: Vec<String> = words
+        .filter(|w| !STOP_WORDS.contains(&w.as_str()))
+        .collect();
+    let sql = "SELECT logical_id, rev FROM memory_rev WHERE text_id = ?1";
+    let mut ids = BTreeSet::new();
+    for text_id in query_memory_fts_text_ids(conn, &terms)? {
+        let holders = active_holders(conn, active, sql, text_id)?;
+        ids.extend(holders.into_iter().map(|(other, _)| other));
+    }
+    ids.remove(id);
+    // A second put of one id replaces its earlier row.
+    applied.similar.retain(|row| row.id != id);
+    if !ids.is_empty() {
+        applied.similar.push(SimilarPut {
+            id: id.to_owned(),
+            similar_ids: ids.into_iter().take(SIMILAR_IDS).collect(),
+        });
+    }
+    Ok(())
+}
+
+/// The `(logical_id, rev)` rows `sql` selects for `key` that `active` currently holds.
+fn active_holders(
+    conn: &Connection,
+    active: &BTreeMap<String, [u8; 32]>,
+    sql: &str,
+    key: impl ToSql,
+) -> Result<Vec<(String, [u8; 32])>, DomainError> {
+    let read_err = |e| map_sqlite_read_err(&e, "failed reading memory text holders");
+    let mut stmt = conn.prepare_cached(sql).map_err(read_err)?;
+    let rows = stmt
+        .query_map([key], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })
+        .map_err(read_err)?;
+    let mut holders = Vec::new();
+    for row in rows {
+        let (id, rev) = row.map_err(read_err)?;
+        if let Some(current) = active.get(&id)
+            && current[..] == rev[..]
+        {
+            holders.push((id, *current));
+        }
+    }
+    Ok(holders)
 }

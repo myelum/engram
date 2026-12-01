@@ -125,13 +125,18 @@ pub(super) fn validate_memory_put(change: &mut ChangeOp) -> Result<(), DomainErr
             format!("supersedes + contradicts exceeds {MAX_MEMORY_LINKS} links"),
         ));
     }
-    for rev in supersedes {
-        validate_sha256_hex(rev, "memory.supersedes")?;
+    for link in supersedes {
+        validate_memory_link(link, "memory.supersedes")?;
     }
-    for rev in contradicts {
-        validate_sha256_hex(rev, "memory.contradicts")?;
+    for link in contradicts {
+        validate_memory_link(link, "memory.contradicts")?;
     }
     validate_put_v16_fields(change)
+}
+
+/// A link is a 64-hex revision hash or a memory id; the store decides which a 64-hex value names.
+fn validate_memory_link(link: &str, field: &str) -> Result<(), DomainError> {
+    validate_sha256_hex(link, field).or_else(|_| validate_logical_id(link, field))
 }
 
 /// v1.6 `memory.put` rules: title, extra evidence, draft, expiry, session, and predicate.
