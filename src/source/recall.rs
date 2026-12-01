@@ -48,7 +48,6 @@ impl SourceEngine {
         now_secs: i64,
         budget: EffectiveBudget,
     ) -> Result<String, DomainError> {
-        let start = Instant::now();
         let limit = validate_limit(args.limit)?;
         let mut skipped = SkippedCounts::default();
 
@@ -59,7 +58,6 @@ impl SourceEngine {
                 allow_cache_refresh,
                 now_secs,
                 limit,
-                start,
                 budget,
             );
         }
@@ -86,6 +84,8 @@ impl SourceEngine {
             // An empty success would read as "no such symbol".
             CacheOpenResult::Unreadable(err) => return Err(err),
         };
+        // The clock starts on an open cache: creating or rebuilding it is not service time.
+        let start = Instant::now();
 
         let mut discovery_exhausted = false;
         if !is_continuation && allow_cache_refresh {
@@ -180,7 +180,6 @@ impl SourceEngine {
         allow_cache_refresh: bool,
         now_secs: i64,
         limit: usize,
-        start: Instant,
         budget: EffectiveBudget,
     ) -> Result<String, DomainError> {
         let mut skipped = SkippedCounts::default();
@@ -188,6 +187,8 @@ impl SourceEngine {
             return empty_verified_recall(skipped, budget);
         };
         let can_publish = allow_cache_refresh && args.cursor.is_none();
+        self.prepare_cache(can_publish);
+        let start = Instant::now();
         let (read, pre_io_gen) = match self.read_resolved_live_with_gen(rel_path, can_publish) {
             Ok(pair) => pair,
             Err(FileSkipReason::Missing) => {

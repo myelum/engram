@@ -16,6 +16,7 @@ pub mod paths;
 pub mod policy;
 mod recall;
 mod recall_pack;
+mod refresh;
 pub mod span;
 mod walk;
 
@@ -178,7 +179,6 @@ impl SourceEngine {
         now_secs: i64,
         budget: EffectiveBudget,
     ) -> Result<String, DomainError> {
-        let start = Instant::now();
         let limit = validate_limit_with_default(args.limit, DEFAULT_OUTLINE_LIMIT)?;
         let mut skipped = SkippedCounts::default();
         let Some(lang) = language_for_path(&args.path) else {
@@ -189,6 +189,8 @@ impl SourceEngine {
         };
 
         let can_publish = allow_cache_refresh && args.cursor.is_none();
+        self.prepare_cache(can_publish);
+        let start = Instant::now();
         let (read, pre_io_gen) = match self.read_resolved_live_with_gen(&args.path, can_publish) {
             Ok(pair) => pair,
             Err(FileSkipReason::Missing) => {
@@ -418,6 +420,15 @@ impl SourceEngine {
         };
         self.return_cache(true, cache);
         Ok(res)
+    }
+
+    /// Opens the cache in the request's mode (writable also creates or rebuilds it) and keeps the
+    /// handle warm. Call it before an interactive clock starts: an open is not service time. A
+    /// failure is left for the request's own open to report.
+    pub(super) fn prepare_cache(&self, can_publish: bool) {
+        if let Ok(CacheOpenResult::Ready(cache)) = self.checkout_cache(can_publish) {
+            self.return_cache(can_publish, cache);
+        }
     }
 
     pub(super) fn drop_warm_cache(&self) {

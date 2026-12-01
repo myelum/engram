@@ -20,6 +20,7 @@ use std::time::Instant;
 use engram::app::{AppDispatcher, Capabilities, Clock};
 use engram::contract::decode_and_validate_request;
 use engram::source::git::{BlobHashAlg, hash_working_blob};
+use engram::store::cache::{CacheOpenResult, RowRestamp, WorktreeCache};
 use engram::store::ledger::LedgerStore;
 use engram::store::{build_project_paths, compute_project_key, compute_root_id};
 use serde_json::{Value, json};
@@ -784,6 +785,181 @@ fn v16_racy_unchanged_row_is_restamped_and_stops_rehashing() {
         mtime_secs + 5,
         "clean row was re-hashed again instead of stat-skipped"
     );
+}
+
+#[test]
+fn v16_restamp_that_cannot_clear_raciness_writes_nothing() {
+    let (_tmp, root, _data, mut app, _head, clock) = setup_l2_with_clock(Capabilities::full());
+    let path = root.join("src/racy.rs");
+    fs::write(&path, "pub fn racy_target() {}\n").unwrap();
+    let mtime_secs = i64::try_from(
+        fs::metadata(&path)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap();
+    // Indexed before the mtime second (a future-dated file or a skewed clock): the row is racy.
+    clock.0.store(mtime_secs - 10, Ordering::SeqCst);
+    let (idx, rc) = run_json(&mut app, json!({ "v": 1, "op": "index", "args": {} }));
+    assert_eq!(rc, 0, "{idx}");
+    let cache_db = app.ledger().unwrap().paths().cache_db.clone();
+
+    // The clock has not passed the mtime second, so a stamp would leave the row racy.
+    clock.0.store(mtime_secs, Ordering::SeqCst);
+    let (r1, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "recall", "args": { "query": "racy_target" } }),
+    );
+    assert_eq!(rc, 0, "{r1}");
+    assert_eq!(r1["data"]["items"][0]["name"], "racy_target", "{r1}");
+    assert_eq!(
+        read_indexed_at(&cache_db, "src/racy.rs"),
+        mtime_secs - 10,
+        "wrote a stamp that cannot clear raciness"
+    );
+}
+
+/// Committed transactions in the cache WAL: each ends in a frame that carries the database size
+/// (frame header bytes 4..8) and repeats the WAL header's salts.
+fn wal_commits(cache_db: &Path) -> usize {
+    let wal = fs::read(format!("{}-wal", cache_db.display())).unwrap();
+    if wal.len() < 32 {
+        return 0;
+    }
+    let page = u32::from_be_bytes(wal[8..12].try_into().unwrap()) as usize;
+    wal[32..]
+        .chunks_exact(24 + page)
+        .filter(|frame| frame[4..8] != [0; 4] && frame[8..16] == wal[16..24])
+        .count()
+}
+
+#[test]
+fn v16_discovery_pass_commits_its_restamps_with_the_watermark() {
+    let (_tmp, root, _data, mut app, _head, clock) = setup_l2_with_clock(Capabilities::full());
+    let paths = ["src/a.rs", "src/b.rs", "src/c.rs"];
+    let mtimes = paths.map(|path| {
+        fs::write(root.join(path), "pub fn racy_target() {}\n").unwrap();
+        let modified = fs::metadata(root.join(path)).unwrap().modified().unwrap();
+        let since_epoch = modified.duration_since(std::time::UNIX_EPOCH).unwrap();
+        i64::try_from(since_epoch.as_secs()).unwrap()
+    });
+    // Indexed in or before each mtime second, so every row is racy.
+    clock.0.store(mtimes[0], Ordering::SeqCst);
+    let (idx, rc) = run_json(&mut app, json!({ "v": 1, "op": "index", "args": {} }));
+    assert_eq!(rc, 0, "{idx}");
+    let cache_db = app.ledger().unwrap().paths().cache_db.clone();
+    // An open connection keeps the WAL from being checkpointed away between requests.
+    let reader = rusqlite::Connection::open(&cache_db).unwrap();
+    reader
+        .query_row("SELECT count(*) FROM files", [], |r| r.get::<_, i64>(0))
+        .unwrap();
+    let before = wal_commits(&cache_db);
+
+    let now = mtimes[2] + 5;
+    clock.0.store(now, Ordering::SeqCst);
+    let mut passes = 0;
+    // A loaded machine can cut a pass at its 10 ms reserve; the next one resumes.
+    while paths.iter().any(|p| read_indexed_at(&cache_db, p) != now) {
+        assert!(passes < 20, "discovery never re-stamped every racy row");
+        let (res, rc) = run_json(
+            &mut app,
+            json!({ "v": 1, "op": "recall", "args": { "query": "racy_target" } }),
+        );
+        assert_eq!(rc, 0, "{res}");
+        passes += 1;
+    }
+    let commits = wal_commits(&cache_db) - before;
+    assert!(
+        (1..=passes).contains(&commits),
+        "{commits} commits in {passes} discovery passes: a re-stamp paid its own"
+    );
+}
+
+#[test]
+fn v16_watermark_restamps_are_fenced_and_land_only_with_the_watermark() {
+    let (_tmp, root, _data, mut app, _head, _clock) = setup_l2_with_clock(Capabilities::full());
+    fs::write(root.join("src/a.rs"), "pub fn racy_target() {}\n").unwrap();
+    let (idx, rc) = run_json(&mut app, json!({ "v": 1, "op": "index", "args": {} }));
+    assert_eq!(rc, 0, "{idx}");
+    let ledger = app.ledger().unwrap();
+    let (cache_db, root_id) = (&ledger.paths().cache_db, &ledger.paths().root_id);
+    let opened = WorktreeCache::open_existing(cache_db, ledger.project_id(), root_id, false);
+    let Ok(CacheOpenResult::Ready(mut cache)) = opened else {
+        panic!("cache did not open");
+    };
+    let row = cache.get_file("src/a.rs").unwrap().unwrap();
+    let mut restamp = RowRestamp {
+        path_key: row.path_key.clone(),
+        // The row was republished after it was verified.
+        file_gen: row.file_gen + 1,
+        now_secs: row.indexed_at + 100,
+    };
+    let mut write = |restamp: &RowRestamp, cursor: &str| {
+        cache.update_discovery_watermark("tracked", cursor, "base", std::slice::from_ref(restamp))
+    };
+
+    assert!(write(&restamp, "x").unwrap());
+    assert_eq!(read_indexed_at(cache_db, "src/a.rs"), row.indexed_at);
+
+    // A watermark write that fails takes its re-stamps with it.
+    restamp.file_gen = row.file_gen;
+    let side = rusqlite::Connection::open(cache_db).unwrap();
+    side.execute_batch(
+        "CREATE TRIGGER no_mark BEFORE UPDATE ON cache_meta BEGIN SELECT RAISE(ABORT, 'x'); END;",
+    )
+    .unwrap();
+    assert!(write(&restamp, "y").is_err());
+    assert_eq!(read_indexed_at(cache_db, "src/a.rs"), row.indexed_at);
+
+    side.execute_batch("DROP TRIGGER no_mark;").unwrap();
+    assert!(write(&restamp, "z").unwrap());
+    assert_eq!(read_indexed_at(cache_db, "src/a.rs"), restamp.now_secs);
+}
+
+#[test]
+fn v16_failing_restamp_is_dropped_and_the_watermark_still_advances() {
+    let (_tmp, root, _data, mut app, _head, clock) = setup_l2_with_clock(Capabilities::full());
+    let path = root.join("src/a.rs");
+    fs::write(&path, "pub fn racy_target() {}\n").unwrap();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let since_epoch = modified.duration_since(std::time::UNIX_EPOCH).unwrap();
+    let mtime_secs = i64::try_from(since_epoch.as_secs()).unwrap();
+    clock.0.store(mtime_secs, Ordering::SeqCst);
+    let (idx, rc) = run_json(&mut app, json!({ "v": 1, "op": "index", "args": {} }));
+    assert_eq!(rc, 0, "{idx}");
+    let cache_db = app.ledger().unwrap().paths().cache_db.clone();
+    // Stands in for a corrupt `idx_files_lru` page: only the restamp's write fails.
+    let side = rusqlite::Connection::open(&cache_db).unwrap();
+    side.execute_batch(
+        "CREATE TRIGGER no_stamp BEFORE UPDATE OF indexed_at ON files BEGIN SELECT RAISE(ABORT, 'x'); END;",
+    )
+    .unwrap();
+    let phase = || -> String {
+        let sql = "SELECT discovery_phase FROM cache_meta";
+        side.query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+
+    clock.0.store(mtime_secs + 5, Ordering::SeqCst);
+    let mut last = phase();
+    let (mut flips, mut passes) = (0, 0);
+    // The phase flips only after a whole scan, so two flips mean some pass tried the stamp.
+    while flips < 2 {
+        assert!(passes < 20, "the discovery watermark stopped advancing");
+        let (res, rc) = run_json(
+            &mut app,
+            json!({ "v": 1, "op": "recall", "args": { "query": "racy_target" } }),
+        );
+        assert_eq!(rc, 0, "{res}");
+        let now = phase();
+        flips += i32::from(now != last);
+        last = now;
+        passes += 1;
+    }
+    assert_eq!(read_indexed_at(&cache_db, "src/a.rs"), mtime_secs);
 }
 
 /// F10 characterisation: a continuation onto an unreadable `cache.db` errors, never empties.

@@ -170,12 +170,13 @@ impl SourceEngine {
         allow_cache_refresh: bool,
         budget: EffectiveBudget,
     ) -> Result<RecallData, DomainError> {
-        let start = Instant::now();
         let CacheOpenResult::Ready(mut cache) = self.open_cache_for_recall(allow_cache_refresh)?
         else {
             literal.skipped.busy += 1;
             return Ok(literal);
         };
+        // As in `recall`, the clock starts on an open cache.
+        let start = Instant::now();
         let mut skipped = literal.skipped.clone();
         let Some(mut outcome) = self.relaxed_retry(&mut cache, &args.query, &mut skipped)? else {
             return Ok(literal);
@@ -321,4 +322,104 @@ pub(super) fn pack_relaxed_page(
             index_hint: index_hint.clone(),
         },
     )
+}
+
+/// Every interactive deadline clock starts on an open cache (v1.6 amendment 8). The tests live
+/// here to reach the relaxed retry's reopen.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "unit test setup")]
+mod clock_tests {
+    use std::fs;
+    use std::time::Duration;
+
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::contract::{IndexArgs, OutlineArgs};
+    use crate::source::L2_SERVICE_DEADLINE;
+    use crate::store::cache::TEST_OPEN_DELAY;
+    use crate::store::path_fs_identity;
+
+    const BUDGET: EffectiveBudget = EffectiveBudget {
+        tokens: 4_000,
+        bytes: 16_384,
+    };
+
+    /// A fresh engine per request: a warm handle would skip the open under test.
+    fn engine(tmp: &TempDir) -> SourceEngine {
+        let root = fs::canonicalize(tmp.path().join("repo")).unwrap();
+        let fs_id = path_fs_identity(&root).unwrap();
+        let cache_db = tmp.path().join("cache/cache.db");
+        SourceEngine::new(root, cache_db, "p1".to_owned(), "r1".to_owned(), fs_id).unwrap()
+    }
+
+    /// A one-file repository, indexed up front so that no request pays a publish commit.
+    fn indexed_repo() -> TempDir {
+        let tmp = TempDir::new().unwrap();
+        fs::create_dir(tmp.path().join("repo")).unwrap();
+        fs::write(tmp.path().join("repo/lib.rs"), "pub fn demo_target() {}\n").unwrap();
+        let all = IndexArgs {
+            all: true,
+            ..IndexArgs::default()
+        };
+        engine(&tmp).index(&all, 100, BUDGET).unwrap();
+        tmp
+    }
+
+    fn is_verified(page: &Result<String, DomainError>) -> bool {
+        let json = page.as_ref().unwrap();
+        decode_recall_page(json).unwrap().coverage == Coverage::Verified
+    }
+
+    #[test]
+    fn a_cache_open_slower_than_the_deadline_does_not_spend_it() {
+        let tmp = indexed_repo();
+        TEST_OPEN_DELAY.set(L2_SERVICE_DEADLINE + Duration::from_millis(10));
+
+        let outline: OutlineArgs = serde_json::from_value(json!({ "path": "lib.rs" })).unwrap();
+        let by_path = json!({ "query": "demo_target", "path": "lib.rs" });
+        let by_path: RecallArgs = serde_json::from_value(by_path).unwrap();
+        let mut late = Vec::new();
+        for refresh in [true, false] {
+            let pages = [
+                (
+                    "outline",
+                    engine(&tmp).outline(&outline, refresh, 200, BUDGET),
+                ),
+                (
+                    "path recall",
+                    engine(&tmp).recall(&by_path, refresh, 200, BUDGET),
+                ),
+            ];
+            let spent = pages.into_iter().filter(|(_, page)| !is_verified(page));
+            late.extend(spent.map(|(name, _)| format!("{name}, refresh={refresh}")));
+        }
+
+        // A global page shows a spent deadline as a missing body. Read-only: no watermark commit.
+        let global = json!({ "query": "demo_target", "body": true });
+        let global: RecallArgs = serde_json::from_value(global).unwrap();
+        let json = engine(&tmp).recall(&global, false, 200, BUDGET).unwrap();
+        let page = decode_recall_page(&json).unwrap();
+        if page.items[0].body.is_none() {
+            late.push("global recall".to_owned());
+        }
+        let relaxed = json!({ "query": "demo target", "body": true });
+        let relaxed: RecallArgs = serde_json::from_value(relaxed).unwrap();
+        let literal = RecallData {
+            items: Vec::new(),
+            ..page
+        };
+        let page = engine(&tmp)
+            .retry_unfinished_page(&relaxed, literal, false, BUDGET)
+            .unwrap();
+        if page.items[0].body.is_none() {
+            late.push("relaxed retry".to_owned());
+        }
+
+        assert!(
+            late.is_empty(),
+            "the cache open spent the deadline: {late:?}"
+        );
+    }
 }

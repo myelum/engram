@@ -3,13 +3,13 @@
 
 use std::collections::BTreeSet;
 
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::contract::{DomainError, ErrorCode};
 use crate::core::ident::{identifier_parts_text, path_parts_text};
 use crate::store::cache::{
-    CachedFileRow, CachedSymbolRow, MAX_CACHE_DISK_BYTES, MAX_CACHE_PAYLOAD_BYTES, WorktreeCache,
-    is_sqlite_busy,
+    CachedFileRow, CachedSymbolRow, MAX_CACHE_DISK_BYTES, MAX_CACHE_PAYLOAD_BYTES, RowRestamp,
+    WorktreeCache, is_sqlite_busy,
 };
 pub use crate::store::cache_rows::{CompactRecallCursorKey, RecallRankKey};
 pub use crate::store::cache_search::{RecallSearchSnapshot, build_escaped_fts_query};
@@ -146,24 +146,10 @@ impl WorktreeCache {
         }
     }
 
-    /// Re-stamps `indexed_at` (never backwards) for a row just verified unchanged, fenced against
-    /// `expected_file_gen`. Keeps `file_gen` and the root generation stable so cursors survive; a
-    /// busy writer skips the stamp silently because it is an optimisation, not a correctness write.
-    pub fn restamp_indexed_at_fenced(
-        &mut self,
-        path_key: &str,
-        expected_file_gen: u64,
-        now_secs: i64,
-    ) -> Result<bool, DomainError> {
-        let updated = self.conn.execute(
-            "UPDATE files SET indexed_at = MAX(indexed_at, ?1) WHERE path_key = ?2 AND file_gen = ?3",
-            params![
-                now_secs,
-                path_key,
-                i64::try_from(expected_file_gen).unwrap_or(i64::MAX)
-            ],
-        );
-        match updated {
+    /// Writes one `restamp` in its own commit, for callers with no watermark commit to carry it.
+    /// A busy writer skips the stamp silently: it is an optimisation, not a correctness write.
+    pub fn restamp_indexed_at_fenced(&mut self, restamp: &RowRestamp) -> Result<bool, DomainError> {
+        match restamp_row(&self.conn, restamp) {
             Ok(n) => Ok(n > 0),
             Err(err) if is_sqlite_busy(&err) => Ok(false),
             Err(_) => Err(DomainError::new(
@@ -172,6 +158,19 @@ impl WorktreeCache {
             )),
         }
     }
+}
+
+/// Stamps one row: never backwards, and only while `file_gen` still names the verified publish.
+/// `file_gen` and the root generation stay stable, so cursors survive.
+pub(super) fn restamp_row(conn: &Connection, restamp: &RowRestamp) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE files SET indexed_at = MAX(indexed_at, ?1) WHERE path_key = ?2 AND file_gen = ?3",
+        params![
+            restamp.now_secs,
+            restamp.path_key,
+            i64::try_from(restamp.file_gen).unwrap_or(i64::MAX)
+        ],
+    )
 }
 
 struct FencedBatch<'a> {

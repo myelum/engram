@@ -8,6 +8,9 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::contract::{DomainError, ErrorCode};
 pub use crate::store::cache_open::CacheOpenResult;
+#[cfg(test)]
+pub(crate) use crate::store::cache_open::TEST_OPEN_DELAY;
+use crate::store::cache_ops::restamp_row;
 use crate::store::cache_rows::{decode_call_for_file, decode_decl_for_file};
 use crate::store::ledger::SidecarKeeper;
 
@@ -71,6 +74,14 @@ pub struct CachedSymbolRow {
     pub span_hash: Option<String>,
 }
 
+/// New `indexed_at` for a row just verified unchanged, fenced on the `file_gen` that was verified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowRestamp {
+    pub path_key: String,
+    pub file_gen: u64,
+    pub now_secs: i64,
+}
+
 /// Candidate returned by exact/FTS lookup in `cache.db`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchCandidate {
@@ -94,12 +105,15 @@ impl WorktreeCache {
         read_meta_conn(&self.conn)
     }
 
-    /// Updates the persisted discovery watermark; skips cleanly if DB is busy.
+    /// Updates the persisted discovery watermark and writes the pass's `restamps` in the same
+    /// commit, so they cost no fsync of their own; skips both cleanly if DB is busy. A failing
+    /// restamp drops them all, and the watermark is still written.
     pub fn update_discovery_watermark(
         &mut self,
         phase: &str,
         cursor: &str,
         baseline_id: &str,
+        restamps: &[RowRestamp],
     ) -> Result<bool, DomainError> {
         let tx = match self
             .conn
@@ -114,6 +128,16 @@ impl WorktreeCache {
                 ));
             }
         };
+        // A restamp is only an optimisation. On failure, dropping `tx` rolls back (SQLite may
+        // already have ended it) and the watermark is written alone; that call cannot recurse.
+        if restamps
+            .iter()
+            .try_for_each(|restamp| restamp_row(&tx, restamp).map(drop))
+            .is_err()
+        {
+            drop(tx);
+            return self.update_discovery_watermark(phase, cursor, baseline_id, &[]);
+        }
         tx.execute(
             "UPDATE cache_meta SET discovery_phase = ?1, discovery_cursor = ?2, baseline_id = ?3 WHERE singleton = 1",
             params![phase, cursor, baseline_id],
