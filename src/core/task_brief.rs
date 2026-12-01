@@ -167,7 +167,8 @@ fn drop_next_dirty(data: &mut DirtyBriefData) -> bool {
 #[must_use]
 pub fn render_task_brief_markdown(envelope: &Value) -> String {
     let data = &envelope["data"];
-    let mut out = format!("# Brief: {}\n", text(data, "task"));
+    let mut out = String::new();
+    push_inert_line(&mut out, &format!("# Brief: {}", text(data, "task")));
     if data["relaxed"] == true {
         out.push_str("\nIncludes loose matches: some results match only part of the task.\n");
     }
@@ -238,7 +239,7 @@ fn push_dirty_file(out: &mut String, file: &Value) {
         .filter_map(Value::as_str)
         .collect();
     if !names.is_empty() {
-        let _ = writeln!(out, "- Symbols: {}", names.join(", "));
+        push_inert_line(out, &format!("- Symbols: {}", names.join(", ")));
     }
     for memory in rows(file, "memories") {
         push_memory(out, memory);
@@ -275,8 +276,7 @@ fn neutralise_from(out: &mut String, start: usize) {
     out.push_str(&neutralise_active_markdown(&added));
 }
 
-/// Appends a line that carries Git-derived text (commit summary, path or branch name), with its
-/// images and raw HTML defused.
+/// Appends a line that carries caller, source or Git text, with its images and raw HTML defused.
 fn push_inert_line(out: &mut String, line: &str) {
     out.push_str(&neutralise_active_markdown(line));
     out.push('\n');
@@ -315,7 +315,7 @@ fn push_symbol(out: &mut String, symbol: &Value) {
         symbol["lastLine"],
     );
     push_inert_line(out, &heading);
-    let _ = writeln!(out, "`{}`", text(symbol, "signature"));
+    push_inert_line(out, &format!("`{}`", text(symbol, "signature")));
     for (key, label) in [
         ("callers", "Callers"),
         ("siblings", "Siblings"),
