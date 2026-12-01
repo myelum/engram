@@ -304,7 +304,7 @@ Additive over v1.5 (wire major `v: 1` preserved; ledger schema `user_version = 6
 
 ### Operations
 
-25. **Error details (`src/contract/types.rs`, `src/store/claim_rules.rs`):** `invalid_transition` carries `details.currentState` and `details.allowed`. `lease_lost` says how the lease ended (expired, released, revoked and why, superseded) and how to re-claim. Codes, messages and exit codes are unchanged.
+25. **Error details (`src/contract/types.rs`, `src/store/claim_rules.rs`):** `invalid_transition` carries `details.currentState` and `details.allowed`. `lease_lost` says how the lease ended (expired, released, revoked and why, superseded) and how to re-claim. Codes, messages and exit codes are unchanged. Private-storage refusals (`src/store/mod.rs`: too permissive, wrong owner, symlink or reparse point, wrong entry type) keep their sentence and codes and append `: <path>` (lossy UTF-8), eliding the front of the path with `…` when the whole message would not fit the 128-token, 512-byte error floor.
 26. **Command log (`src/transport/cmdlog.rs`, `adapters/lib/engram-log.sh`):** `ENGRAM_CMDLOG=on` writes local, content-free logs, `<data_dir>/logs/commands.jsonl` (binary) and `hooks.jsonl` (adapters), each rotated at 1 MiB to one `.1` file. MCP, help and version are not logged. A logging failure never changes output or exit code.
 
 ### Surface
