@@ -391,10 +391,7 @@ fn v16_impact_symlink_components_go_unknown() {
     let items = resp["data"]["items"].as_array().unwrap();
     assert_eq!(items.len(), 1, "resp={resp}");
     assert_eq!(items[0]["path"], json!("missing/deep/gone.py"));
-    assert_eq!(
-        items[0]["commands"],
-        json!(["python -m pytest missing/deep/gone.py"])
-    );
+    assert_eq!(items[0]["commands"], json!(["python -m pytest"]));
 }
 
 #[test]
@@ -597,4 +594,82 @@ fn v16_impact_nested_workspace_uses_own_nextest() {
         json!(["cargo nextest run -p inner"]),
         "resp={resp}"
     );
+}
+
+/// `impact` over `(path, expected command)` pairs; the files may be absent, as deleted ones are.
+fn assert_impact_commands(root: &Path, data: &Path, cases: &[(&str, &str)]) {
+    let paths: Vec<&str> = cases.iter().map(|(path, _)| *path).collect();
+    let (resp, code) = impact(root, data, &paths, false);
+    assert_eq!(code, 0, "resp={resp}");
+    for (index, (path, command)) in cases.iter().enumerate() {
+        assert_eq!(
+            resp["data"]["items"][index]["commands"],
+            json!([command]),
+            "path={path}"
+        );
+    }
+}
+
+#[test]
+fn v16_impact_python_keeps_the_path_only_for_test_files() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("proj");
+    let data = tmp.path().join("data");
+    write_file(&root, "uv/pyproject.toml", "[project]\nname = \"svc\"\n");
+    write_file(&root, "uv/uv.lock", "version = 1\n");
+    write_file(&root, "py/pyproject.toml", "[project]\nname = \"svc\"\n");
+    init(&root, &data);
+
+    assert_impact_commands(
+        &root,
+        &data,
+        &[
+            ("uv/src/calc.py", "uv run pytest"),
+            ("uv/tests/test_calc.py", "uv run pytest tests/test_calc.py"),
+            ("py/src/calc.py", "python -m pytest"),
+            ("py/src/calc_test.py", "python -m pytest src/calc_test.py"),
+            ("py/src/contest.py", "python -m pytest"),
+            ("py/tests/conftest.py", "python -m pytest"),
+            ("py/tests/test_data.json", "python -m pytest"),
+        ],
+    );
+}
+
+#[test]
+fn v16_impact_js_keeps_the_path_only_for_test_files() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("proj");
+    let data = tmp.path().join("data");
+    write_file(&root, "bun/package.json", "{}");
+    write_file(&root, "bun/bun.lock", "{}\n");
+    write_file(&root, "v/package.json", r#"{"dependencies":{"vitest":1}}"#);
+    write_file(&root, "j/package.json", r#"{"dependencies":{"jest":1}}"#);
+    init(&root, &data);
+
+    assert_impact_commands(
+        &root,
+        &data,
+        &[
+            ("bun/src/calc.ts", "bun test"),
+            ("bun/src/calc_test.ts", "bun test ./src/calc_test.ts"),
+            ("v/calc.ts", "bunx vitest run"),
+            ("v/calc.spec.ts", "bunx vitest run calc.spec.ts"),
+            ("j/latest.js", "npx jest"),
+            ("j/a.test.d/calc.js", "npx jest"),
+            ("j/api.spec.json", "npx jest"),
+            ("j/__tests__/data.json", "npx jest"),
+            ("j/calc_spec.js", "npx jest --runTestsByPath calc_spec.js"),
+            (
+                "j/__tests__/a.js",
+                "npx jest --runTestsByPath __tests__/a.js",
+            ),
+        ],
+    );
+
+    // An unsafe source path still omits the command, although it would not be printed.
+    let (resp, code) = impact(&root, &data, &["v/a b.ts"], false);
+    assert_eq!(code, 0, "resp={resp}");
+    let item = &resp["data"]["items"][0];
+    assert_eq!(item["unsafeName"], true, "item={item}");
+    assert!(item["commands"].is_null(), "item={item}");
 }

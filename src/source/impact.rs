@@ -10,8 +10,10 @@ use crate::contract::{
     DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ErrorDetails, ImpactArgs, ImpactData,
     ImpactItem, WIRE_VERSION, encode_envelope_with_lf, fits,
 };
-use crate::source::SourceEngine;
-use crate::source::paths::{FileSkipReason, read_confined_file, stat_confined_regular_file};
+use crate::source::paths::{
+    FileSkipReason, language_for_path, read_confined_file, stat_confined_regular_file,
+};
+use crate::source::{SourceEngine, SourceLanguage};
 
 /// Manifest file names in resolution priority order when several coexist in one directory.
 const MANIFESTS: [(&str, Ecosystem); 3] = [
@@ -182,6 +184,7 @@ impl SourceEngine {
 
     /// JS template priority: bun.lock → `bun test`, vitest dep → `bunx vitest run`,
     /// jest dep → `npx jest`, else plain `npm test` (no interpolated token).
+    /// Only a test file is passed to the runner; any other path runs the package.
     fn js_item(&self, path: &str, manifest: &FoundManifest) -> ImpactItem {
         let rel = strip_dir_prefix(path, &manifest.dir);
         let parsed: Option<Value> = serde_json::from_str(&manifest.text).ok();
@@ -193,24 +196,26 @@ impl SourceEngine {
             })
         };
         let templated_unsafe = !safe_manifest_dir(&manifest.dir) || !is_safe_rel_path(rel);
+        let target = is_js_test_file(rel).then_some(rel);
         let commands = if templated_unsafe {
             Vec::new()
         } else if self.lockfile_exists(&manifest.dir, "bun.lock") {
             // `./` forces a path operand; bare operands are substring filters in bun.
-            vec![format!("bun test ./{rel}")]
+            vec![test_command("bun test", "./", target)]
         } else if has_dep("vitest") {
             // Vitest filters by literal substring: may also run files whose path contains <rel>.
-            vec![format!("bunx vitest run {rel}")]
+            vec![test_command("bunx vitest run", "", target)]
         } else if has_dep("jest") {
             // Jest treats bare operands as regex patterns; --runTestsByPath matches literally.
-            vec![format!("npx jest --runTestsByPath {rel}")]
+            vec![test_command("npx jest", "--runTestsByPath ", target)]
         } else {
             vec!["npm test".to_owned()]
         };
         impact_item(path, manifest, commands, templated_unsafe)
     }
 
-    /// Python template: `uv run pytest <rel>` with uv.lock, else `python -m pytest <rel>`.
+    /// Python template: `uv run pytest` with uv.lock, else `python -m pytest`; plus `<rel>`
+    /// only for a test file (pytest collects nothing from a plain source module).
     fn python_item(&self, path: &str, manifest: &FoundManifest) -> ImpactItem {
         let rel = strip_dir_prefix(path, &manifest.dir);
         let name = toml_string_value(&manifest.text, &["[project]", "[tool.poetry]"], "name");
@@ -225,7 +230,8 @@ impl SourceEngine {
         let commands = if unsafe_name {
             Vec::new()
         } else {
-            vec![format!("{runner} {rel}")]
+            let target = is_python_test_file(rel).then_some(rel);
+            vec![test_command(runner, "", target)]
         };
         impact_item(path, manifest, commands, unsafe_name)
     }
@@ -298,6 +304,45 @@ fn integration_test_target(rel: &str) -> Option<String> {
         return None;
     }
     Some(stem.to_owned())
+}
+
+/// The package-level runner, narrowed to `prefix` + `target` when there is a test file.
+fn test_command(runner: &str, prefix: &str, target: Option<&str>) -> String {
+    match target {
+        Some(rel) => format!("{runner} {prefix}{rel}"),
+        None => runner.to_owned(),
+    }
+}
+
+/// `test_*.py` or `*_test.py`, judged by the file name.
+fn is_python_test_file(rel: &str) -> bool {
+    file_name(rel)
+        .strip_suffix(".py")
+        .is_some_and(|stem| stem.starts_with("test_") || stem.ends_with("_test"))
+}
+
+/// A JS/TS file with a `.test.`/`.spec.`/`_test.`/`_spec.` name, or under `__tests__`.
+fn is_js_test_file(rel: &str) -> bool {
+    let name = file_name(rel);
+    let is_js = matches!(
+        language_for_path(rel),
+        Some(
+            SourceLanguage::TypeScript
+                | SourceLanguage::Tsx
+                | SourceLanguage::JavaScript
+                | SourceLanguage::Jsx
+        )
+    );
+    is_js
+        && ([".test.", ".spec.", "_test.", "_spec."]
+            .iter()
+            .any(|marker| name.contains(marker))
+            || rel.split('/').any(|segment| segment == "__tests__"))
+}
+
+/// Last component of a clean relative path.
+fn file_name(rel: &str) -> &str {
+    rel.rsplit('/').next().unwrap_or(rel)
 }
 
 /// Strict allowlist `^[A-Za-z0-9_./@-]+$` for interpolated tokens; a leading `-` is rejected
