@@ -11,6 +11,7 @@ use crate::contract::{
     ResumeMemoryItem, ResumeOmitted, ResumeStory, ScopedRuleItem, WIRE_VERSION,
     encode_envelope_with_lf, fits,
 };
+use crate::core::markdown::neutralise_active_markdown;
 
 /// Returns `true` when a memory's `scope_paths` apply to a story's touched/tracked paths.
 /// Unscoped memories (`scope_paths.is_empty()`) are global and always match.
@@ -234,7 +235,8 @@ pub fn render_brief_markdown(d: &BriefData) -> String {
             let _ = writeln!(out, "- [{}] `{}`: {}", e.kind, e.label, e.reason);
         }
     }
-    out
+    // Every line carries ticket, memory or handoff text; no source code is printed here.
+    neutralise_active_markdown(&out)
 }
 
 fn try_encode(

@@ -8,6 +8,7 @@ pub mod heat;
 pub mod ident;
 pub mod ledger;
 pub mod ledger_request;
+pub mod markdown;
 pub mod matching;
 pub mod predicate;
 pub mod query;
