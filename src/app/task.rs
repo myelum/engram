@@ -154,6 +154,7 @@ impl AppDispatcher {
             cursor: None,
             graph: true,
             body,
+            story: None,
         };
         let refresh = self.caps.allow_cache_refresh;
         match self

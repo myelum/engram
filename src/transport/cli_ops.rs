@@ -308,10 +308,21 @@ pub fn cmd_status(root_arg: Option<&Path>, read_only: bool) -> ExitCode {
     }
 }
 
-/// Operator `engram check [--root DIR]`.
-pub fn cmd_check(root_arg: Option<&Path>) -> ExitCode {
+/// Operator `engram check [--root DIR]` (under `--read-only`, runs every read-only check and
+/// skips SQLite's writable FTS5 `integrity-check` command).
+pub fn cmd_check(root_arg: Option<&Path>, read_only: bool) -> ExitCode {
     let res = (|| -> Result<serde_json::Value, DomainError> {
         let paths = resolve_bound_paths(root_arg)?;
+        if read_only {
+            let store = LedgerStore::open_with_mode(paths, true)?;
+            let verified_snapshots = store.deep_check_read_only()?;
+            return Ok(json!({
+                "integrity": "ok",
+                "verifiedSnapshots": verified_snapshots,
+                "ftsCheckSkipped": true,
+                "note": "FTS5 integrity-check skipped under --read-only"
+            }));
+        }
         let store = LedgerStore::open(paths)?;
         let verified_snapshots = store.deep_check()?;
         Ok(json!({

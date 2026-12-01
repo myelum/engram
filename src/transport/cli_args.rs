@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::transport::cli_admin_ops::AdminCommand;
-use crate::transport::cli_ticket::TicketCommand;
+use crate::transport::cli_ticket::TicketArgs;
 pub(super) use crate::transport::cli_values::{
     CliClaimState, CliHandoffSaveArgs, CliInspectKind, CliInspectView, CliLeaseMode, CliMemStatus,
     CliMemoryKind, CliRememberArgs,
@@ -221,19 +221,15 @@ pub(super) enum Command {
         /// Filter by memory kind (with --memories).
         #[arg(long, requires = "memories")]
         kind: Option<CliMemoryKind>,
-        /// Rejected spelling that points at `engram brief --story`.
+        /// Story ID: brief that story when bare, search its files first with a query, or filter --memories.
         #[arg(long, hide = true)]
         story: Option<String>,
     },
-    /// Verified symbol outline for one source file.
+    /// Verified symbol outline for one source file, or the dirty-tree brief when bare.
     #[command(hide = true)]
     Outline {
         /// Root-relative source path (or pass --path).
-        #[arg(
-            value_name = "PATH",
-            required_unless_present_any = ["path_flag", "story"],
-            conflicts_with = "path_flag"
-        )]
+        #[arg(value_name = "PATH", conflicts_with = "path_flag")]
         path_pos: Option<String>,
         /// Root-relative source path (alternative to positional PATH).
         #[arg(
@@ -252,7 +248,7 @@ pub(super) enum Command {
         /// Opaque continuation cursor from a prior page.
         #[arg(long)]
         cursor: Option<String>,
-        /// Rejected spelling that points at `engram brief --story`.
+        /// Story ID: behave like `engram brief --story <ID>` when no file is given.
         #[arg(long, hide = true)]
         story: Option<String>,
     },
@@ -471,8 +467,7 @@ pub(super) enum Command {
         cursor: Option<String>,
     },
     /// Read and update epic and story tickets.
-    #[command(subcommand)]
-    Ticket(TicketCommand),
+    Ticket(TicketArgs),
     /// Operator commands (run `engram admin` to list them).
     // Listed for top-level help only: `cli_admin::rewrite_argv` removes `admin` before parsing.
     Admin,

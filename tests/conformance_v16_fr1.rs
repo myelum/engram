@@ -326,14 +326,14 @@ fn v16_parse_error_envelope_fits_argv_budget() {
         assert!(msg.ends_with('…'), "{args:?}: no cut marker: {msg}");
     }
     // The hint survives when it fits inside the same budget.
-    let run = p.run(&["--budget-bytes", "512", "outline"]);
+    let run = p.run(&["--budget-bytes", "512", "recall"]);
     assert_eq!(run.code, Some(2), "{run:?}");
     assert!(
         run.stdout.len() <= 512,
         "envelope {} bytes",
         run.stdout.len()
     );
-    assert!(run.stdout.contains("outline needs a file"), "{run:?}");
+    assert!(run.stdout.contains("recall needs a query"), "{run:?}");
     // The argv token budget caps the envelope too.
     let run = p.run(&["--budget", "128", "ready", &long]);
     assert_eq!(run.code, Some(2), "{run:?}");
@@ -371,7 +371,7 @@ fn v16_kindless_inspect_story_view_goes_straight_to_ticket() {
 }
 
 #[test]
-fn v16_story_hint_never_pastes_unsafe_ids() {
+fn v16_story_flag_rejects_unsafe_ids_without_echoing_them() {
     let p = seeded_project();
     let long = "A".repeat(65);
     for bad in [
@@ -384,20 +384,18 @@ fn v16_story_hint_never_pastes_unsafe_ids() {
     ] {
         let run = p.run(&["recall", "--story", bad]);
         assert_eq!(run.code, Some(2), "{bad:?}: {run:?}");
-        assert!(
-            run.stdout.contains("use engram brief --story <ID>"),
-            "{bad:?}: {run:?}"
-        );
+        assert!(run.stdout.contains("invalid_input"), "{bad:?}: {run:?}");
         assert!(!run.stdout.contains("echo"), "{bad:?}: {run:?}");
         assert!(!run.stdout.contains("\\u001b"), "{bad:?}: {run:?}");
     }
-    // Safe logical IDs are still substituted verbatim.
-    let run = p.run(&["recall", "--story", "HEX-1"]);
-    assert_eq!(run.code, Some(2), "{run:?}");
-    assert!(
-        run.stdout.contains("use engram brief --story HEX-1"),
-        "{run:?}"
-    );
+    // Existing stories succeed as `brief --story`; missing valid IDs report `not_found`.
+    let ok = p.run(&["recall", "--story", "UPD-0"]);
+    assert_eq!(ok.code, Some(0), "{ok:?}");
+    assert!(ok.stdout.contains("\"id\":\"UPD-0\""), "{ok:?}");
+
+    let miss = p.run(&["recall", "--story", "HEX-1"]);
+    assert_eq!(miss.code, Some(2), "{miss:?}");
+    assert!(miss.stdout.contains("not_found"), "{miss:?}");
 }
 
 #[test]

@@ -20,15 +20,12 @@ pub(super) const OUTLINE_PATH_HINT: &str =
 /// Hint when neither a memory nor a ticket has the inspected id.
 pub(super) const NO_MEMORY_OR_TICKET_HINT: &str = "no memory or ticket has this id";
 
-const BARE_OUTLINE_HINT: &str =
-    "outline needs a file: engram outline --path <file>; for a task overview use engram brief";
 const BARE_RECALL_HINT: &str =
     "recall needs a query (engram recall <symbol>) or a file (engram recall --path <file>)";
 const MEMORY_SEARCH_HINT: &str = "memory-search needs --query <text>";
 const FALLBACK_MESSAGE: &str = "invalid CLI arguments";
 const MAX_PARSE_LINES: usize = 12;
 const MAX_PARSE_BYTES: usize = 1_024;
-const MAX_HINT_BYTES: usize = 200;
 
 /// Sanitizes full clap text: control chars except `\n` become spaces, ≤ 12 lines, ≤ 1 KiB.
 /// Secret-looking text falls back to the fixed message.
@@ -69,7 +66,6 @@ pub(super) fn missing_arg_hint(err: &clap::Error) -> Option<&'static str> {
     let usage = err.get(ContextKind::Usage)?.to_string();
     let command = usage.lines().next()?.split_whitespace().nth(2)?;
     match command {
-        "outline" => Some(BARE_OUTLINE_HINT),
         "recall" => Some(BARE_RECALL_HINT),
         "memory-search" => Some(MEMORY_SEARCH_HINT),
         _ => None,
@@ -203,45 +199,6 @@ fn cap_bytes(text: &str, max_bytes: usize) -> String {
     format!("{}…", &text[..end])
 }
 
-/// `recall|outline --story <ID>` is a brief flag, not a search flag (exit 2).
-pub(super) fn story_flag_error(id: &str) -> DomainError {
-    let mut err = DomainError::new(
-        ErrorCode::InvalidInput,
-        "--story is not a recall/outline flag",
-    );
-    let id = safe_id(id).unwrap_or("<ID>");
-    if let Some(hint) = capped_hint(format!("use engram brief --story {id}")) {
-        err = err.with_details(ErrorDetails {
-            hint: Some(hint),
-            ..ErrorDetails::default()
-        });
-    }
-    err
-}
-
-/// Returns the value only when it is a safe logical ID (`[A-Za-z0-9._:-]{1,64}`). Hints paste
-/// nothing else: shell text, control characters or odd paths become the `<ID>` placeholder.
-fn safe_id(value: &str) -> Option<&str> {
-    let safe = !value.is_empty()
-        && value.len() <= 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'));
-    safe.then_some(value)
-}
-
-/// Bounds a hint to 200 UTF-8 bytes and drops it when it screens as a secret.
-fn capped_hint(hint: String) -> Option<String> {
-    if detect_secret(&hint).is_some() {
-        return None;
-    }
-    if hint.len() <= MAX_HINT_BYTES {
-        return Some(hint);
-    }
-    let end = hint.floor_char_boundary(MAX_HINT_BYTES);
-    Some(hint[..end].to_owned())
-}
-
 /// Wire error body of an emitted envelope (our own output, so plain serde decoding is enough).
 #[derive(Deserialize)]
 struct WireError {
@@ -358,10 +315,9 @@ mod tests {
     #[test]
     fn missing_arg_hint_matches_the_bare_search_verbs() {
         for (argv, want) in [
-            (&["engram", "outline"][..], BARE_OUTLINE_HINT),
-            (&["engram", "recall"], BARE_RECALL_HINT),
+            (&["engram", "recall"][..], BARE_RECALL_HINT),
             (&["engram", "memory-search"], MEMORY_SEARCH_HINT),
-            (&["engram", "--read-only", "outline"], BARE_OUTLINE_HINT),
+            (&["engram", "--read-only", "recall"], BARE_RECALL_HINT),
         ] {
             let err = Cli::try_parse_from(argv).expect_err("must fail");
             assert_eq!(missing_arg_hint(&err), Some(want), "{argv:?}");
@@ -371,45 +327,6 @@ mod tests {
         assert_eq!(missing_arg_hint(&err), None);
         let err = Cli::try_parse_from(["engram", "inspect"]).expect_err("must fail");
         assert_eq!(missing_arg_hint(&err), None);
-    }
-
-    #[test]
-    fn story_flag_error_substitutes_the_id_within_bounds() {
-        let err = story_flag_error("HEX-1");
-        assert_eq!(err.code, ErrorCode::InvalidInput);
-        assert_eq!(err.message, "--story is not a recall/outline flag");
-        let details = err.details.expect("hint details");
-        assert_eq!(
-            details.hint.as_deref(),
-            Some("use engram brief --story HEX-1")
-        );
-
-        let long = story_flag_error(&"A".repeat(4096));
-        let hint = long.details.expect("details").hint.expect("hint");
-        assert_eq!(hint, "use engram brief --story <ID>");
-
-        let secret = story_flag_error("-----BEGIN RSA PRIVATE KEY-----AAAA");
-        let hint = secret.details.expect("details").hint.expect("hint");
-        assert_eq!(hint, "use engram brief --story <ID>");
-    }
-
-    #[test]
-    fn safe_id_accepts_only_logical_id_characters() {
-        for good in ["HEX-1", "a.b_c:d-e", "0", &"A".repeat(64)] {
-            assert_eq!(safe_id(good), Some(good), "{good:?}");
-        }
-        for bad in [
-            "",
-            "a;echo hi",
-            "HEX\n1",
-            "HEX\x1b1",
-            "é-1",
-            "HEX 1",
-            "a/b",
-            &"A".repeat(65),
-        ] {
-            assert_eq!(safe_id(bad), None, "{bad:?}");
-        }
     }
 
     #[test]
@@ -529,8 +446,8 @@ mod tests {
             tokens: 4096,
             bytes: 512,
         };
-        let (fitted, hint) = fit_parse_message(&message, Some(BARE_OUTLINE_HINT), budget);
-        assert_eq!(hint, Some(BARE_OUTLINE_HINT));
+        let (fitted, hint) = fit_parse_message(&message, Some(BARE_RECALL_HINT), budget);
+        assert_eq!(hint, Some(BARE_RECALL_HINT));
         assert!(fitted.ends_with('…'), "{fitted}");
         assert!(fits(measure_parse_envelope(&fitted, hint), budget));
         // A budget too small for skeleton+hint drops the hint but keeps cut clap text.
@@ -538,7 +455,7 @@ mod tests {
             tokens: 128,
             bytes: 150,
         };
-        let (fitted, hint) = fit_parse_message(&message, Some(BARE_OUTLINE_HINT), tiny);
+        let (fitted, hint) = fit_parse_message(&message, Some(BARE_RECALL_HINT), tiny);
         assert_eq!(hint, None);
         assert!(fits(measure_parse_envelope(&fitted, None), tiny));
         // Token-bound budgets shrink the message too.

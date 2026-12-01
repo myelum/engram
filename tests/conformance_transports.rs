@@ -503,8 +503,9 @@ fn bare_relative_backup_restore_and_readonly_flags() {
     let (st_ro, rc) = run_cli(&root, &data, &["--read-only", "status"], None);
     assert_eq!(rc, 0, "{st_ro}");
     let (chk_ro, rc) = run_cli(&root, &data, &["--read-only", "check"], None);
-    assert_eq!(rc, 2, "{chk_ro}");
-    assert_eq!(chk_ro["error"]["code"], "permission_denied");
+    assert_eq!(rc, 0, "{chk_ro}");
+    assert_eq!(chk_ro["data"]["integrity"], "ok");
+    assert_eq!(chk_ro["data"]["ftsCheckSkipped"], true);
 
     let bk_out = Command::new(engram_bin())
         .current_dir(&work)

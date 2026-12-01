@@ -206,7 +206,9 @@ impl AppDispatcher {
 
         let touches_ledger = !matches!(
             req.op,
-            OperationV1::Recall(_) | OperationV1::Outline(_) | OperationV1::Index(_)
+            OperationV1::Recall(crate::contract::RecallArgs { story: None, .. })
+                | OperationV1::Outline(_)
+                | OperationV1::Index(_)
         ) && !matches!(
             req.op,
             OperationV1::QuirkList(_) | OperationV1::QuirkAdd(_) | OperationV1::QuirkRemove(_)
@@ -242,11 +244,7 @@ impl AppDispatcher {
         let clock = self.clock.clone();
         let now_fn = || clock.now_utc_secs();
         match op {
-            OperationV1::Recall(a) => {
-                return self
-                    .source
-                    .recall(&a, self.caps.allow_cache_refresh, now_fn(), budget);
-            }
+            OperationV1::Recall(a) => return self.recall_op(a, budget),
             OperationV1::Outline(a) => {
                 return self
                     .source
@@ -276,6 +274,30 @@ impl AppDispatcher {
             _ => {}
         }
         self.execute_ledger_op(op, budget)
+    }
+
+    fn recall_op(
+        &mut self,
+        args: crate::contract::RecallArgs,
+        budget: EffectiveBudget,
+    ) -> Result<String, DomainError> {
+        let now = self.clock.now_utc_secs();
+        if let Some(story_id) = args.story.as_deref()
+            && args.path.is_none()
+        {
+            let paths = self.ledger_mut()?.story_files(story_id, now)?;
+            if !paths.is_empty() {
+                return self.source.recall_with_priority_paths(
+                    &args,
+                    &paths,
+                    self.caps.allow_cache_refresh,
+                    now,
+                    budget,
+                );
+            }
+        }
+        self.source
+            .recall(&args, self.caps.allow_cache_refresh, now, budget)
     }
 
     fn execute_ledger_op(
