@@ -97,9 +97,12 @@ export function limitOf(suite: SuiteId, version: Version): number {
   return SUITES.find((s) => s.id === suite)?.limit ?? Number.POSITIVE_INFINITY;
 }
 
-/** Keeps `key` when that model ran engram on the task, else the first model that did. */
+/** Keeps `key` when that model has engram and baseline runs of the task, else the first that does. */
 export function modelFor(runs: readonly ModelRun[], suite: SuiteId, key: string): string {
-  const ran = runs.filter((model) => model.suites[suite]?.engram);
+  const ran = runs.filter((model) => {
+    const arms = model.suites[suite];
+    return arms?.engram && arms.scratch;
+  });
   return ran.some((model) => model.key === key) ? key : (ran[0]?.key ?? key);
 }
 

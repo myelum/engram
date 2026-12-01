@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { Arms, Cell, ModelRun } from "../lib/rounds.ts";
-import { delta, facts, factsOf, losses } from "./reading.ts";
+import { delta, facts, factsOf, losses, trapLosses } from "./reading.ts";
 
 const cell = (tokens: number, wallSeconds: number, passed: number): Cell => ({
   tokens,
@@ -89,7 +89,30 @@ describe("the losses", () => {
 
   it("lists every way engram did worse, one line per task and model", () => {
     expect(losses([saves, costs])).toEqual([
-      "B, resume: read 60% more than from scratch, 100% more than 1.5.0 and 78% more than with a written handoff; 50% slower than from scratch; passed 7 of 9 (with 1.5.0: 9 of 9).",
+      "B, resume: read 60% more than from scratch, 100% more than 1.5.0 and 78% more than with a written handoff; 50% slower than from scratch, 20% slower than 1.5.0 and 50% slower than with a written handoff; passed 7 of 9 (with 1.5.0: 9 of 9).",
+    ]);
+  });
+
+  it("uses the same margin as the answers, against every setup", () => {
+    const near = model("H", {
+      engram: cell(107, 20, 9),
+      previous: cell(100, 20, 9),
+      handoff: cell(107, 18.7, 9),
+      scratch: cell(107, 20, 9),
+    });
+    expect(losses([near])).toEqual([
+      "H, resume: read 7% more than 1.5.0; 7% slower than with a written handoff.",
+    ]);
+  });
+
+  it("counts a followed false note as a loss", () => {
+    const traps = [
+      ["A", "engram", 3, 1, 2],
+      ["A", "scratch", 3, 2, 0],
+      ["B", "engram", 3, 0, 3],
+    ] as const;
+    expect(trapLosses(traps, [saves, costs])).toEqual([
+      "A, hand over: followed the planted false note in 1 of 3 runs.",
     ]);
   });
 });
