@@ -19,6 +19,7 @@ use crate::store::{
     DEFAULT_LEDGER_STORAGE_CAP_BYTES, MaintenanceLockGuard, ProjectPaths, RegisteredRootEntry,
     ensure_private_dir, map_sqlite_read_err, open_private_file_create, path_fs_identity,
     publish_file_no_clobber, sync_dir, update_root_registry, verify_db_and_sidecars,
+    verify_private_path,
 };
 
 impl LedgerStore {
@@ -100,6 +101,24 @@ impl LedgerStore {
         })?;
 
         Ok((project_id, hex::encode(head_bytes), created))
+    }
+
+    /// Latest `roots.registered_at` of an existing ledger, read without binding a root. `None`
+    /// when the ledger records no root (a restore clears them).
+    pub fn latest_registration(paths: &ProjectPaths) -> Result<Option<i64>, DomainError> {
+        verify_private_path(&paths.project_dir, true)?;
+        verify_db_and_sidecars(&paths.ledger_db)?;
+        let _lock = MaintenanceLockGuard::acquire_shared(&paths.maintenance_lock, true)?;
+        let conn = Connection::open_with_flags(
+            &paths.ledger_db,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening engram.db"))?;
+        conn.busy_timeout(Duration::from_millis(250))
+            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting busy_timeout"))?;
+        verify_ledger_on_open(&conn)?;
+        conn.query_row("SELECT MAX(registered_at) FROM roots", [], |r| r.get(0))
+            .map_err(|e| map_sqlite_read_err(&e, "failed reading roots"))
     }
 }
 

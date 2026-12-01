@@ -13,6 +13,7 @@ use crate::contract::{
 use crate::transport::cli_admin::{admin_help, is_bare, rewrite_argv};
 use crate::transport::cli_admin_ops::{AdminCtx, cmd_admin_ops};
 use crate::transport::cli_args::{Cli, CliInspectView, Command};
+use crate::transport::cli_init::cmd_init_auto;
 use crate::transport::cli_map::command_to_operation;
 use crate::transport::cli_ops::{
     cmd_backup, cmd_check, cmd_init, cmd_mcp, cmd_migrate, cmd_restore, cmd_revoke, cmd_status,
@@ -83,7 +84,8 @@ fn run_command(cli: Cli, via_admin: bool) -> ExitCode {
             ErrorCode::InvalidInput,
             "admin does not nest; run `engram admin` to list operator commands",
         )),
-        Command::Init => reject_ro_or(cli.read_only, || cmd_init(cli.root)),
+        Command::Init { auto: false } => reject_ro_or(cli.read_only, || cmd_init(cli.root)),
+        Command::Init { auto: true } => reject_ro_or(cli.read_only, || cmd_init_auto(cli.root)),
         Command::Status => cmd_status(cli.root.as_deref(), cli.read_only),
         Command::Check => {
             if cli.read_only {

@@ -235,40 +235,56 @@ pub fn open_dispatcher(
 
 /// Operator `engram init [--root DIR]`.
 pub fn cmd_init(root_arg: Option<PathBuf>) -> ExitCode {
-    let res = (|| -> Result<serde_json::Value, DomainError> {
-        let data_dir = resolve_data_dir()?;
-        let target = match root_arg {
-            Some(p) => p,
-            None => std::env::current_dir().map_err(|_| {
-                DomainError::new(ErrorCode::IoError, "cannot read current directory")
-            })?,
-        };
-        let canonical_root = fs::canonicalize(&target).map_err(|_| {
-            DomainError::new(ErrorCode::NotFound, "init root directory does not exist")
-        })?;
-        if !canonical_root.is_dir() {
-            return Err(DomainError::new(
-                ErrorCode::InvalidInput,
-                "init --root must be a directory",
-            ));
-        }
-        let git_info = inspect_git_worktree(&canonical_root);
-        let project_key = compute_project_key(git_info.common_dir.as_deref(), &canonical_root);
-        let root_id = compute_root_id(&canonical_root);
-        let paths = build_project_paths(data_dir, project_key, root_id.clone(), canonical_root);
-        let now = SystemClock.now_utc_secs();
-        let (project_id, head, created) = LedgerStore::init_or_register_root(&paths, now)?;
-        Ok(json!({
-            "projectId": project_id,
-            "rootId": root_id,
-            "head": head,
-            "created": created
-        }))
-    })();
-    match res {
+    match plain_init(root_arg, resolve_data_dir()) {
         Ok(val) => emit_ok_json(val),
         Err(err) => emit_domain_error(&err),
     }
+}
+
+/// Plain `init` keeps 1.5's error order: a data-directory error comes before a missing root.
+fn plain_init(
+    root_arg: Option<PathBuf>,
+    data_dir: Result<PathBuf, DomainError>,
+) -> Result<serde_json::Value, DomainError> {
+    let data_dir = data_dir?;
+    init_root(data_dir, init_target(root_arg)?)
+}
+
+/// Canonical directory named by `init --root` (default: the current directory).
+pub(super) fn init_target(root_arg: Option<PathBuf>) -> Result<PathBuf, DomainError> {
+    let target = match root_arg {
+        Some(p) => p,
+        None => std::env::current_dir()
+            .map_err(|_| DomainError::new(ErrorCode::IoError, "cannot read current directory"))?,
+    };
+    let canonical_root = fs::canonicalize(&target)
+        .map_err(|_| DomainError::new(ErrorCode::NotFound, "init root directory does not exist"))?;
+    if !canonical_root.is_dir() {
+        return Err(DomainError::new(
+            ErrorCode::InvalidInput,
+            "init --root must be a directory",
+        ));
+    }
+    Ok(canonical_root)
+}
+
+/// Creates the project ledger if absent, registers `canonical_root`, and returns `init`'s data.
+pub(super) fn init_root(
+    data_dir: PathBuf,
+    canonical_root: PathBuf,
+) -> Result<serde_json::Value, DomainError> {
+    let git_info = inspect_git_worktree(&canonical_root);
+    let project_key = compute_project_key(git_info.common_dir.as_deref(), &canonical_root);
+    let root_id = compute_root_id(&canonical_root);
+    let paths = build_project_paths(data_dir, project_key, root_id.clone(), canonical_root);
+    let now = SystemClock.now_utc_secs();
+    let (project_id, head, created) = LedgerStore::init_or_register_root(&paths, now)?;
+    Ok(json!({
+        "projectId": project_id,
+        "rootId": root_id,
+        "head": head,
+        "created": created
+    }))
 }
 
 /// Operator `engram status [--root DIR]`.
@@ -495,4 +511,18 @@ fn parse_one_check_spec(spec: &str) -> Result<HandoffCheck, DomainError> {
         files,
         reported_by: None,
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "unit test assertion on an error value")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_init_reports_a_data_dir_error_before_a_missing_root() {
+        let no_data_dir = DomainError::new(ErrorCode::IoError, "no data directory");
+        let missing = Some(PathBuf::from("/nonexistent/engram-root"));
+        let err = plain_init(missing, Err(no_data_dir)).unwrap_err();
+        assert_eq!(err.code, ErrorCode::IoError, "{}", err.message);
+    }
 }
