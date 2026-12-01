@@ -22,7 +22,7 @@ index. New commit rules live in `src/store/commit_v16.rs`; memory apply code in 
 | AW1b | remember: title, structured evidence, dead_end (F8) | api-builder (gemini-4-neon via agy) | medium | FD9 | worker gate | done 18f6220 |
 | AW1c | inspect + search fields, relocated status (F8, H1 base) | api-builder (gemini-4-neon via agy) | high | FD9 | worker gate | done 59d709c |
 | AW2a | settings ops + operator capability (W3 base) | api-builder (gemini-4-neon via agy) | xhigh | FD8, FD12, FD14 | worker gate | done 468f1d4 |
-| AW2b | admin operator CLI (W3, S3) | api-builder (gemini-4-neon via agy) | high | AW2a, FD9 | worker gate | todo |
+| AW2b | admin operator CLI (W3, S3) | api-builder (gemini-4-neon via agy) | high | AW2a, FD9 | worker gate | done f587c8a |
 | AW3a | owner pin policy + memory.pin (W3) | api-builder (gemini-4-neon via agy) | xhigh | FD9, AW2a | worker gate | done d3eb7bc |
 | AW4a | provisional drafts + session cap (W1, W5) | api-builder (gemini-4-neon via agy) | xhigh | AW3a | worker gate | todo |
 | AW4b | boot and search filters (W1) | api-builder (gemini-4-neon via agy) | high | AW1a, AW2a | worker gate | done 7dea8e5 |
