@@ -275,3 +275,20 @@ fn v16_resolve_anchor_works_read_only_without_cache() {
     assert_eq!((ev.first_line, ev.last_line), (Some(9), Some(9)));
     assert_eq!(ev.span_hash, span_hash(IMPLS.as_bytes(), 9, 9));
 }
+
+/// Anchoring serves a write, so a resolution slower than the 50 ms read deadline still succeeds,
+/// with and without publishing to a cold cache.
+#[test]
+fn v16_resolve_anchor_outlasts_the_interactive_read_deadline() {
+    // About 210 KB: a test build needs well over 50 ms, and far less than the anchor budget.
+    let big: String = (0..2_500)
+        .map(|i| format!("pub fn filler_{i}(a: u32, b: u32) -> u32 {{\n    a.wrapping_add(b).wrapping_mul({i})\n}}\n"))
+        .collect();
+    for caps in [Capabilities::read_only(), Capabilities::full()] {
+        let (_tmp, app) = setup(&[("src/big.rs", &big)], caps);
+        let ev = app
+            .resolve_anchor("src/big.rs", "filler_7", None)
+            .unwrap_or_else(|e| panic!("unchanged file, {caps:?}: {e:?}"));
+        assert_eq!((ev.first_line, ev.last_line), (Some(22), Some(24)));
+    }
+}
