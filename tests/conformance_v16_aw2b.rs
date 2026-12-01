@@ -120,17 +120,18 @@ fn v16_admin_policy_set_refuses_non_tty() {
         "{quirks}"
     );
 
-    // review and capture reach their dispatcher stubs without a confirmation gate.
+    // review and capture read without a confirmation gate (AW7, AW8a).
     let (resp, code) = run_cli(&root, &data, &["admin", "review", "--limit", "5"]);
-    assert_eq!(code, ErrorCode::InvalidInput.exit_code() as i32, "{resp}");
-    assert_eq!(
-        resp["error"]["message"], "review is not available in this build",
+    assert_eq!(code, 0, "{resp}");
+    assert!(
+        resp["data"].as_object().is_some_and(|m| m.is_empty()),
         "{resp}"
     );
     // capture is implemented (RT9a) and runs on the agent channel, so no confirmation gate.
     let (resp, code) = run_cli(&root, &data, &["admin", "capture", "--commits", "1"]);
     assert_eq!(code, 0, "{resp}");
     assert_eq!(resp["ok"], true, "{resp}");
+    assert!(resp["data"]["head"].is_string(), "{resp}");
 
     // capture with neither commits nor test flags fails validation, not confirmation.
     let (resp, code) = run_cli(&root, &data, &["admin", "capture"]);
