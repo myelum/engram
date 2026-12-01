@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 use crate::transport::cli_admin_ops::AdminCommand;
+use crate::transport::cli_ticket::TicketCommand;
 pub(super) use crate::transport::cli_values::{
     CliClaimState, CliHandoffSaveArgs, CliInspectKind, CliInspectView, CliLeaseMode, CliMemStatus,
     CliMemoryKind, CliRememberArgs,
@@ -447,6 +448,9 @@ pub(super) enum Command {
         #[arg(long)]
         cursor: Option<String>,
     },
+    /// Read and update epic and story tickets.
+    #[command(subcommand)]
+    Ticket(TicketCommand),
     /// Operator commands (run `engram admin` to list them).
     // Listed for top-level help only: `cli_admin::rewrite_argv` removes `admin` before parsing.
     Admin,
