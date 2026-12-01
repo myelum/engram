@@ -16,14 +16,18 @@ use crate::core::tickets::{
     MAX_EXPLANATION_NODES_PER_PAGE, TicketRecord, expand_neighbors_bfs, select_ready_stories,
 };
 use crate::store::handoff_store::load_latest_open_handoff_candidate_tx;
-use crate::store::ledger::{LedgerStore, load_current_epoch_tx};
+use crate::store::ledger::{LedgerStore, decode_hex_hash, load_current_epoch_tx};
 use crate::store::ledger_read::{
     digest_filter, pack_paged_list, resolve_snapshot_tx, validate_cursor_if_present,
 };
 use crate::store::ledger_sets::{
     IdSetKind, StoredMemoryRev, load_edge_set, load_id_set_map, load_memory_rev, load_ticket_rev,
 };
+use crate::store::link_graph::strong_components;
 use crate::store::settings_store::load_settings_tx;
+
+/// Most contradicting memory ids one boot row names.
+const MAX_CONTRADICTED_BY: usize = 3;
 
 impl LedgerStore {
     /// Deterministic snapshot-pure `boot` read in one deferred transaction (`ARCHITECTURE.md:144-146`).
@@ -198,26 +202,99 @@ impl LedgerStore {
     }
 }
 
-/// Loads the active memories boot may offer: never drafts, never rows expired at `asOf`.
+/// Loads the active memories boot may offer: never drafts, never rows expired at `asOf`, never one
+/// that another of these memories supersedes.
 fn load_boot_candidates(
     conn: &Connection,
     active_map: &BTreeMap<String, [u8; 32]>,
     as_of_secs: i64,
 ) -> Result<Vec<BootCandidate>, DomainError> {
-    let mut candidates = Vec::with_capacity(active_map.len());
+    let mut live = Vec::with_capacity(active_map.len());
     for rev in active_map.values() {
         let m = load_memory_rev(conn, rev)?;
         // Expiry is judged at `asOf`, not the clock, so a historic boot reproduces.
         if m.draft || m.expires_at.is_some_and(|exp| exp <= as_of_secs) {
             continue;
         }
-        candidates.push(boot_candidate(m));
+        live.push(m);
     }
-    Ok(candidates)
+    apply_revision_links(conn, live)
+}
+
+/// What a link speaks about: a memory id with one text and title. Touch, pin and outcome revisions
+/// keep it, so the link stays in force; a put with a new title or text lifts it.
+type Wording = (String, [u8; 32], Option<String>);
+
+fn wording(m: &StoredMemoryRev) -> Wording {
+    (m.id.clone(), m.text_hash, m.title.clone())
+}
+
+/// Resolves linked revision hashes to wordings. A link to the source's own id asserts nothing.
+fn linked_wordings(
+    conn: &Connection,
+    source_id: &str,
+    revs: &[String],
+) -> Result<Vec<Wording>, DomainError> {
+    let mut out = Vec::with_capacity(revs.len());
+    for rev in revs {
+        let target = load_memory_rev(conn, &decode_hex_hash(rev)?)?;
+        if target.id != source_id {
+            out.push(wording(&target));
+        }
+    }
+    Ok(out)
+}
+
+/// Honours the links among boot-eligible memories, given in id order: a superseded memory is dropped
+/// (a pinned one only by a pinned superseder, none by a member of its own supersede cycle) and a
+/// contradicted one names its first contradictors.
+/// Drafts and expired memories are already gone, so a row boot never shows cannot remove another.
+fn apply_revision_links(
+    conn: &Connection,
+    live: Vec<StoredMemoryRev>,
+) -> Result<Vec<BootCandidate>, DomainError> {
+    let position: BTreeMap<Wording, usize> = live.iter().map(wording).zip(0..).collect();
+    // Per live memory, the positions of the live memories it supersedes.
+    let mut supersedes: Vec<Vec<usize>> = Vec::with_capacity(live.len());
+    let mut contradictors: BTreeMap<Wording, Vec<String>> = BTreeMap::new();
+    for m in &live {
+        let targets = linked_wordings(conn, &m.id, &m.supersedes)?;
+        supersedes.push(
+            targets
+                .iter()
+                .filter_map(|t| position.get(t).copied())
+                .collect(),
+        );
+        for target in linked_wordings(conn, &m.id, &m.contradicts)? {
+            let ids = contradictors.entry(target).or_default();
+            // A repeated link from one memory arrives back to back, so `last` catches it.
+            if ids.len() < MAX_CONTRADICTED_BY && ids.last() != Some(&m.id) {
+                ids.push(m.id.clone());
+            }
+        }
+    }
+    let component = strong_components(&supersedes);
+    let mut hidden = vec![false; live.len()];
+    for (source, targets) in supersedes.iter().enumerate() {
+        for &target in targets {
+            if component[source] != component[target] {
+                hidden[target] |= live[source].pinned || !live[target].pinned;
+            }
+        }
+    }
+    Ok(live
+        .into_iter()
+        .zip(hidden)
+        .filter(|(_, hidden)| !hidden)
+        .map(|(m, _)| {
+            let contradicted_by = contradictors.remove(&wording(&m)).unwrap_or_default();
+            boot_candidate(m, contradicted_by)
+        })
+        .collect())
 }
 
 /// Projects one stored memory revision into the pure boot candidate shape.
-fn boot_candidate(m: StoredMemoryRev) -> BootCandidate {
+fn boot_candidate(m: StoredMemoryRev, contradicted_by: Vec<String>) -> BootCandidate {
     BootCandidate {
         id: m.id,
         kind: m.kind,
@@ -233,8 +310,7 @@ fn boot_candidate(m: StoredMemoryRev) -> BootCandidate {
         draft: m.draft,
         expires_at: m.expires_at,
         outcomes: m.outcomes,
-        // AW5b fills reverse contradicts links.
-        contradicted_by: Vec::new(),
+        contradicted_by,
     }
 }
 
