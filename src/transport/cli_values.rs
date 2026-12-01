@@ -120,11 +120,15 @@ pub(super) struct CliHandoffSaveArgs {
     /// Read full handoff JSON object from stdin instead of flags.
     #[arg(long)]
     pub(super) stdin: bool,
+    /// Write a tier-auto checkpoint of the dirty worktree; summary and touched files are derived
+    /// from the Git index (v1.6). Clean trees skip with `{skipped:"clean"}`.
+    #[arg(long, conflicts_with = "stdin")]
+    pub(super) auto: bool,
     /// Optional idempotency UUIDv4 for this handoff (auto-generated when omitted).
     #[arg(long)]
     pub(super) request_id: Option<String>,
     /// Current-state summary (<= 4096 bytes).
-    #[arg(long, required_unless_present = "stdin")]
+    #[arg(long, required_unless_present_any = ["stdin", "auto"])]
     pub(super) summary: Option<String>,
     /// Optional story or epic ID linked to this handoff.
     #[arg(long)]

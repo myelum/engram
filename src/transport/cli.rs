@@ -13,6 +13,7 @@ use crate::contract::{
 use crate::transport::cli_admin::{admin_help, is_bare, rewrite_argv};
 use crate::transport::cli_admin_ops::{AdminCtx, cmd_admin_ops};
 use crate::transport::cli_args::{Cli, CliInspectView, Command};
+use crate::transport::cli_handoff::cmd_handoff_save_auto;
 use crate::transport::cli_init::cmd_init_auto;
 use crate::transport::cli_map::command_to_operation;
 use crate::transport::cli_ops::{
@@ -122,17 +123,7 @@ fn run_command(cli: Cli, via_admin: bool) -> ExitCode {
             }
             cmd_mcp(cli.root.as_deref(), allow_cache_refresh, allow_write)
         }
-        Command::Remember(args) => reject_ro_or(cli.read_only, || {
-            cmd_remember(
-                cli.root.as_deref(),
-                RequestBudget {
-                    tokens: cli.budget,
-                    bytes: cli.budget_bytes,
-                },
-                *args,
-            )
-        }),
-        Command::Ops(args) => cmd_admin_ops(
+        other => run_args_command(
             AdminCtx {
                 root: cli.root.as_deref(),
                 budget: RequestBudget {
@@ -142,13 +133,26 @@ fn run_command(cli: Cli, via_admin: bool) -> ExitCode {
                 read_only: cli.read_only,
                 via_admin,
             },
-            args,
+            other,
         ),
+    }
+}
+
+/// Runs the commands that take the global flags with their arguments; the rest are v1 requests.
+fn run_args_command(ctx: AdminCtx<'_>, command: Command) -> ExitCode {
+    match command {
+        Command::Remember(args) => {
+            reject_ro_or(ctx.read_only, || cmd_remember(ctx.root, ctx.budget, *args))
+        }
+        Command::Ops(args) => cmd_admin_ops(ctx, args),
+        Command::HandoffSave(args) if args.auto => reject_ro_or(ctx.read_only, || {
+            cmd_handoff_save_auto(ctx.root, ctx.budget, *args)
+        }),
         other => run_v1_request_command(
-            cli.root.as_deref(),
-            cli.budget,
-            cli.budget_bytes,
-            cli.read_only,
+            ctx.root,
+            ctx.budget.tokens,
+            ctx.budget.bytes,
+            ctx.read_only,
             other,
         ),
     }
