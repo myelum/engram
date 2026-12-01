@@ -191,6 +191,8 @@ fn map_recall_cmd(command: Command) -> Result<OperationV1, DomainError> {
             include_calls,
             limit,
             cursor,
+            graph: false,
+            body: false,
         })
     })
 }

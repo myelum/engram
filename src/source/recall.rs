@@ -35,6 +35,8 @@ pub(super) struct VerifiedRecallOutcome {
     pub(super) generation: u64,
     pub(super) relaxed_terms: Option<Vec<String>>,
     pub(super) full_index_at: Option<i64>,
+    /// Distinct files recall live-validated for this page; seeds the shared graph budget.
+    pub(super) verified_files: usize,
 }
 
 impl SourceEngine {
@@ -99,7 +101,7 @@ impl SourceEngine {
             }
         }
 
-        let outcome = match self.verify_recall_candidates(
+        let mut outcome = match self.verify_recall_candidates(
             &mut cache,
             args,
             parsed_cursor.as_ref(),
@@ -123,6 +125,7 @@ impl SourceEngine {
             }
             Err(e) => return Err(e),
         };
+        self.enrich_global_outcome(&mut outcome, args, &mut cache, &mut skipped, start);
 
         pack_global_recall_page(
             outcome,
@@ -237,7 +240,8 @@ impl SourceEngine {
             return empty_partial_recall(skipped, budget);
         }
 
-        let pairs = filter_path_symbols(&args.query, syms, after_idx);
+        let mut pairs = filter_path_symbols(&args.query, syms, after_idx);
+        self.enrich_path_pairs(&mut pairs, args, &mut skipped, deadline);
         let coverage = if skipped.any() {
             Coverage::Partial
         } else {
@@ -317,7 +321,7 @@ impl SourceEngine {
         }
 
         let verify_start = Instant::now();
-        let (pairs, last_examined_key, stopped_early) =
+        let (pairs, last_examined_key, stopped_early, verified_files) =
             self.emit_verified_candidates(snap.candidates, verify_start, skipped);
         let mut outcome = VerifiedRecallOutcome {
             pairs,
@@ -327,6 +331,7 @@ impl SourceEngine {
             generation: snap.meta.generation,
             relaxed_terms: None,
             full_index_at: snap.meta.full_index_at,
+            verified_files,
         };
         let retry = outcome.pairs.is_empty() && parsed_cursor.is_none();
         if retry && let Some(terms) = crate::core::query::relaxed_terms(&args.query) {
@@ -394,7 +399,7 @@ impl SourceEngine {
         candidates: Vec<SearchCandidate>,
         verify_start: Instant,
         skipped: &mut SkippedCounts,
-    ) -> (Vec<(String, SymbolHit)>, Option<String>, bool) {
+    ) -> (Vec<(String, SymbolHit)>, Option<String>, bool, usize) {
         let mut verified_blobs: BTreeMap<String, Result<String, FileSkipReason>> = BTreeMap::new();
         let mut pairs = Vec::new();
         let mut last_examined_key: Option<String> = None;
@@ -431,6 +436,10 @@ impl SourceEngine {
                             first_line: cand.symbol.first_line,
                             last_line: cand.symbol.last_line,
                             enclosing_symbol: cand.symbol.enclosing_symbol,
+                            graph: None,
+                            body: None,
+                            body_truncated: false,
+                            body_redacted: false,
                         },
                     ));
                 }
@@ -439,7 +448,12 @@ impl SourceEngine {
                 None => {}
             }
         }
-        (pairs, last_examined_key, stopped_early)
+        (
+            pairs,
+            last_examined_key,
+            stopped_early,
+            verified_blobs.len(),
+        )
     }
 }
 
@@ -464,6 +478,10 @@ pub(super) fn symbols_to_pairs(
                     first_line: s.first_line,
                     last_line: s.last_line,
                     enclosing_symbol: s.enclosing_symbol,
+                    graph: None,
+                    body: None,
+                    body_truncated: false,
+                    body_redacted: false,
                 },
             )
         })
@@ -565,7 +583,7 @@ mod tests {
             .checked_sub(Duration::from_secs(5))
             .unwrap_or_else(Instant::now);
         let mut skipped = SkippedCounts::default();
-        let (pairs, _, _) = engine.emit_verified_candidates(vec![cand], expired, &mut skipped);
+        let (pairs, _, _, _) = engine.emit_verified_candidates(vec![cand], expired, &mut skipped);
         assert_eq!(pairs.len(), 1, "first verified file must not be starved");
         assert_eq!(pairs[0].1.name, "demo");
     }

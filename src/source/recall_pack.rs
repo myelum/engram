@@ -4,7 +4,8 @@
 use std::time::Instant;
 
 use crate::contract::{
-    Coverage, CursorPayload, DomainError, EffectiveBudget, RecallData, SkippedCounts, SymbolHit,
+    Coverage, CursorPayload, DomainError, EffectiveBudget, ErrorCode, RecallArgs, RecallData,
+    SkippedCounts, SymbolHit,
 };
 use crate::source::recall::VerifiedRecallOutcome;
 use crate::source::{MAX_RECALL_CANDIDATES, SourceEngine};
@@ -105,6 +106,10 @@ pub(super) fn filter_path_symbols(
                     first_line: s.first_line,
                     last_line: s.last_line,
                     enclosing_symbol: s.enclosing_symbol,
+                    graph: None,
+                    body: None,
+                    body_truncated: false,
+                    body_redacted: false,
                 },
             ))
         })
@@ -122,7 +127,29 @@ pub(super) fn filter_path_symbols(
         .collect()
 }
 
+/// Envelope reference used to decode a packed recall page back into structured data (RT1).
+#[derive(serde::Deserialize)]
+struct RecallEnvelopeRef {
+    data: RecallData,
+}
+
 impl SourceEngine {
+    /// Structured recall page for in-process reuse (RT5): runs the same verified pipeline as
+    /// `recall` and decodes the packed envelope, so budget clipping, cursors and relaxed
+    /// retries stay identical to the wire path.
+    pub fn recall_page(
+        &self,
+        args: &RecallArgs,
+        allow_cache_refresh: bool,
+        now_secs: i64,
+        budget: EffectiveBudget,
+    ) -> Result<RecallData, DomainError> {
+        let json = self.recall(args, allow_cache_refresh, now_secs, budget)?;
+        let env: RecallEnvelopeRef = serde_json::from_str(&json)
+            .map_err(|_| DomainError::new(ErrorCode::InternalError, "recall page decode failed"))?;
+        Ok(env.data)
+    }
+
     /// Suggests a full index while the cache records no completed `index --all` (FR4b).
     /// Missing or rebuilt caches qualify; busy or unreadable caches stay silent.
     pub(super) fn full_index_hint(&self) -> Option<String> {
@@ -148,7 +175,7 @@ impl SourceEngine {
         skipped: &mut SkippedCounts,
     ) -> Result<VerifiedRecallOutcome, DomainError> {
         let snap = cache.search_relaxed_snapshot(terms, MAX_RECALL_CANDIDATES)?;
-        let (pairs, last_examined_key, stopped_early) =
+        let (pairs, last_examined_key, stopped_early, verified_files) =
             self.emit_verified_candidates(snap.candidates, Instant::now(), skipped);
         Ok(VerifiedRecallOutcome {
             pairs,
@@ -158,6 +185,7 @@ impl SourceEngine {
             generation: snap.meta.generation,
             relaxed_terms: Some(terms.to_vec()),
             full_index_at: snap.meta.full_index_at,
+            verified_files,
         })
     }
 }
