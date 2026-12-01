@@ -5,6 +5,8 @@
 set -euo pipefail
 
 readonly ENGRAM_MATCH_TIMEOUT_SECS=3
+# A child that ignores TERM is killed this much later.
+readonly ENGRAM_MATCH_KILL_AFTER_SECS=0.5
 readonly ENGRAM_MATCH_LOCK_WAIT_SECS=2
 readonly ENGRAM_MATCH_SENT_REVS=64
 readonly ENGRAM_MATCH_KEPT_LINES=512
@@ -52,8 +54,8 @@ _engram_match_query() {
   while IFS= read -r line; do
     [[ -z "$line" ]] || args+=(--exclude "${line##* }")
   done < <(tail -n "$ENGRAM_MATCH_SENT_REVS" <<<"$4")
-  ENGRAM_SESSION="$3" timeout "$ENGRAM_MATCH_TIMEOUT_SECS" "${ENGRAM_BIN:-engram}" "${args[@]}" \
-    2>/dev/null </dev/null
+  ENGRAM_SESSION="$3" timeout -k "$ENGRAM_MATCH_KILL_AFTER_SECS" "$ENGRAM_MATCH_TIMEOUT_SECS" \
+    "${ENGRAM_BIN:-engram}" "${args[@]}" 2>/dev/null </dev/null
 }
 
 # Replaces seen file `$1` atomically with its old lines `$2` plus new lines `$3`, newest 512 kept.

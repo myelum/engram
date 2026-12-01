@@ -139,9 +139,10 @@ engram_log_hook() {
     local env_session="${ENGRAM_SESSION:-${CLAUDE_SESSION_ID:-}}" payload="${engram_log_payload:-}"
     local ts data_dir line builder
     ((${#payload} <= 65536)) || payload=""
-    case "$harness" in claude-code|claude|codex|pi|unknown) ;; *) harness="unknown" ;; esac
+    case "$harness" in claude-code|claude|codex|pi|antigravity|unknown) ;; *) harness="unknown" ;; esac
     case "$hook" in
       SessionStart:context|SessionStart:handoff-start|PostToolUse:match) ;;
+      PostToolUse:queue|PreInvocation:match|Stop:checkpoint) ;;
       SessionStart:lifecycle|UserPromptSubmit:lifecycle|PreToolUse:lifecycle|PostToolUse:lifecycle) ;;
       Stop:lifecycle|StopFailure:lifecycle|SessionEnd:lifecycle|unknown:lifecycle) ;;
       *) hook="unknown" ;;
