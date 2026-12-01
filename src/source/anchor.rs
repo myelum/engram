@@ -1,6 +1,6 @@
 //! RT2a: evidence anchoring — live span-relocation probes and outline-backed anchor resolution.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::contract::{
     DomainError, ErrorCode, EvidenceFreshness, EvidenceProbe, EvidenceRef, SkippedCounts,
@@ -14,6 +14,10 @@ use crate::source::paths::{
 use crate::source::span::span_hash;
 use crate::source::{L2_SERVICE_DEADLINE, SourceEngine};
 use crate::store::cache::CachedSymbolRow;
+
+/// Budget of one anchor resolution. It serves a write a user runs once, often against a cold
+/// cache, so it is far wider than the interactive `L2_SERVICE_DEADLINE`, yet still bounded.
+const ANCHOR_WRITE_BUDGET: Duration = Duration::from_secs(2);
 
 impl SourceEngine {
     /// Probes one stored evidence pointer against live working bytes: blob equality wins;
@@ -77,6 +81,7 @@ impl SourceEngine {
     /// Resolves `PATH#SYMBOL[@LINE]` anchor parts to verified span evidence from the outline
     /// (RM1): one exact match wins; several without `line` is `invalid_input` listing their
     /// first lines; none is `not_found`. `line` selects the span containing that 1-based line.
+    /// A file that changed meanwhile and a resolution over `ANCHOR_WRITE_BUDGET` are both `busy`.
     pub fn span_for(
         &self,
         rel_path: &str,
@@ -86,7 +91,7 @@ impl SourceEngine {
         now_secs: i64,
     ) -> Result<EvidenceRef, DomainError> {
         let lang = validate_anchor_parts(rel_path, symbol, line)?;
-        let start = Instant::now();
+        let deadline = Instant::now() + ANCHOR_WRITE_BUDGET;
         let (read, pre_io_gen) = self
             .read_resolved_live_with_gen(rel_path, allow_cache_refresh)
             .map_err(|reason| match reason {
@@ -105,17 +110,13 @@ impl SourceEngine {
             allow_cache_refresh,
             pre_io_gen,
             now_secs,
-            Some(start + L2_SERVICE_DEADLINE),
+            Some(deadline),
             &mut skipped,
         )?;
-        if Instant::now() >= start + L2_SERVICE_DEADLINE
-            || !self.revalidate_live_blob(&read.path_key, &live_blob)
-        {
-            return Err(DomainError::new(
-                ErrorCode::Busy,
-                "source changed during anchor resolution; retry",
-            ));
-        }
+        confirm_anchor_read(
+            self.revalidate_live_blob(&read.path_key, &live_blob),
+            deadline,
+        )?;
         // A file that does not parse yields no symbols: say so, not "symbol not found".
         if skipped.parse_error > 0 {
             return Err(DomainError::new(
@@ -125,6 +126,19 @@ impl SourceEngine {
         }
         select_anchor_span(&read, symbol, line, &symbols, &live_blob)
     }
+}
+
+/// Refuses an anchor whose file no longer holds the bytes read, or whose resolution reached
+/// `deadline`. Both are retryable `busy`; the message says which one happened.
+fn confirm_anchor_read(is_still_live: bool, deadline: Instant) -> Result<(), DomainError> {
+    let message = if !is_still_live {
+        "source changed during anchor resolution; retry"
+    } else if Instant::now() >= deadline {
+        "anchor resolution timed out; retry"
+    } else {
+        return Ok(());
+    };
+    Err(DomainError::new(ErrorCode::Busy, message))
 }
 
 /// Validates anchor path, symbol and optional 1-based line, returning the source language.
@@ -197,6 +211,32 @@ fn select_anchor_span(
                     lines.join(", ")
                 ),
             ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::confirm_anchor_read;
+    use crate::contract::ErrorCode;
+
+    #[test]
+    fn a_timeout_and_a_changed_file_are_told_apart() {
+        let open = Instant::now() + Duration::from_secs(3600);
+        let expired = Instant::now();
+        assert!(confirm_anchor_read(true, open).is_ok());
+
+        for (is_still_live, deadline, says) in [
+            (true, expired, "timed out"),
+            (false, open, "source changed"),
+            // A changed file is named as such even when the budget also ran out.
+            (false, expired, "source changed"),
+        ] {
+            let err = confirm_anchor_read(is_still_live, deadline).unwrap_err();
+            assert_eq!(err.code, ErrorCode::Busy);
+            assert!(err.message.contains(says), "{says}: {}", err.message);
         }
     }
 }
