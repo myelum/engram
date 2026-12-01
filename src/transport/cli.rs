@@ -21,6 +21,7 @@ use crate::transport::cli_ops::{
     emit_domain_error, open_dispatcher, read_bounded_stdin, resolve_bound_paths, write_stdout,
 };
 use crate::transport::cli_remember::cmd_remember;
+use crate::transport::cli_ticket::{TicketCommand, cmd_ticket_read, cmd_ticket_write};
 use crate::transport::{cli_hints, cmdlog};
 
 /// Runs the `engram` CLI and returns the stable process exit code (`0, 2, 3, 4, 5`).
@@ -145,6 +146,12 @@ fn run_args_command(ctx: AdminCtx<'_>, command: Command) -> ExitCode {
             reject_ro_or(ctx.read_only, || cmd_remember(ctx.root, ctx.budget, *args))
         }
         Command::Ops(args) => cmd_admin_ops(ctx, args),
+        Command::Ticket(TicketCommand::Read(read)) => {
+            cmd_ticket_read(ctx.root, ctx.budget, ctx.read_only, read)
+        }
+        Command::Ticket(TicketCommand::Write(write)) => reject_ro_or(ctx.read_only, || {
+            cmd_ticket_write(ctx.root, ctx.budget, write)
+        }),
         Command::HandoffSave(args) if args.auto => reject_ro_or(ctx.read_only, || {
             cmd_handoff_save_auto(ctx.root, ctx.budget, *args)
         }),

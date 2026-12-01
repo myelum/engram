@@ -363,7 +363,9 @@ fn v16_top_level_help_advertises_only_agent_verbs() {
         .collect();
     assert_eq!(
         commands,
-        ["brief", "recall", "remember", "handoff", "admin", "help"]
+        [
+            "brief", "recall", "remember", "handoff", "ticket", "admin", "help"
+        ]
     );
 }
 
