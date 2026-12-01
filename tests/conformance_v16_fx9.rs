@@ -327,3 +327,38 @@ fn v16_fx11_story_packets_omit_expired_and_superseded_memories() {
     assert_eq!(ids(&brief["data"]["memories"]), ["KEPT"], "{brief}");
     assert_eq!(ids(&brief["data"]["applicableRules"]), ["RULE-SHOWN"]);
 }
+
+#[test]
+fn v16_fx12_symbol_signatures_are_inert() {
+    let shown = |signature: &str| {
+        render_task_brief_markdown(&json!({"data": {"task": "t", "symbols": [
+            {"name": "f", "kind": "fn", "path": "a.ts", "firstLine": 1, "lastLine": 1,
+             "signature": signature}]}}))
+    };
+    let head = "# Brief: t\n\n## Symbols\n### f (fn) a.ts:1-1\n";
+    // The signature's own backticks close the code span early.
+    assert_eq!(
+        shown("function f(a = `<img src=x>`)"),
+        format!("{head}`function f(a = `\\<img src=x>`)`\n")
+    );
+    // Generics inside a closed code span stay byte-identical.
+    for signature in [
+        "pub fn f<T: Into<Vec<u8>>>(x: T) -> Option<T>",
+        "type A<T> = Map<`...`, T>;",
+    ] {
+        assert_eq!(shown(signature), format!("{head}`{signature}`\n"));
+    }
+}
+
+#[test]
+fn v16_fx12_task_text_and_dirty_symbol_names_are_inert() {
+    let task = render_task_brief_markdown(&json!({"data": {"task": "<img src=x>"}}));
+    assert_eq!(task, "# Brief: \\<img src=x>\n");
+
+    let dirty = render_dirty_brief_markdown(&json!({"data": {"files": [
+        {"path": "a.js", "symbols": ["\"<img src=x>\""]}]}}));
+    assert_eq!(
+        dirty,
+        "# Brief: working tree\n\n## Files\n### a.js\n- Symbols: \"\\<img src=x>\"\n"
+    );
+}
