@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Opt-in Claude Code SessionStart context hook: injects a bounded, read-only engram boot packet.
-# Thin wrapper; rendering and failure handling live in `adapters/lib/engram-context.sh`.
+# Opt-in Claude Code SessionStart context hook: injects a bounded engram boot packet and exports
+# the session id. Thin wrapper; rendering, failure handling and opt-in auto-init (a ledger write)
+# live in `adapters/lib/engram-context.sh`.
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"

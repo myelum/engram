@@ -1,6 +1,6 @@
 /**
- * Opt-in Pi extension: injects read-only boot and whole-handoff packets once per session.
- * The shared SessionStart scripts render the packets independently.
+ * Opt-in Pi extension: injects boot and whole-handoff packets once per session.
+ * The shared SessionStart scripts render them; only ENGRAM_AUTO_INIT=on makes them write.
  */
 import { realpathSync } from "node:fs";
 import { dirname, join } from "node:path";

@@ -6,7 +6,7 @@
 
 One Rust binary. One auditable SQLite Merkle ledger (`engram.db`) and one disposable per-worktree code index (`cache.db`). No embeddings, no vector DB, no account, no cloud service, and no background daemon.
 
-**v1.5.0 shipped** · [Live showcase & benchmarks](https://engram.erzago.duckdns.org/) · [Benchmark report](docs/BENCHMARK-REPORT.md) · [Architecture](docs/ARCHITECTURE.md)
+**v1.6.0 shipped** · [Live showcase & benchmarks](https://engram.erzago.duckdns.org/) · [Benchmark report](docs/BENCHMARK-REPORT.md) · [Architecture](docs/ARCHITECTURE.md)
 
 ---
 
@@ -27,13 +27,14 @@ We did not want another cloud SaaS tracker or a fuzzy embedding RAG layer that g
 One agent reproduces a bug, records the failing probe and the crate invariant, and saves a handoff. Tomorrow, a different harness picks up story `HEX-1`. It does not need yesterday’s 200-turn transcript—it needs the live brief:
 
 ```sh
-engram brief --story HEX-1 --markdown
+engram brief --story HEX-1 --format md
 engram recall durable_replace
 ```
 
 - **`boot`** packs a bounded general orientation packet (global pinned invariants, ready stories, latest handoff).
-- **`resume --story ID`** compares saved handoff baselines (`git HEAD` + tracked file hashes + prior checks + dependency statuses) against your live working tree and marks drifted checks `needs_recheck`.
+- **`brief --story ID --resume`** (alias `resume`) compares saved handoff baselines (`git HEAD` + tracked file hashes + prior checks + dependency statuses) against your live working tree and marks drifted checks `needs_recheck`.
 - **`brief --story ID`** builds a delegation-ready packet for a worker: goal, path-scoped rules matching the story’s files, input files, check drift, dependency changes, and expected evidence.
+- **`brief` and `brief "task"`** summarise the dirty worktree, or gather verified symbols, linked memories and one test for a task.
 - **`recall` / `outline`** reads the local `gix` + `tree-sitter` index and verifies hits against live working bytes before returning a signature and line span.
 
 <details>
@@ -80,7 +81,7 @@ Each commit names its parent and chains into a SHA-256 Merkle ledger (`engram ch
 
 ### Memories that cool (and rules that stay scoped)
 
-Not everything stays worth reading. Each memory kind loses half its heat on its own schedule, and `boot` omits entries below heat `32` while keeping them searchable via `memory-search`. Global pinned invariants never cool; **path-scoped invariants (`--scope <prefix>`)** stay out of global `boot` noise and load automatically in `resume` and `brief` only when a story touches those paths.
+Not everything stays worth reading. Each memory kind loses half its heat on its own schedule, and `boot` omits entries below heat `32` while keeping them searchable via `recall --memories`. Global pinned invariants never cool; **path-scoped invariants (`--scope <prefix>`)** stay out of global `boot` noise and load automatically in `brief` (delegate or resume) only when a story touches those paths.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/cooling-dark.svg">
@@ -89,7 +90,7 @@ Not everything stays worth reading. Each memory kind loses half its heat on its 
 
 ### Stories, dependencies, and fenced leases
 
-`ready` answers *what is unblocked?* A fenced claim answers *who owns it right now?* Claims survive across turns while an agent works, renew via `heartbeat`, release cleanly or revoke atomically on `commit`, and expire automatically without marking work done if a worker dies.
+`ticket ready` answers *what is unblocked?* A fenced claim answers *who owns it right now?* Claims survive across turns while an agent works, renew via `heartbeat`, release cleanly or revoke atomically on `commit`, and expire automatically without marking work done if a worker dies.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/claims-dark.svg">
@@ -146,10 +147,12 @@ Explore both interactive suites (read-only + end-to-end coding) and Pareto front
 ```sh
 cargo build --release
 engram init
-engram index --all
+engram admin index --all
 
 # Orient a fresh session
-engram boot
+engram admin boot
+engram brief                        # the dirty worktree
+engram brief "fix the retry loop"   # symbols, memories and one test
 
 # Save a scoped invariant for one subsystem
 engram remember --kind invariant --title "Atomic NTFS replace" \
@@ -157,11 +160,11 @@ engram remember --kind invariant --title "Atomic NTFS replace" \
   --scope crates/my-fs/ --pin
 
 # Resume or delegate a story with live drift & check staleness
-engram resume --story S42
-engram brief --story S42 --markdown
+engram brief --story S42 --resume
+engram brief --story S42 --format md
 
 # Verify ledger integrity
-engram check
+engram admin check
 ```
 
 To give an agent the tools over MCP (in an unregistered folder the server connects but lists none):
@@ -170,7 +173,55 @@ To give an agent the tools over MCP (in an unregistered folder the server connec
 claude mcp add --scope user engram -- engram mcp --allow-cache-refresh
 ```
 
-[adapters/README.md](adapters/README.md) covers Pi, write access, and the session-start context hook.
+[adapters/README.md](adapters/README.md) covers the Claude Code, Pi and Antigravity adapters and MCP write access. [docs/AGENTS-SNIPPET.md](docs/AGENTS-SNIPPET.md) is a short block to paste into a project’s `AGENTS.md`.
+
+**Upgrading from 1.5:** 1.6 answers `migration_required` until you run `engram migrate --backup-dir <dir>` once per project (ledger schema v6). `<dir>` must be owner-only (`chmod 700`). Then run `engram admin index --all` in each worktree. A 1.5 binary refuses a v6 ledger.
+
+To go back to 1.5, stop every engram client. On Linux the ledger is `~/.local/share/engram/projects/<key>/engram.db`, and `~/.local/share/engram/roots.json` maps each root to its key. Move `engram.db`, `engram.db-wal` and `engram.db-shm` aside, copy the `pre-migrate-*.db` in as `engram.db`, reinstall 1.5 and run `engram check`. Do not use `restore` for this. Writes made after the migration are lost.
+
+---
+
+## Commands
+
+| Verb | What it does |
+| --- | --- |
+| `brief` | Dirty-tree summary. `brief "task"` gathers symbols, memories and a test (`--commits`). `--story ID` delegates, `--resume` resumes, `--format md` prints Markdown. |
+| `recall` | Verified symbol search (`--path`, `--graph`, `--body`). `--memories` searches the ledger. |
+| `remember` | Saves one memory: `--kind` (including `dead-end`), `--evidence`, `--anchor`, `--predicate`. `--id` with `--outcome` records whether it helped. |
+| `handoff` | Reads checkpoints. `handoff save` writes one (`--auto`, `--supersede-latest`); `handoff resolve ID` closes one. |
+| `ticket` | `ready`, `show`, `new`, `set`, `link`, `unlink`. |
+| `admin` | Maintenance (`engram admin` lists it) and the operator commands below. |
+
+Every v1.0–1.5 spelling (`boot`, `resume`, `memory-search`, `outline`, `commit`, `claim`, …) still works as a hidden alias with identical output. `engram match --path <file>` (memories for one file) and `engram impact <path>...` (suggested test commands) serve hooks and tools. engram never runs the commands `impact` prints; running one runs repository code, like any test run.
+
+A dirty-tree `brief` reads changes only in ignored, excluded or secret-named files as clean. File discovery has a 50 ms deadline, so a loaded machine can report `truncated`. The dirty probe stops at 64 MiB of hashing or 2 s.
+
+### Operator commands and settings
+
+`engram admin policy show|set`, `pin <id> [--off]`, `review`, `promote <id>...`, `reject <id>...`, `capture` and `quirk list|add|remove` (each has `--help`). `policy set`, `pin`, `promote`, `reject`, `quirk add` and `quirk remove` ask you to type the first 8 hex characters of the project ID on a terminal. This is a speed bump, not a security boundary.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `agentWrites` | `legacy` | `provisional`: agent memories become expiring drafts and agents cannot change confirmed ones. |
+| `pinPolicy` | `open` | `owner`: only operator commands change pins. |
+| `sessionWriteCap` | `0` (off) | Most distinct memories one session may write (up to 1,000). |
+| `bootAgentRows` | `0` (off) | Cap on unpinned agent-written rows in boot (up to 50). |
+| `draftTtlDays` | `14` | Draft lifetime, 1 to 365 days. |
+| `machineQuirks` | `off` | `on`: `brief` and `match` carry the owner’s machine quirks. |
+
+`admin rollback` has no operator channel. If a rollback would change confirmed memories under `provisional`, or pins under `owner`, switch the policy back first.
+
+### Environment switches
+
+| Variable | Effect |
+| --- | --- |
+| `ENGRAM_AUTO_INIT` | `on`: the context and Antigravity adapters register an eligible Git repository. `off`: `engram init --auto` skips. |
+| `ENGRAM_HANDOFF_START` | `on`: the Claude Code boot block only points to the whole-handoff block. `off`: no whole-handoff block. |
+| `ENGRAM_MATCH` | `off`: no per-file notes (Antigravity also skips auto-init). |
+| `ENGRAM_AUTO_CHECKPOINT` | `off`: no checkpoint at session end. Otherwise the registered hooks save one, **also without `ENGRAM_STORY`**. |
+| `ENGRAM_CMDLOG` | `on`: local, content-free logs of commands and hook runs. |
+
+`ENGRAM_CONTEXT=off` and `ENGRAM_STORY` (leases) are described in [adapters/README.md](adapters/README.md).
 
 ---
 
@@ -178,15 +229,15 @@ claude mcp add --scope user engram -- engram mcp --allow-cache-refresh
 
 What started as a weekend experiment to stop agents from forgetting yesterday’s decisions is now our daily memory layer:
 
-- **Shipped (`v1.0` → `v1.5`):** Merkle-verified SQLite ledger, cooling boot packets, fenced multi-agent leases, `gix` + `tree-sitter` live symbol index, `engram resume` drift & check staleness, path-scoped invariants (`scopePaths`), `engram brief` subagent packets, MCP that works with current clients, a session-start context hook, Claude Code handoffs saved as checkpoints, sub-word symbol search, reads from a read-only data directory, and a live telemetry showcase.
-- **Next (`v1.6+`):**
+- **Shipped (`v1.0` → `v1.6`):** Merkle-verified SQLite ledger, cooling boot packets, fenced multi-agent leases, `gix` + `tree-sitter` live symbol index, `engram resume` drift & check staleness, path-scoped invariants (`scopePaths`), `engram brief` subagent packets, MCP that works with current clients, a session-start context hook, Claude Code handoffs saved as checkpoints, sub-word symbol search, reads from a read-only data directory, a live telemetry showcase, and in 1.6 task-shaped briefs, opt-in provisional agent writes, per-file notes, auto checkpoints, auto-init and a ledger-backed ticket verb.
+- **Next:**
   - **Explicit cross-repo links** — declare concrete contracts between repositories (*"this client depends on that API schema"*) while keeping each repo’s ledger and permissions independent.
   - **Executable proof hooks** — tie verification records directly to commands, exit codes, and platform matrices (`Linux pass, Windows untested`) so stale checks surface automatically.
   - **Native Windows & macOS runtime verification** — close the remaining untested platform edge cases on real hardware.
   - **Richer multi-harness orchestration** — tighter adapters for parallel workers sharing one ledger across branches and models.
 
 <details>
-<summary><code>HEAD -> ?</code> · <em>After v1.6…</em></summary>
+<summary><code>HEAD -> ?</code> · <em>After that…</em></summary>
 
 > First we taught coding agents how to remember. Then we taught them how to notice when reality drifted behind their back.  
 > **Who knows what we will do after.** *(Probably still in Rust, still local-first, and still allergic to unnecessary daemons.)*
