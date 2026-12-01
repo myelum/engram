@@ -19,6 +19,28 @@ pub const STOP_WORDS: &[&str] = &[
 /// query from the literal AND.
 #[must_use]
 pub fn relaxed_terms(q: &str) -> Option<Vec<String>> {
+    let (out, dropped) = split_terms(q);
+    // A split adds a second term, so a single term with nothing dropped is the literal one.
+    if out.is_empty() || (out.len() == 1 && !dropped) {
+        return None;
+    }
+    Some(out)
+}
+
+/// The one term [`relaxed_terms`] refuses because relaxing leaves it unchanged. Only symbol
+/// recall retries it: that retry also searches file path parts.
+#[must_use]
+pub fn lone_term(q: &str) -> Option<String> {
+    let (mut out, dropped) = split_terms(q);
+    if out.len() == 1 && !dropped {
+        out.pop()
+    } else {
+        None
+    }
+}
+
+/// The deduped relaxed terms of `q`, and whether a stop word was dropped.
+fn split_terms(q: &str) -> (Vec<String>, bool) {
     let mut out: Vec<String> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut dropped = false;
@@ -35,16 +57,12 @@ pub fn relaxed_terms(q: &str) -> Option<Vec<String>> {
             }
         }
     }
-    // A split adds a second term, so a single term with nothing dropped is the literal one.
-    if out.is_empty() || (out.len() == 1 && !dropped) {
-        return None;
-    }
-    Some(out)
+    (out, dropped)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::relaxed_terms;
+    use super::{lone_term, relaxed_terms};
 
     fn terms(q: &str) -> Vec<String> {
         relaxed_terms(q).unwrap_or_default()
@@ -94,6 +112,14 @@ mod tests {
         assert!(relaxed_terms("the and of").is_none());
         assert!(relaxed_terms("").is_none());
         assert!(relaxed_terms("   ").is_none());
+    }
+
+    #[test]
+    fn lone_term_only_when_relaxing_changes_nothing() {
+        assert_eq!(lone_term("Cart").as_deref(), Some("cart"));
+        for q in ["move tab", "move_tab", "find loader", "the", ""] {
+            assert!(lone_term(q).is_none(), "{q}");
+        }
     }
 
     #[test]

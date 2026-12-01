@@ -7,6 +7,7 @@ use crate::contract::{
     Coverage, CursorPayload, DomainError, EffectiveBudget, ErrorCode, RecallArgs, RecallData,
     SkippedCounts, SymbolHit,
 };
+use crate::core::query::{lone_term, relaxed_terms};
 use crate::source::recall::VerifiedRecallOutcome;
 use crate::source::{MAX_RECALL_CANDIDATES, SourceEngine};
 use crate::store::cache::{CacheOpenResult, CachedSymbolRow, WorktreeCache};
@@ -164,6 +165,30 @@ impl SourceEngine {
             _ => false,
         };
         absent.then(|| FULL_INDEX_HINT.to_owned())
+    }
+
+    /// The single retry after a first page with no hit. A lone word repeats the literal symbol
+    /// search, so its page replaces a fully examined literal one only when it finds a hit.
+    pub(super) fn retry_zero_hit(
+        &self,
+        cache: &mut WorktreeCache,
+        query: &str,
+        literal: VerifiedRecallOutcome,
+        skipped: &mut SkippedCounts,
+    ) -> Result<VerifiedRecallOutcome, DomainError> {
+        if let Some(terms) = relaxed_terms(query) {
+            return self.relaxed_outcome(cache, &terms, skipped);
+        }
+        // An unfinished literal page keeps its continuation cursor.
+        if let Some(term) = lone_term(query).filter(|_| !literal.has_unexamined) {
+            let mut tried = skipped.clone();
+            let found = self.relaxed_outcome(cache, &[term], &mut tried)?;
+            if !found.pairs.is_empty() {
+                *skipped = tried;
+                return Ok(found);
+            }
+        }
+        Ok(literal)
     }
 
     /// One relaxed retry: ORed terms over `symbol_fts` plus the file-path union, verified like

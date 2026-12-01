@@ -333,9 +333,8 @@ impl SourceEngine {
             full_index_at: snap.meta.full_index_at,
             verified_files,
         };
-        let retry = outcome.pairs.is_empty() && parsed_cursor.is_none();
-        if retry && let Some(terms) = crate::core::query::relaxed_terms(&args.query) {
-            outcome = self.relaxed_outcome(cache, &terms, skipped)?;
+        if outcome.pairs.is_empty() && parsed_cursor.is_none() {
+            outcome = self.retry_zero_hit(cache, &args.query, outcome, skipped)?;
         }
         Ok(outcome)
     }

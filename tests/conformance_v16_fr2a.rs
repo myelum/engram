@@ -10,6 +10,7 @@
 
 use std::fs;
 use std::fs::File;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -40,6 +41,16 @@ const FIXTURE: &[(&str, &str)] = &[
     ("src/lib.rs", "pub fn init_index() {}\n"),
 ];
 
+fn open_app(tmp: &Path, caps: Capabilities) -> AppDispatcher {
+    let canonical = fs::canonicalize(tmp.join("src-repo")).unwrap();
+    let pkey = compute_project_key(None, &canonical);
+    let rid = compute_root_id(&canonical);
+    let paths = build_project_paths(tmp.join("data"), pkey, rid, canonical);
+    LedgerStore::init_or_register_root(&paths, 1_795_700_000).unwrap();
+    let clock = Arc::new(TestClock(AtomicI64::new(1_795_700_000)));
+    AppDispatcher::open(paths, caps, clock).unwrap()
+}
+
 fn setup_indexed(files: &[(&str, &str)]) -> (TempDir, AppDispatcher) {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("src-repo");
@@ -48,13 +59,7 @@ fn setup_indexed(files: &[(&str, &str)]) -> (TempDir, AppDispatcher) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
-    let canonical = fs::canonicalize(&root).unwrap();
-    let pkey = compute_project_key(None, &canonical);
-    let rid = compute_root_id(&canonical);
-    let paths = build_project_paths(tmp.path().join("data"), pkey, rid, canonical);
-    LedgerStore::init_or_register_root(&paths, 1_795_700_000).unwrap();
-    let clock = Arc::new(TestClock(AtomicI64::new(1_795_700_000)));
-    let mut app = AppDispatcher::open(paths, Capabilities::full(), clock).unwrap();
+    let mut app = open_app(tmp.path(), Capabilities::full());
     let (idx, rc) = run_json(&mut app, json!({ "v": 1, "op": "index", "args": {} }));
     assert_eq!(rc, 0, "{idx}");
     (tmp, app)
@@ -150,6 +155,72 @@ fn v16_recall_relaxed_retry_ors_plain_words() {
         found.sort();
         assert_eq!(found, ["discounted", "subtotal"], "{query}: {data}");
     }
+}
+
+#[test]
+fn v16_recall_relaxed_retry_single_word_matches_path_parts() {
+    let (_tmp, mut app) = setup_indexed(CART);
+    let data = recall(&mut app, "cart");
+    assert_eq!(data["relaxed"], json!(true), "{data}");
+    assert_eq!(data["relaxedQuery"], json!("cart"));
+    assert!(data["nextCursor"].is_null(), "{data}");
+    let mut found = names(&data);
+    found.sort();
+    assert_eq!(found, ["discounted", "subtotal", "total"], "{data}");
+    // An exact name stays a literal page.
+    let data = recall(&mut app, "total");
+    assert_eq!(names(&data), ["total"], "{data}");
+    assert!(data.get("relaxed").is_none(), "{data}");
+    // The task brief calls path-only hits loose.
+    let req = json!({"v": 1, "op": "brief", "args": { "task": "cart" }});
+    let (brief, rc) = run_json(&mut app, req);
+    assert_eq!(rc, 0, "{brief}");
+    assert_eq!(brief["data"]["relaxed"], json!(true), "{brief}");
+    assert!(brief["data"]["symbols"][0]["name"].is_string(), "{brief}");
+}
+
+#[test]
+fn v16_recall_single_word_without_a_hit_stays_literal() {
+    let (tmp, mut app) = setup_indexed(CART);
+    for query in ["zzzzqqq", "->", "the"] {
+        let data = recall(&mut app, query);
+        assert_eq!(data["items"], json!([]), "{query}: {data}");
+        assert!(data.get("relaxed").is_none(), "{query}: {data}");
+    }
+    // A stale literal hit is counted once: an unused retry leaves no trace.
+    drop(app);
+    fs::write(
+        tmp.path().join("src-repo/src/cart.rs"),
+        "pub fn gone() {}\n",
+    )
+    .unwrap();
+    let data = recall(
+        &mut open_app(tmp.path(), Capabilities::read_only()),
+        "total",
+    );
+    assert_eq!(data["items"], json!([]), "{data}");
+    assert_eq!(data["skipped"], json!({"needsIndex": 1}), "{data}");
+    assert!(data.get("relaxed").is_none(), "{data}");
+}
+
+#[test]
+fn v16_recall_single_word_keeps_the_literal_cursor() {
+    // More stale literal files than one page checks, plus one fresh path-part match.
+    let stale: Vec<String> = (0..20).map(|i| format!("src/f{i:02}.rs")).collect();
+    let mut files = vec![("src/widget.rs", "pub fn other() {}\n")];
+    files.extend(stale.iter().map(|p| (p.as_str(), "pub fn widget() {}\n")));
+    let (tmp, app) = setup_indexed(&files);
+    drop(app);
+    for rel in &stale {
+        fs::write(tmp.path().join("src-repo").join(rel), "pub fn gone() {}\n").unwrap();
+    }
+    let data = recall(
+        &mut open_app(tmp.path(), Capabilities::read_only()),
+        "widget",
+    );
+    assert_eq!(data["items"], json!([]), "{data}");
+    assert!(data["nextCursor"].is_string(), "{data}");
+    assert!(data.get("relaxed").is_none(), "{data}");
 }
 
 #[test]
