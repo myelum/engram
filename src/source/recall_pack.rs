@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use crate::contract::{
     Coverage, CursorPayload, DomainError, EffectiveBudget, ErrorCode, RecallArgs, RecallData,
-    SkippedCounts, SymbolHit,
+    SkippedCounts, SymbolHit, validate_limit,
 };
 use crate::core::query::{lone_term, relaxed_terms};
 use crate::source::recall::VerifiedRecallOutcome;
@@ -134,10 +134,17 @@ struct RecallEnvelopeRef {
     data: RecallData,
 }
 
+fn decode_recall_page(json: &str) -> Result<RecallData, DomainError> {
+    let env: RecallEnvelopeRef = serde_json::from_str(json)
+        .map_err(|_| DomainError::new(ErrorCode::InternalError, "recall page decode failed"))?;
+    Ok(env.data)
+}
+
 impl SourceEngine {
     /// Structured recall page for in-process reuse (RT5): runs the same verified pipeline as
-    /// `recall` and decodes the packed envelope, so budget clipping, cursors and relaxed
-    /// retries stay identical to the wire path.
+    /// `recall` and decodes the packed envelope, so budget clipping and cursors stay identical to
+    /// the wire path. The caller takes this one page and follows no cursor, so a hitless
+    /// unfinished first page gets the relaxed retry that `recall` leaves to its continuation.
     pub fn recall_page(
         &self,
         args: &RecallArgs,
@@ -146,9 +153,41 @@ impl SourceEngine {
         budget: EffectiveBudget,
     ) -> Result<RecallData, DomainError> {
         let json = self.recall(args, allow_cache_refresh, now_secs, budget)?;
-        let env: RecallEnvelopeRef = serde_json::from_str(&json)
-            .map_err(|_| DomainError::new(ErrorCode::InternalError, "recall page decode failed"))?;
-        Ok(env.data)
+        let page = decode_recall_page(&json)?;
+        let dead_end = args.cursor.is_none() && page.items.is_empty() && page.next_cursor.is_some();
+        if !dead_end {
+            return Ok(page);
+        }
+        self.retry_unfinished_page(args, page, allow_cache_refresh, budget)
+    }
+
+    /// The relaxed retry over a `literal` page that stays when the retry has none of its own. A
+    /// cache that can no longer be opened counts as busy.
+    fn retry_unfinished_page(
+        &self,
+        args: &RecallArgs,
+        mut literal: RecallData,
+        allow_cache_refresh: bool,
+        budget: EffectiveBudget,
+    ) -> Result<RecallData, DomainError> {
+        let start = Instant::now();
+        let CacheOpenResult::Ready(mut cache) = self.open_cache_for_recall(allow_cache_refresh)?
+        else {
+            literal.skipped.busy += 1;
+            return Ok(literal);
+        };
+        let mut skipped = literal.skipped.clone();
+        let Some(mut outcome) = self.relaxed_retry(&mut cache, &args.query, &mut skipped)? else {
+            return Ok(literal);
+        };
+        self.enrich_global_outcome(&mut outcome, args, &mut cache, &mut skipped, start);
+        let limit = validate_limit(args.limit)?;
+        // A relaxed outcome packs as a relaxed page, which takes no filter hash. It claims no more
+        // coverage than the first page did.
+        let partial = literal.coverage == Coverage::Partial;
+        let json =
+            pack_global_recall_page(outcome, String::new(), partial, skipped, limit, budget)?;
+        decode_recall_page(&json)
     }
 
     /// Suggests a full index while the cache records no completed `index --all` (FR4b).
@@ -180,18 +219,30 @@ impl SourceEngine {
         if literal.has_unexamined {
             return Ok(literal);
         }
+        Ok(self
+            .relaxed_retry(cache, query, skipped)?
+            .unwrap_or(literal))
+    }
+
+    /// The relaxed page for `query`, or `None` when the literal page stays.
+    fn relaxed_retry(
+        &self,
+        cache: &mut WorktreeCache,
+        query: &str,
+        skipped: &mut SkippedCounts,
+    ) -> Result<Option<VerifiedRecallOutcome>, DomainError> {
         if let Some(terms) = relaxed_terms(query) {
-            return self.relaxed_outcome(cache, &terms, skipped);
+            return self.relaxed_outcome(cache, &terms, skipped).map(Some);
         }
         if let Some(term) = lone_term(query) {
             let mut tried = skipped.clone();
             let found = self.relaxed_outcome(cache, &[term], &mut tried)?;
             if !found.pairs.is_empty() {
                 *skipped = tried;
-                return Ok(found);
+                return Ok(Some(found));
             }
         }
-        Ok(literal)
+        Ok(None)
     }
 
     /// One relaxed retry: ORed terms over `symbol_fts` plus the file-path union, verified like

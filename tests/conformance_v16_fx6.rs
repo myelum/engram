@@ -9,6 +9,8 @@
 mod rt7_common;
 
 use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
 use std::time::Instant;
 
 use engram::source::SourceEngine;
@@ -197,4 +199,87 @@ fn v16_fx6_an_expired_probe_loads_no_head_tree() {
 
     assert!(late.truncated && !late.is_clean(), "{late:?}");
     assert!(late.deleted.is_empty(), "{late:?}");
+}
+
+/// The loose object file behind `spec`.
+fn loose_object(proj: &Project, spec: &str) -> PathBuf {
+    let out = Command::new("git")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("HOME", proj.tmp.path())
+        .args(["rev-parse", spec])
+        .current_dir(&proj.root)
+        .output()
+        .unwrap();
+    let id = String::from_utf8(out.stdout).unwrap();
+    let (dir, file) = id.trim().split_at(2);
+    proj.root.join(".git/objects").join(dir).join(file)
+}
+
+/// A missing object fails the header read; a blob under the tree's name fails the tree load.
+#[test]
+fn v16_fx6_an_unreadable_head_subtree_is_never_clean() {
+    for broken in ["missing", "not a tree"] {
+        let proj = Project::init(&[("a.txt", "a\n"), ("sub/b.txt", "b\n")]);
+        let tree = loose_object(&proj, "HEAD:sub");
+        let blob = loose_object(&proj, "HEAD:a.txt");
+        run(&proj, &["rm", "-q", "sub/b.txt"]);
+        fs::remove_file(&tree).unwrap();
+        if broken == "not a tree" {
+            fs::copy(blob, &tree).unwrap();
+        }
+
+        let state = state(&proj);
+
+        assert!(state.truncated && !state.is_clean(), "{broken}: {state:?}");
+    }
+}
+
+/// A `.git` Git would not honour marks no repository: edits and cached removals still count.
+#[test]
+fn v16_fx6_a_stray_git_entry_hides_nothing() {
+    for stray in ["empty directory", "file without gitdir"] {
+        let proj = Project::init(&[("docs/a.md", "a\n"), ("docs/cached.md", "c\n")]);
+        run(&proj, &["rm", "-q", "--cached", "docs/cached.md"]);
+        if stray == "empty directory" {
+            fs::create_dir(proj.root.join("docs/.git")).unwrap();
+        } else {
+            proj.write("docs/.git", "notes\n");
+        }
+        proj.write("docs/a.md", "edited\n");
+
+        let state = state(&proj);
+
+        assert_eq!(state.modified, ["docs/a.md"], "{stray}: {state:?}");
+        assert_eq!(state.deleted, ["docs/cached.md"], "{stray}: {state:?}");
+    }
+}
+
+#[test]
+fn v16_fx6_a_gitdir_file_marks_a_nested_repository() {
+    let proj = Project::init(&[("third_party/lib.rs", LIB)]);
+    proj.write("third_party/.git", "gitdir: ../elsewhere\n");
+    proj.write("third_party/lib.rs", "pub fn other() {}\n");
+
+    let state = state(&proj);
+
+    assert!(state.is_clean(), "{state:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn v16_fx6_a_git_link_is_followed_only_inside_the_root() {
+    let proj = Project::init(&[("inner/lib.rs", LIB), ("outer/lib.rs", LIB)]);
+    let inside = proj.root.join(".git/modules/inner");
+    let outside = proj.tmp.path().join("outer-git");
+    for (dir, link) in [(inside, "inner/.git"), (outside, "outer/.git")] {
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::os::unix::fs::symlink(&dir, proj.root.join(link)).unwrap();
+    }
+    proj.write("inner/lib.rs", "pub fn other() {}\n");
+    proj.write("outer/lib.rs", "pub fn other() {}\n");
+
+    let state = state(&proj);
+
+    assert_eq!(state.modified, ["outer/lib.rs"], "{state:?}");
 }
