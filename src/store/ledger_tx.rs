@@ -20,6 +20,7 @@ use crate::store::ledger::{
     SnapshotHeader, load_current_epoch_tx, load_head_snapshot_tx, load_snapshot_by_hash_tx,
 };
 use crate::store::ledger_commit::apply_commit_changes;
+use crate::store::ledger_init::sidecar_path;
 use crate::store::{
     DEFAULT_LEDGER_STORAGE_CAP_BYTES, STORAGE_CAP_WAL_RESERVE_BYTES, file_size_or_zero,
     map_sqlite_stmt_err,
@@ -480,7 +481,7 @@ pub fn enforce_storage_cap(conn: &Connection, ledger_db: &Path) -> Result<(), Do
         )
         .map_err(|_| DomainError::new(ErrorCode::Corrupt, "missing project storage cap"))?;
     let cap_u64 = u64::try_from(cap).unwrap_or(DEFAULT_LEDGER_STORAGE_CAP_BYTES);
-    let wal_path = Path::new(&format!("{}-wal", ledger_db.to_string_lossy())).to_path_buf();
+    let wal_path = sidecar_path(ledger_db, "-wal");
     let used = file_size_or_zero(ledger_db).saturating_add(file_size_or_zero(&wal_path));
     if used.saturating_add(STORAGE_CAP_WAL_RESERVE_BYTES) > cap_u64 {
         return Err(DomainError::new(

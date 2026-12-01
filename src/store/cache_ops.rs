@@ -2,7 +2,6 @@
 //! per-row fencing, and LRU payload eviction).
 
 use std::collections::BTreeSet;
-use std::path::Path;
 
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
@@ -15,6 +14,7 @@ use crate::store::cache::{
 pub use crate::store::cache_rows::{CompactRecallCursorKey, RecallRankKey};
 pub use crate::store::cache_search::{RecallSearchSnapshot, build_escaped_fts_query};
 use crate::store::file_size_or_zero;
+use crate::store::ledger_init::sidecar_path;
 
 /// One pre-parsed file ready for fenced publication inside a batched `cache.db` transaction.
 #[derive(Debug, Clone)]
@@ -80,8 +80,8 @@ impl WorktreeCache {
             return Ok(BatchPublishOutcome::default());
         }
         let batch_count = u32::try_from(batch.len()).unwrap_or(u32::MAX);
-        let wal_str = format!("{}-wal", self.db_path.to_string_lossy());
-        let total_disk = file_size_or_zero(&self.db_path) + file_size_or_zero(Path::new(&wal_str));
+        let wal = sidecar_path(&self.db_path, "-wal");
+        let total_disk = file_size_or_zero(&self.db_path) + file_size_or_zero(&wal);
         if total_disk >= MAX_CACHE_DISK_BYTES {
             return Ok(BatchPublishOutcome {
                 published: 0,

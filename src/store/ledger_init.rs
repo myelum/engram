@@ -240,7 +240,7 @@ fn discard_staged(staged: &Path) {
 }
 
 /// Returns the SQLite sidecar path (`<db><suffix>`) for a database path.
-fn sidecar_path(db: &Path, suffix: &str) -> PathBuf {
+pub(super) fn sidecar_path(db: &Path, suffix: &str) -> PathBuf {
     let mut name = db.as_os_str().to_owned();
     name.push(suffix);
     PathBuf::from(name)
