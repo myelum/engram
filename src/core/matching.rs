@@ -29,6 +29,8 @@ pub fn rank_matches(mut candidates: Vec<MatchCandidate>, exclude: &[String]) -> 
             .then_with(|| b.heat.cmp(&a.heat))
             .then_with(|| a.item.id.cmp(&b.item.id))
     });
+    let mut seen = std::collections::BTreeSet::new(); // A memory shows once, at its best tier.
+    candidates.retain(|c| seen.insert(c.item.id.clone()));
     let omitted = candidates.len().saturating_sub(MAX_MATCH_ITEMS);
     MatchData {
         items: candidates
@@ -49,6 +51,7 @@ fn tier(item: &MatchItem) -> u8 {
         // An invariant that holds, or cannot be checked, still names this file.
         MatchReason::Invariant | MatchReason::Anchor => 2,
         MatchReason::Scope => 3,
+        MatchReason::Search => 4,
     }
 }
 
@@ -176,6 +179,21 @@ mod tests {
         assert_eq!(data.items.len(), 8);
         assert_eq!(data.items[0].id, "M-1");
         assert_eq!(data.omitted, 0);
+    }
+
+    #[test]
+    fn a_memory_shows_once_at_its_best_tier_before_the_cap() {
+        let mut candidates = anchored_rows(8);
+        candidates.push(row("M-0", MatchReason::Search, 5));
+        candidates.push(row("M-1", MatchReason::Scope, 900));
+        candidates.push(row("Z", MatchReason::Search, 900));
+        candidates.push(row("Z", MatchReason::Scope, 1));
+        let data = rank_matches(candidates, &[]);
+        assert_eq!(data.omitted, 1, "only Z is past the cap");
+        assert!(
+            data.items.iter().all(|i| i.reason == MatchReason::Anchor),
+            "{data:?}"
+        );
     }
 
     #[test]

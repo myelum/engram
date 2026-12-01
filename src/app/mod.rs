@@ -14,8 +14,8 @@ use std::sync::Arc;
 use jiff::Timestamp;
 
 use crate::contract::{
-    CanonicalValue, DomainError, EffectiveBudget, ErrorCode, EvidenceRef, OperationV1, RequestV1,
-    canonical_obj, fixed_budget_floor_error, format_error_envelope, resolve_budget,
+    BriefArgs, CanonicalValue, DomainError, EffectiveBudget, ErrorCode, EvidenceRef, OperationV1,
+    RequestV1, canonical_obj, fixed_budget_floor_error, format_error_envelope, resolve_budget,
 };
 use crate::core::ledger::{
     hash_commit_request, hash_domain, hash_handoff_save_request, hash_rollback_request,
@@ -253,6 +253,12 @@ impl AppDispatcher {
                     .outline(&a, self.caps.allow_cache_refresh, now_fn(), budget);
             }
             OperationV1::Index(a) => return self.source.index(&a, now_fn(), budget),
+            // A task brief reads source and ledger; a story brief stays a ledger op.
+            OperationV1::Brief(BriefArgs {
+                task: Some(task),
+                body,
+                ..
+            }) => return self.task_brief_op(task, body, budget),
             OperationV1::Settings(a) => return self.settings_op(a, budget),
             OperationV1::SettingsSet(a) => return self.settings_set_op(a, budget),
             OperationV1::Review(a) => return self.review_op(a, budget),

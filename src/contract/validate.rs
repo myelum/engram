@@ -358,7 +358,24 @@ fn validate_resume(a: &ResumeArgs) -> Result<(), DomainError> {
 }
 
 fn validate_brief(a: &BriefArgs) -> Result<(), DomainError> {
-    validate_logical_id(&a.story, "story")?;
+    let invalid = |msg: &str| Err(DomainError::new(ErrorCode::InvalidInput, msg));
+    match (&a.story, &a.task) {
+        (Some(story), None) => {
+            validate_logical_id(story, "story")?;
+            if a.body {
+                return invalid("brief body applies only to a task");
+            }
+        }
+        (None, Some(task)) => {
+            validate_text(task, "task", limits::QUERY, false, false)?;
+            if a.snapshot.is_some() || a.as_of.is_some() || a.markdown {
+                return invalid(
+                    "a task brief reads the live worktree; snapshot, asOf and markdown do not apply",
+                );
+            }
+        }
+        _ => return invalid("brief takes exactly one of story and task"),
+    }
     if let Some(s) = &a.snapshot {
         validate_sha256_hex(s, "snapshot")?;
     }

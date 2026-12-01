@@ -85,7 +85,7 @@ impl SourceEngine {
 
     /// Finds the nearest manifest upward from the path's directory and builds its item.
     /// Paths whose existing components are not real confined directories go to `unknown`.
-    fn resolve_impact_item(&self, path: &str) -> Option<ImpactItem> {
+    pub(crate) fn resolve_impact_item(&self, path: &str) -> Option<ImpactItem> {
         if !self.path_chain_confined(path) {
             return None;
         }
