@@ -27,7 +27,7 @@ index. New commit rules live in `src/store/commit_v16.rs`; memory apply code in 
 | AW4a | provisional drafts + session cap (W1, W5) | api-builder (gemini-4-neon via agy) | xhigh | AW3a | worker gate | done 4abb38b |
 | AW4b | boot and search filters (W1) | api-builder (gemini-4-neon via agy) | high | AW1a, AW2a | worker gate | done 7dea8e5 |
 | AW5a | dedup, links by id, similar (W4, B1) | api-builder (gemini-4-neon via agy) | high | AW4a, FR2b | worker gate | todo |
-| AW5b | boot honours supersedes/contradicts (B1) | api-builder (gemini-4-neon via agy) | medium | AW1a, AW4b | worker gate | todo |
+| AW5b | boot honours supersedes/contradicts (B1) | api-builder (gemini-4-neon via agy) | medium | AW1a, AW4b | worker gate | done aee7a60 |
 | AW6a | apply memory.outcome + memory.promote (B1, W2) | api-builder (gemini-4-neon via agy) | high | AW3a | worker gate | done 3f92181 |
 | AW6b | outcome heat (B1) | api-builder (gemini-4-neon via agy) | high | AW1a, AW6a | worker gate | done fbd905c |
 | AW7 | review op (W2, W6) | api-builder (gemini-4-neon via agy) | high | AW4a, AW6a, FD13 | worker gate | todo |
