@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # Shared SessionStart context hook for Claude Code and Codex (`docs/ARCHITECTURE.md` v1.5).
-# Prints a bounded, read-only engram boot packet as hook `additionalContext`; prints `{}` on
-# any failure or empty ledger and always exits 0. Opt out with ENGRAM_CONTEXT=off.
+# Prints a bounded engram boot packet as hook `additionalContext`; prints `{}` on any failure or
+# empty ledger and always exits 0. Opt out with ENGRAM_CONTEXT=off. Booting is read-only; only with
+# ENGRAM_AUTO_INIT=on is an unregistered worktree first registered by `engram init --auto` (D13),
+# and that run says so even when the ledger is empty.
 set -euo pipefail
 
 readonly BUDGET_TOKENS=1500
 readonly MAX_RETRY_TOKENS=2500
 readonly BOOT_TIMEOUT_SECS=5
+readonly INIT_TIMEOUT_SECS=5
+# An `init` that ignores TERM is killed this much later.
+readonly INIT_KILL_AFTER_SECS=0.5
 readonly GIT_TIMEOUT_SECS=2
 readonly TOTAL_DEADLINE_SECS=8
 readonly MAX_BLOCK_BYTES=9600
@@ -71,6 +76,18 @@ boot_with_retry() {
   fi
 }
 
+# Opt-in auto-init of the worktree holding `$1`. True only when engram registered it just now; a
+# skip, a failure or a timeout leaves the caller on its fallback.
+auto_init() {
+  local limit out
+  [[ "${ENGRAM_AUTO_INIT:-}" == "on" ]] || return 1
+  limit="$(step_limit "$INIT_TIMEOUT_SECS")" || return 1
+  out="$(timeout -k "$INIT_KILL_AFTER_SECS" "$limit" "$engram_bin" init --auto --root "$1" \
+    2>/dev/null </dev/null)" || return 1
+  jq -e '.ok == true and (.data | type == "object" and (has("skipped") | not))' <<<"$out" \
+    >/dev/null 2>&1
+}
+
 # Logs a non-empty rendered context packet (only invoked when `ENGRAM_CMDLOG=on`).
 log_rendered_context() {
   local meta bytes truncation ids
@@ -87,7 +104,7 @@ log_rendered_context() {
 }
 
 main() {
-  local payload cwd code note="" pair main_root top harness="" handoff_start="" out reason
+  local payload cwd code note="" initialised="" pair main_root top harness="" handoff_start="" out reason
   while (($# > 0)); do
     case "$1" in
       --harness) (($# > 1)) || break; harness="$2"; shift 2 ;;
@@ -110,7 +127,11 @@ main() {
 
   boot_with_retry "$cwd" || emit_empty "$boot_reason"
   code="$(jq -r '.error.code // ""' <<<"$boot_env" 2>/dev/null)" || emit_empty "error:invalid_json"
-  if [[ "$code" == "unregistered_root" ]]; then
+  if [[ "$code" == "unregistered_root" ]] && auto_init "$cwd"; then
+    boot_with_retry "$cwd" || emit_empty "$boot_reason"
+    note="engram: initialised $cwd"
+    initialised="on"
+  elif [[ "$code" == "unregistered_root" ]]; then
     command -v git >/dev/null 2>&1 || emit_empty "unregistered"
     pair="$(main_worktree_of "$cwd")" || { ((SECONDS >= deadline)) && emit_empty "timeout"; emit_empty "unregistered"; }
     main_root="${pair%%$'\n'*}"
@@ -123,7 +144,8 @@ main() {
     reason="$(declare -F engram_log_classify_error >/dev/null 2>&1 && engram_log_classify_error "$boot_env" || printf 'error:unknown')"
     emit_empty "$reason"
   fi
-  out="$(jq -c --arg note "$note" --arg handoff_start "$handoff_start" --argjson max_bytes "$MAX_BLOCK_BYTES" \
+  out="$(jq -c --arg note "$note" --arg initialised "$initialised" \
+    --arg handoff_start "$handoff_start" --argjson max_bytes "$MAX_BLOCK_BYTES" \
     -f "$lib_dir/engram-context.jq" <<<"$boot_env" 2>/dev/null)" || emit_empty "error:render"
   [[ "$out" != "{}" ]] || emit_empty "no_data"
   [[ "${ENGRAM_CMDLOG:-}" != "on" ]] || log_rendered_context "$boot_env" "$out"

@@ -11,16 +11,17 @@ ENGRAM_BIN="$(command -v "${ENGRAM_BIN:-engram}")" || { echo "FAIL: engram missi
 ENGRAM_BIN="$(realpath -- "$ENGRAM_BIN")"
 export ENGRAM_BIN
 tmp="$(mktemp -d)"
+eligible=""
 cleanup() {
   chmod -R u+rwX -- "$tmp" 2>/dev/null || true
-  rm -rf -- "$tmp"
+  rm -rf -- "$tmp" ${eligible:+"$eligible"}
 }
 trap cleanup EXIT
 tmp="$(cd -P -- "$tmp" && pwd -P)"
 export ENGRAM_DATA_DIR="$tmp/data" XDG_STATE_HOME="$tmp/state" PLUGIN_DATA="$tmp/plugin-data"
 export STUB_ARGS="$tmp/stub-args" STUB_REPLY="$tmp/stub-reply"
 unset ENGRAM_MATCH ENGRAM_CMDLOG ENGRAM_ROOT ENGRAM_STORY ENGRAM_SESSION ENGRAM_HARNESS \
-  ENGRAM_AUTO_CHECKPOINT || true
+  ENGRAM_AUTO_CHECKPOINT ENGRAM_AUTO_INIT || true
 readonly QUEUE="$PLUGIN_DATA/queue"
 readonly REPO="$tmp/repo"
 plugin_dir="$PLUGIN"
@@ -557,6 +558,77 @@ test_agy_validates_the_plugin() {
     || fail "agy findings: $out"
 }
 
+# Prints how often the stub was asked to `init`.
+init_calls() {
+  grep -c '^init$' "$STUB_ARGS" || true
+}
+
+test_auto_init_runs_once_per_conversation() {
+  local ws="$tmp/auto-ws"
+  mkdir -p "$ws"
+  jq -cn '{v:1, ok:true, data:{auto:true}}' >"$STUB_REPLY"
+  : >"$STUB_ARGS"
+  ENGRAM_BIN="$tmp/stub" invoke s-auto-unset "$ws" >/dev/null
+  ENGRAM_AUTO_INIT=1 ENGRAM_BIN="$tmp/stub" invoke s-auto-one "$ws" >/dev/null
+  ENGRAM_MATCH=off ENGRAM_AUTO_INIT=on ENGRAM_BIN="$tmp/stub" invoke s-auto-off "$ws" >/dev/null
+  [[ ! -s "$STUB_ARGS" ]] || fail "init without the opt-in: $(cat "$STUB_ARGS")"
+  expect_empty "$(ENGRAM_AUTO_INIT=on ENGRAM_BIN="$tmp/stub" invoke s-auto "$ws" "$REPO")" "first run"
+  [[ "$(tr '\n' ' ' <"$STUB_ARGS")" == "init --auto --root $ws env s-auto antigravity " ]] \
+    || fail "init call: $(cat "$STUB_ARGS")"
+  ENGRAM_AUTO_INIT=on ENGRAM_BIN="$tmp/stub" invoke s-auto "$ws" >/dev/null
+  [[ "$(init_calls)" == 1 ]] || fail "init repeated in one conversation"
+  ENGRAM_AUTO_INIT=on ENGRAM_BIN="$tmp/stub" invoke s-auto-next "$ws" >/dev/null
+  [[ "$(init_calls)" == 2 ]] || fail "a new conversation did not init"
+  # A planted marker link is never written through, and engram is not called.
+  ln -s "$tmp/planted" "$PLUGIN_DATA/auto-init.s-auto-link"
+  ENGRAM_AUTO_INIT=on ENGRAM_BIN="$tmp/stub" invoke s-auto-link "$ws" >/dev/null
+  [[ "$(init_calls)" == 2 && ! -e "$tmp/planted" ]] || fail "followed a planted marker"
+}
+
+is_registered() {
+  "$ENGRAM_BIN" --root "$1" --read-only status 2>/dev/null | jq -e '.ok == true' >/dev/null
+}
+
+# `init --auto` refuses temp, home and scratch directories, so the eligible fixture lives under the
+# build directory.
+test_auto_init_registers_eligible_workspaces_only() {
+  local base="${CARGO_TARGET_DIR:-$script_dir/../target}" repo
+  mkdir -p "$base" "$tmp/home"
+  eligible="$(mktemp -d -- "$base/adapter-auto.XXXXXX")"
+  eligible="$(cd -P -- "$eligible" && pwd -P)"
+  for repo in "$eligible/on" "$eligible/off" "$tmp/auto-temp"; do
+    mkdir -p "$repo" && git_q init "$repo"
+  done
+  expect_empty "$(HOME="$tmp/home" invoke s-real-off "$eligible/off")" "auto-init off"
+  expect_empty "$(HOME="$tmp/home" ENGRAM_AUTO_INIT=on invoke s-real-on "$eligible/on")" "auto-init"
+  expect_empty "$(HOME="$tmp/home" ENGRAM_AUTO_INIT=on invoke s-real-temp "$tmp/auto-temp")" temp
+  is_registered "$eligible/on" || fail "eligible workspace not registered"
+  ! is_registered "$eligible/off" || fail "registered without the opt-in"
+  ! is_registered "$tmp/auto-temp" || fail "registered a temp workspace"
+}
+
+test_auto_init_failure_never_costs_notes() {
+  local fake="$tmp/fake-init" out
+  # shellcheck disable=SC2016 # the wrapper body expands at run time, not here
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'if [[ "$1" == init ]]; then' \
+    '  [[ "$FAKE_INIT" == error ]] && exit 7' \
+    '  trap "" TERM; exec sleep 20' \
+    'fi' \
+    'exec "$REAL_ENGRAM" "$@"' >"$fake"
+  chmod +x "$fake"
+  export REAL_ENGRAM="$ENGRAM_BIN"
+  touch_file s-init-error "$REPO/src/a.rs"
+  notes_of "$(FAKE_INIT=error ENGRAM_AUTO_INIT=on ENGRAM_BIN="$fake" invoke s-init-error)" >/dev/null
+  # A hung init that ignores TERM is killed in time; the queue waits for the next invocation.
+  touch_file s-init-hung "$REPO/src/a.rs"
+  out="$(FAKE_INIT=hang ENGRAM_AUTO_INIT=on ENGRAM_BIN="$fake" run_hook_within 8 pre_invocation.sh \
+    "$(invocation_payload s-init-hung "$REPO")")"
+  expect_empty "$out" "hung init"
+  [[ -s "$QUEUE/s-init-hung" ]] || fail "a hung init consumed the queue"
+  notes_of "$(FAKE_INIT=hang ENGRAM_AUTO_INIT=on ENGRAM_BIN="$fake" invoke s-init-hung)" >/dev/null
+}
+
 main() {
   command -v jq >/dev/null || fail "jq missing"
   make_stubs
@@ -583,6 +655,9 @@ main() {
   test_symlinked_plugin_works_and_a_copy_says_so
   test_logs_one_line_per_run
   test_agy_validates_the_plugin
+  test_auto_init_runs_once_per_conversation
+  test_auto_init_registers_eligible_workspaces_only
+  test_auto_init_failure_never_costs_notes
   printf 'PASS: antigravity plugin checks passed\n'
 }
 

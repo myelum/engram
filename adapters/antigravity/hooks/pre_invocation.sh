@@ -2,7 +2,8 @@
 # Antigravity PreInvocation hook: injects what engram knows about the files queued by
 # `post_tool.sh` as one system message. Prints `{}` when there is nothing to say and exits 0 on
 # every path. Opt out: ENGRAM_MATCH=off. Lookup, dedup and rendering live in
-# `adapters/lib/engram-match.sh`; a copied plugin, which lacks it, says so instead.
+# `adapters/lib/engram-match.sh`; a copied plugin, which lacks it, says so instead. With
+# ENGRAM_AUTO_INIT=on it first runs `engram init --auto` once per conversation (D13).
 set -euo pipefail
 
 readonly MAX_STDIN_BYTES=16777216
@@ -10,6 +11,8 @@ readonly MAX_STDIN_BYTES=16777216
 readonly MAX_WORKSPACES=16
 readonly MAX_PATHS=8
 readonly STATUS_TIMEOUT_SECS=3
+# `init` runs before the queue is taken; a hung one is killed at 5.5 s, inside the hook's 8 s.
+readonly INIT_TIMEOUT_SECS=5
 # A child that ignores TERM is killed this much later.
 readonly KILL_AFTER_SECS=0.5
 # The run's deadline: no workspace or lookup starts later. The slowest step is a lookup (2 s lock
@@ -67,6 +70,18 @@ report_missing_lib() {
     printf '{}\n'
   fi
   exit 0
+}
+
+# Opt-in auto-init of workspace `$1`, at most once per conversation: the marker is created
+# exclusively before the call, so a failed or hung init is never retried, and without a marker there
+# is no call. An init that used up the lookup time leaves the queue for the next invocation.
+auto_init_once() {
+  local marker="$PLUGIN_DATA/auto-init.$session"
+  [[ "${ENGRAM_AUTO_INIT:-}" == "on" ]] || return 0
+  (umask 077 && mkdir -p -- "$PLUGIN_DATA" && set -C && : >"$marker") 2>/dev/null || return 0
+  timeout -k "$KILL_AFTER_SECS" "$INIT_TIMEOUT_SECS" "$engram_bin" init --auto --root "$1" \
+    >/dev/null 2>&1 </dev/null || true
+  ((SECONDS < LOOKUP_START_LIMIT_SECS)) || emit_empty timeout
 }
 
 # Sets `registered_root` to the root engram binds for physical directory `$1`, else `empty_reason`.
@@ -175,6 +190,7 @@ main() {
   export ENGRAM_SESSION="$session"
   [[ "${PLUGIN_DATA:-}" == /* ]] || emit_empty error:no_plugin_data
   ((${#workspaces[@]} > 0)) || emit_empty no_data
+  auto_init_once "${workspaces[0]}"
   paths="$(take_queue)" || emit_empty no_data
 
   collect_notes "$paths" "${workspaces[@]}"
