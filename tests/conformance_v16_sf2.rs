@@ -74,6 +74,16 @@ impl Project {
         assert!(resp.get("error").is_none(), "{request}: {resp}");
     }
 
+    /// Owner edit: under provisional only the operator channel may archive confirmed rows (AW4a).
+    fn commit_as_operator(&mut self, changes: &[Value]) {
+        let mut app = self.app(Capabilities::operator());
+        let request = json!({"v": 1, "op": "commit", "args": {
+            "expectHead": app.head_hash().unwrap(), "requestId": self.request_id(),
+            "message": "sf2 owner commit", "changes": changes
+        }});
+        Self::send(&mut app, &request);
+    }
+
     fn commit(&mut self, changes: &[Value]) {
         let mut app = self.app(Capabilities::full());
         let request = json!({"v": 1, "op": "commit", "args": {
@@ -186,7 +196,7 @@ fn v16_status_reports_drafts_and_settings() {
     assert_eq!(cli["data"]["settings"], live["settings"], "{cli}");
 
     // Archived drafts and disputes leave the counts; default values leave the wire.
-    proj.commit(&[
+    proj.commit_as_operator(&[
         json!({"type": "memory.archive", "id": "DEC-SHORT"}),
         json!({"type": "memory.archive", "id": "DEC-LONG"}),
         json!({"type": "memory.archive", "id": "DEC-B"}),
