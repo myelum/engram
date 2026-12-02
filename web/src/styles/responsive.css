@@ -59,13 +59,16 @@
   .steps {
     grid-template-columns: minmax(0, 1fr);
   }
-  .speed {
+  .speed,
+  .field-figs {
     gap: 12px;
   }
-  .speed dd {
+  .speed dd,
+  .field-figs dd {
     font-size: 2rem;
   }
-  .speed dt {
+  .speed dt,
+  .field-figs dt {
     font-size: 0.78rem;
     line-height: 1.35;
   }

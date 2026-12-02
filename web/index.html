@@ -173,6 +173,31 @@
   </details>
 </section>
 
+<section class="band" id="field">
+  <div class="intro">
+    <h2>In the field, not a benchmark</h2>
+    <p>Separate from every number above. This is what the ledger and the run log show from real autonomous work on 1 and 2 December 2026: a 40-crate Rust desktop workspace, and a second, greenfield Rust workspace that joined mid-sprint. There was no run without engram to compare against.</p>
+  </div>
+  <dl class="field-figs">
+    <div><dt>tokens taken by the 10 pinned rules, inside a 4,096-token briefing</dt><dd>1,316</dd></div>
+    <div><dt>linked Git worktrees writing one shared ledger</dt><dd>11</dd></div>
+    <div><dt>agent runs logged in those two days, across three harnesses</dt><dd>324</dd></div>
+  </dl>
+  <ul class="field-notes">
+    <li>Each fresh session started from one bounded briefing: pinned rules first, then ready tasks and the latest handoff. The larger ledger holds 38 open handoffs, so work was picked up from it again and again after context resets.</li>
+    <li>That ledger holds 46 active notes, 122 snapshots, 196 tickets and 4,650 indexed files in 2.4 MB. The second workspace joined mid-sprint with 5 notes, 3 of them pinned (558 tokens).</li>
+    <li>Of the 324 runs, 208 ran in Claude Code, 112 in Antigravity and 4 in Pi. Many were short one-shot subagents.</li>
+  </ul>
+  <div class="caveat">
+    <div><h3>What this does not show</h3><p class="fine">Counted from the ledger and the run log on 2 December.</p></div>
+    <ul>
+      <li>It is no savings claim. With no control arm there is nothing to subtract: only the controlled rounds above compare tokens.</li>
+      <li>Claims expire too often: 16 of 53 ran out their lease, 37 were revoked and none was released with <code>--release-claim</code>. Agents drop a claim by walking away, not by saying so.</li>
+      <li>Most sessions never typed an engram command. Of 147 subagents, 17 received the automatic briefing and 3 ran any command. The briefing works unprompted, but this log cannot say how much of it they used.</li>
+    </ul>
+  </div>
+</section>
+
 <section class="band" id="trust">
   <div class="intro"><h2>Memory you can check</h2><p>An agent acts on what it remembers, so every answer is tied to something verifiable.</p></div>
   <div class="trust">

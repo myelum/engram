@@ -265,29 +265,44 @@ details ul {
 .bars .gap {
   margin-top: 8px;
 }
-.speed {
+.speed,
+.field-figs {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 24px;
   margin: 18px 0 0;
 }
-.speed div {
+.speed div,
+.field-figs div {
   display: flex;
   flex-direction: column;
   min-width: 0;
   border-top: 1px solid var(--line);
   padding-top: 14px;
 }
-.speed dt {
+.speed dt,
+.field-figs dt {
   order: 2;
   margin-top: 6px;
   color: var(--muted);
   font-size: 0.86rem;
 }
-.speed dd {
+.speed dd,
+.field-figs dd {
   order: 1;
   margin: 0;
   font: 300 clamp(2.2rem, 4.6vw, 3.4rem) / 1 var(--display);
+}
+.field-notes {
+  margin: 28px 0 0;
+  padding-left: 18px;
+  max-width: 72ch;
+  display: grid;
+  gap: 8px;
+  color: var(--soft);
+}
+#field .caveat code {
+  font-size: 0.86em;
 }
 .speed dd small {
   font-size: 0.45em;
