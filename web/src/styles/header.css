@@ -77,7 +77,6 @@
   background: var(--accent);
   scale: 0 1;
   transform-origin: left;
-  transition: scale 0.3s var(--ease);
 }
 .top nav a:hover,
 .top nav a[aria-current] {
@@ -112,9 +111,7 @@
   stroke-width: 1.75;
   stroke-linecap: round;
   stroke-linejoin: round;
-  transition:
-    rotate 0.4s var(--spring),
-    opacity 0.2s ease;
+  transition: opacity 0.2s ease;
 }
 /* Dark shows the sun (switch to light); light shows the moon. */
 .theme .i-moon {
@@ -167,5 +164,16 @@
   }
   .top-in {
     gap: 8px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .top nav a::after {
+    transition: scale 0.3s var(--ease);
+  }
+  .theme svg {
+    transition:
+      rotate 0.4s var(--spring),
+      opacity 0.2s ease;
   }
 }

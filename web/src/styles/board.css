@@ -77,8 +77,9 @@
   --n: 8;
 }
 .board-rows {
+  --tw: calc((100cqi - 56px) / 33);
   display: grid;
-  gap: calc(var(--tw, 12px) * 0.35);
+  gap: calc(var(--tw) * 0.35);
   padding: 0;
   list-style: none;
 }
@@ -163,6 +164,7 @@
 /* A phone: drop the bytes column (the hash still shows under the file) and grow the tiles. */
 @container board (max-width: 520px) {
   .board-cols,
+  .board-rows,
   .board-rows li {
     --tw: calc((100cqi - 44px) / 24);
   }

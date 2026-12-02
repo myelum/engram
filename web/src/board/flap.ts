@@ -37,8 +37,10 @@ export function fitText(text: string, width: number): string {
 
 /** One row of tiles. */
 export type Flap = {
-  /** Flips to `text` after `delay` ms; resolves when the last tile has landed. */
+  /** Flips to `text` after `delay` ms; resolves when the last tile has landed or a newer call replaced it. */
   readonly set: (text: string, delay?: number) => Promise<void>;
+  /** Shows `text` at once, with no flip, cancelling any flip in progress. */
+  readonly reset: (text: string) => void;
   /** What the row shows now, or is turning to. */
   readonly text: () => string;
 };
@@ -63,17 +65,33 @@ export function flap(el: HTMLElement): Flap {
     }, ms);
     timers.add(id);
   };
+  // The promise of the flip in progress, settled early when a newer call replaces it.
+  let settle: (() => void) | undefined;
+  const cancel = () => {
+    for (const id of timers) window.clearTimeout(id);
+    timers.clear();
+    settle?.();
+    settle = undefined;
+  };
+  const write = (next: string) => {
+    tiles.forEach((tile, i) => {
+      tile.textContent = next[i] ?? " ";
+    });
+  };
+
+  const reset = (text: string): void => {
+    cancel();
+    shown = fitText(text, width);
+    write(shown);
+  };
 
   const set = (text: string, delay = 0): Promise<void> => {
     const next = fitText(text, width);
-    for (const id of timers) window.clearTimeout(id);
-    timers.clear();
+    cancel();
     const from = [...tiles.map((t) => t.textContent ?? " ")];
     shown = next;
     if (still()) {
-      tiles.forEach((tile, i) => {
-        tile.textContent = next[i] ?? " ";
-      });
+      write(next);
       return Promise.resolve();
     }
     let last = 0;
@@ -89,8 +107,14 @@ export function flap(el: HTMLElement): Flap {
         });
       });
     });
-    return new Promise((done) => later(last + STEP_MS, done));
+    return new Promise((done) => {
+      settle = done;
+      later(last + STEP_MS, () => {
+        settle = undefined;
+        done();
+      });
+    });
   };
 
-  return { set, text: () => shown };
+  return { set, reset, text: () => shown };
 }

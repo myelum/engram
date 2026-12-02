@@ -24,7 +24,7 @@ function rowOf(el: Element): Row {
 function arrive(rows: readonly Row[]): void {
   if (reducedMotion.matches) return;
   const texts = rows.map((r) => [r.status.text(), r.item.text(), r.bytes.text()] as const);
-  for (const r of rows) for (const f of [r.status, r.item, r.bytes]) void f.set("", 0);
+  for (const r of rows) for (const f of [r.status, r.item, r.bytes]) f.reset("");
   rows.forEach((r, i) => {
     const [status, item, bytes] = texts[i] ?? ["", "", ""];
     const at = 250 + i * 260;
