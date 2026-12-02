@@ -36,7 +36,7 @@ Engram verifies by bytes: same content, same hash. The page makes that visible o
 | Section | Job |
 | --- | --- |
 | Header | Sticky glass bar: brand, How it works, Results, In the field, Install, theme. A reading line along the top edge |
-| Hero | Headline, lede, three medians, what they hide (one click), Install and benchmark buttons; the demo on the plate |
+| Hero | Headline, lede, three medians and, under them, what they hide; Install and benchmark buttons; the demo on the plate |
 | `#how` | A handoff in four numbered steps, each with its seal |
 | `#results` | Task and model filters, the picked model's three answers and bars, table, earlier releases, speed, every loss (two columns), method |
 | `#field` | Real sprint telemetry, the labelled projection and what it does not show |

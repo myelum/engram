@@ -131,8 +131,9 @@ export function bindFilters(): void {
   buildGlance();
   selectTab(suiteList(), view.suite);
   selectTab(modelList(), view.model);
-  const panel = byId("task-panel");
-  bindTabs(suiteList(), (id) => morph(panel, () => pickSuite(id)));
+  // Only the model panel morphs: a scoped transition swallows clicks inside its scope, and the
+  // task panel holds the model tabs.
+  bindTabs(suiteList(), (id) => morph(byId("model-panel"), () => pickSuite(id)));
   bindTabs(modelList(), (key) => morph(byId("model-panel"), () => pickModel(key)));
 }
 

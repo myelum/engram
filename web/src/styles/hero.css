@@ -51,49 +51,24 @@
   letter-spacing: -0.02em;
 }
 
-/* The basis of the numbers, with what they hide one click away. */
+/* The basis of the numbers and what they hide, quiet but always shown (and printed). */
 .basis {
   margin-top: var(--space-4);
+  max-width: 68ch;
   font-size: var(--step-caption);
+  line-height: 1.55;
   color: var(--muted);
 }
-.basis summary {
-  display: block;
-  min-block-size: 0;
-  padding-block: var(--space-2);
-  font-weight: 400;
-  color: var(--muted);
+.basis .note {
+  margin-top: var(--space-2);
+  padding-inline-start: var(--space-3);
+  border-inline-start: 2px solid var(--line);
 }
-.basis summary::before {
-  display: none;
-}
-.basis summary span {
+.basis a {
   color: var(--soft);
-  text-decoration: underline;
   text-decoration-color: var(--edge);
   text-underline-offset: 0.2em;
   white-space: nowrap;
-}
-.basis summary span::after {
-  content: "";
-  display: inline-block;
-  inline-size: 0.42em;
-  block-size: 0.42em;
-  margin-inline-start: 0.5em;
-  border-inline-end: 1.5px solid currentColor;
-  border-block-end: 1.5px solid currentColor;
-  rotate: 45deg;
-  translate: 0 -0.2em;
-}
-.basis[open] summary span::after {
-  rotate: 225deg;
-  translate: 0 0.05em;
-}
-.basis .note {
-  max-width: 68ch;
-  padding: var(--space-3) var(--space-4);
-  border-inline-start: 2px solid var(--line);
-  line-height: 1.55;
 }
 .actions {
   display: flex;
@@ -222,6 +197,12 @@
   border-top: 1px solid var(--line);
   background: color-mix(in oklab, var(--surface) 55%, var(--bg-deep));
   font: 400 0.75rem / 1.5 var(--mono);
+  color: var(--muted);
+}
+.says > span {
+  color: var(--soft);
+}
+.says .cmt {
   color: var(--muted);
 }
 .says code {

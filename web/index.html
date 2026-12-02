@@ -36,10 +36,10 @@
       <div><dt>fewer prompt tokens to fix a real bug</dt><dd>37%</dd></div>
       <div><dt>bug fixes passed, against 16/24 from scratch</dt><dd>20/24</dd></div>
     </dl>
-    <details class="basis">
-      <summary>Engram 1.6.0 against starting from scratch, median of four models. <span>What the medians hide</span></summary>
+    <div class="basis">
+      <p>Engram 1.6.0 against starting from scratch, median of four models.</p>
       <p class="note">Resuming, Hy4 read 60% more; engram passed 34 of 36 runs, as many as from scratch but fewer than 1.5.0 (35) and 1.4.0 (36). A written handoff passed 19 of 24 bug fixes. Handing over, engram read more than a plain notes file with all three models measured there, and passed 16 of 18 runs; the notes file passed all 18. <a href="#losses">Every loss</a></p>
-    </details>
+    </div>
     <div class="actions">
       <a class="btn primary" href="#install">Install engram</a>
       <a class="btn ghost" href="#results">See the benchmarks</a>
@@ -53,7 +53,7 @@
         <pre id="hl" aria-hidden="true"></pre>
         <textarea id="code" aria-label="Source of src/sync/retry.rs, editable" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off"></textarea>
       </div>
-      <div class="says" id="says" data-state="ok"><span>$ engram brief</span><code id="brief">- `cargo test retry`: Pass (Matching) — retry loop</code></div>
+      <div class="says" id="says" data-state="ok"><span>$ engram brief <span class="cmt"># 1.6.0</span></span><code id="brief">- `cargo test retry`: Pass (Matching) — retry loop</code></div>
       <div class="verdict" id="verdict" data-state="ok">
         <div class="v-text" aria-live="polite">
           <p class="v-title" id="v-title">cargo test retry still holds</p>
