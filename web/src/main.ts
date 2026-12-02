@@ -11,6 +11,7 @@ import "./styles/results.css";
 import "./styles/closing.css";
 import "./styles/motion.css";
 import "./styles/responsive.css";
+import "./styles/texture.css";
 
 import { byId, ease, easeOut } from "./dom.ts";
 import { CHANGED_HASH, THEN_HASH } from "./hero/demo-source.ts";

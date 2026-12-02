@@ -7,7 +7,7 @@ import { byId } from "./dom.ts";
 
 const STORAGE_KEY = "engram-theme";
 /** The page ground of each theme, as the browser chrome takes it. */
-const CHROME = { dark: "#07112e", light: "#f2f4fa" } as const;
+const CHROME = { dark: "#0c1124", light: "#f6efe1" } as const;
 const light = window.matchMedia("(prefers-color-scheme: light)");
 
 type Theme = "dark" | "light";

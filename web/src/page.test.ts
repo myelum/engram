@@ -190,6 +190,45 @@ describe("the headline figures", () => {
   });
 });
 
+const css = (name: string) => Bun.file(new URL(`./styles/${name}.css`, import.meta.url)).text();
+const [tokens, texture] = await Promise.all([css("tokens"), css("texture")]);
+
+describe("the textured-gradient styles", () => {
+  it("defines the five-stop ramp and the texture strengths in dark and light", () => {
+    for (const token of [
+      "--grad-0",
+      "--grad-4",
+      "--tex-ink",
+      "--tex-hero",
+      "--tex-chrome",
+      "--edge",
+    ]) {
+      expect(tokens.split(`${token}:`).length - 1).toBeGreaterThanOrEqual(3);
+    }
+    expect(tokens).toContain("@media (prefers-color-scheme: light)");
+    expect(tokens).toContain(':root[data-theme="light"]');
+  });
+
+  it("draws static masks only, with no filter, animation or blend", () => {
+    expect(texture).toContain("--tex-hatch");
+    expect(texture).toContain("--tex-grain");
+    expect(texture).not.toMatch(/feTurbulence|@keyframes|animation|mix-blend-mode/);
+  });
+
+  it("falls back to flat tokens for reduced motion, more contrast and forced colours", () => {
+    const flat = texture.slice(texture.indexOf("@media (prefers-reduced-motion: reduce)"));
+    expect(flat).toContain("(prefers-contrast: more)");
+    expect(flat).toContain("(forced-colors: active)");
+    expect(flat).toMatch(/--tex-hero: 0;/);
+    expect(flat).toMatch(/--tex-chrome: 0;/);
+    expect(flat).toContain("display: none");
+  });
+
+  it("keeps texture off scanning surfaces", () => {
+    expect(texture).not.toMatch(/table|pre\b|code|\.panel|\.cmds|\.field-figs|\.editor-card/);
+  });
+});
+
 describe("the field telemetry band", () => {
   const field = page.match(/<section class="band" id="field">[\s\S]*?<\/section>/)?.[0] ?? "";
   const results = page.match(/<section class="band" id="results">[\s\S]*?<\/section>/)?.[0] ?? "";
