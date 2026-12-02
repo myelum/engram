@@ -8,6 +8,7 @@ import "./styles/base.css";
 import "./styles/hero.css";
 import "./styles/sections.css";
 import "./styles/results.css";
+import "./styles/compare.css";
 import "./styles/closing.css";
 import "./styles/motion.css";
 import "./styles/responsive.css";
@@ -45,7 +46,7 @@ function drawStepSeal(canvas: HTMLCanvasElement, progress = 1): void {
 
 const releaseDisc = byId<HTMLCanvasElement>("releases");
 
-/** Every canvas and chart, drawn complete; used at load and when the theme changes. */
+/** Every canvas, drawn complete; used at load and when the theme changes. */
 function drawStatic(): void {
   drawSmall(byId<HTMLCanvasElement>("mark"), 30, THEN_HASH);
   drawSmall(byId<HTMLCanvasElement>("mini-then"), 56, THEN_HASH);
@@ -54,7 +55,6 @@ function drawStatic(): void {
   });
   for (const canvas of document.querySelectorAll<HTMLCanvasElement>("[data-seal]"))
     drawStepSeal(canvas);
-  drawBench();
   drawReleaseDisc(releaseDisc, versions);
 }
 
@@ -126,7 +126,6 @@ function redrawOnResize(): void {
     window.clearTimeout(timer);
     timer = window.setTimeout(() => {
       seal.draw();
-      drawBench();
     }, 80);
   }).observe(wrap);
 }
@@ -164,6 +163,7 @@ initTheme(() => {
 });
 redrawOnResize();
 drawStatic();
+drawBench();
 seal.draw();
 playOnView();
 seal.start();

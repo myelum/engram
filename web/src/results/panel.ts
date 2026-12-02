@@ -4,7 +4,8 @@ import { byId, say } from "../dom.ts";
 import { formatNumber } from "../lib/format.ts";
 import { TRAPS16 } from "../lib/round16-data.ts";
 import { CURRENT, MODEL_RUNS, NO_TRAP_FOLLOWED, type SuiteId } from "../lib/rounds.ts";
-import { type Mode, onFirstView } from "../motion.ts";
+import { onFirstView } from "../motion.ts";
+import { drawBars } from "./bars.ts";
 import {
   ARMS,
   armName,
@@ -16,11 +17,12 @@ import {
   type View,
   whyMissing,
 } from "./data.ts";
-import { delta, factsOf, losses, trapLosses } from "./reading.ts";
-import { drawTapes } from "./tapes.ts";
+import { buildGlance, drawGlance } from "./glance.ts";
+import { factsOf, handoffNote, losses, pickOf, takeaway, trapLosses } from "./reading.ts";
+import { bindTabs, selectTab } from "./tabs.ts";
 
 const view: View = { suite: "resume", model: "glm" };
-let forgetViews: (() => void)[] = [];
+let forgetView: () => void = () => {};
 let shownAnswer = "";
 
 function drawTable(): void {
@@ -40,22 +42,23 @@ function drawTable(): void {
     `<thead><tr><th scope="col">Model and setup</th><th scope="col">Prompt tokens</th><th scope="col">Wall time</th><th scope="col">Passed</th></tr></thead><tbody>${body.join("")}</tbody>`;
 }
 
-/** Marks the button of `value` as pressed in a filter group. */
-function press(filter: "suite" | "model", value: string): void {
-  for (const button of document.querySelectorAll(`[data-filter="${filter}"] button`))
-    button.setAttribute("aria-pressed", String((button as HTMLElement).dataset.value === value));
-}
-
-/** The picked model's three answers, announced only when they change. */
+/** The picked model's takeaway and three answers, announced only when they change. */
 function drawAnswer(): void {
   const model = modelByKey(view.model);
   const found = factsOf(model, view.suite);
+  const arms = model.suites[view.suite];
   const instead = view.suite === "relay" ? "a notes file" : "starting from scratch";
   say(
     byId("answer-title"),
     found
       ? `${model.name}: engram ${model.version} instead of ${instead}`
       : whyMissing(model, view.suite),
+  );
+  const pick = pickOf(model, view.suite);
+  say(byId("takeaway"), pick ? takeaway(pick) : "");
+  say(
+    byId("aside"),
+    pick ? handoffNote({ handoff: arms?.handoff, base: pick.base, suite: view.suite }) : "",
   );
   const html = (found ?? [])
     .map(
@@ -68,79 +71,68 @@ function drawAnswer(): void {
   byId("facts").innerHTML = html;
 }
 
-/** Puts on each model button how much it read on this task; greys out a model with no runs. */
-function drawModels(): void {
-  const buttons = document.querySelectorAll<HTMLButtonElement>('[data-filter="model"] button');
-  for (const button of buttons) {
-    const { engram, scratch } = modelByKey(button.dataset.value ?? "").suites[view.suite] ?? {};
-    const found = engram && scratch ? delta(engram, scratch) : undefined;
-    const value = button.querySelector("b") as HTMLElement;
-    value.textContent = found?.text ?? "—";
-    value.dataset.tone = found?.tone ?? "same";
-    button.disabled = !found;
-  }
+/** Points each tab panel at the tab that names it. */
+function labelPanels(): void {
+  byId("task-panel").setAttribute("aria-labelledby", `task-${view.suite}`);
+  byId("model-panel").setAttribute("aria-labelledby", `model-${view.model}`);
 }
 
-/** Switches the answers and both charts to another model. */
+/** Switches the verdict and the rows to another model. */
 function pickModel(key: string): void {
   view.model = key;
-  press("model", key);
-  for (const forget of forgetViews) forget();
+  selectTab(modelList(), key);
+  forgetView();
+  byId("charts").dataset.motion = "";
+  labelPanels();
   drawAnswer();
-  drawTapes(view, "play");
+  drawBars(view);
 }
 
-/** Draws the answers, the two charts and the table for the current filters. */
-export function drawBench(mode: Mode = "rest"): void {
+/** Draws the overview, verdict, rows and table for the current filters. */
+export function drawBench(): void {
   say(byId("task-says"), SUITES.find((suite) => suite.id === view.suite)?.says ?? "");
-  drawModels();
+  drawGlance(view);
+  labelPanels();
   drawAnswer();
-  drawTapes(view, mode);
+  drawBars(view);
   drawTable();
 }
 
-/** Plays the squares the first time the charts scroll into view. */
+/** Grows the bars the first time the chart scrolls into view. */
 export function playBenchOnView(): void {
-  forgetViews = [
-    onFirstView(byId("charts"), {
-      wait: () => drawTapes(view, "wait"),
-      play: () => drawTapes(view, "play"),
-      inset: "-18%",
-    }),
-  ];
+  const chart = byId("charts");
+  forgetView = onFirstView(chart, {
+    wait: () => {
+      chart.dataset.motion = "wait";
+    },
+    play: () => {
+      chart.dataset.motion = "go";
+    },
+    inset: "-18%",
+  });
 }
 
-function modelButtons(): void {
-  const group = document.querySelector('[data-filter="model"]');
-  if (!group) return;
-  group.innerHTML = MODEL_RUNS.map((model) => {
-    const round = model.version === "1.5.0" ? " <small>1.5</small>" : "";
-    return `<button type="button" data-value="${model.key}"><span>${model.short}${round}</span><b></b></button>`;
-  }).join("");
-  press("model", view.model);
-}
+const modelList = () => document.querySelector("[data-filter='model']") as HTMLElement;
+const suiteList = () => document.querySelector("[data-filter='suite']") as HTMLElement;
 
-/** Moves on from a model that has not run engram on the task. */
-function keepModelWithData(): void {
+/** Moves on to another task, keeping the model when it ran that task. */
+function pickSuite(id: string): void {
+  view.suite = id as SuiteId;
+  selectTab(suiteList(), id);
   view.model = modelFor(MODEL_RUNS, view.suite, view.model);
-  press("model", view.model);
+  selectTab(modelList(), view.model);
+  forgetView();
+  byId("charts").dataset.motion = "";
+  drawBench();
 }
 
-/** Builds the model buttons and wires both filters; a click redraws and replays. */
+/** Builds the model tabs and wires both rows of tabs; a click redraws. */
 export function bindFilters(): void {
-  modelButtons();
-  for (const group of document.querySelectorAll<HTMLElement>("[data-filter]")) {
-    group.addEventListener("click", (event) => {
-      const value = (event.target as Element).closest("button")?.dataset.value;
-      if (!value) return;
-      if (group.dataset.filter === "model") return pickModel(value);
-      view.suite = value as SuiteId;
-      press("suite", value);
-      keepModelWithData();
-      for (const forget of forgetViews) forget();
-      drawBench("play");
-    });
-  }
+  buildGlance();
+  selectTab(suiteList(), view.suite);
+  selectTab(modelList(), view.model);
+  bindTabs(suiteList(), pickSuite);
+  bindTabs(modelList(), pickModel);
 }
 
 /** Fills the list of places the current release did worse. */

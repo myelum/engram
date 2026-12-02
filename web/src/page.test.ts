@@ -20,6 +20,8 @@ import {
 import { SUITES } from "./results/data.ts";
 
 const page = await Bun.file(new URL("../index.html", import.meta.url)).text();
+const glance = await Bun.file(new URL("./results/glance.ts", import.meta.url)).text();
+const compare = await Bun.file(new URL("./styles/compare.css", import.meta.url)).text();
 
 /** Shapes that must never be committed: local paths, e-mail addresses, full git hashes, GitHub owners (REPO_URL is stripped first). */
 const LEAK_PATTERNS =
@@ -236,6 +238,45 @@ describe("the textured-gradient styles", () => {
 
   it("keeps texture off scanning surfaces", () => {
     expect(texture).not.toMatch(/table|pre\b|code|\.panel|\.cmds|\.field-figs|\.editor-card/);
+  });
+});
+
+describe("the measurements switchers", () => {
+  const results = page.match(/<section class="band" id="results">[\s\S]*?<\/section>/)?.[0] ?? "";
+
+  it("are tablists whose tabs say which one is selected, with one in the tab order", () => {
+    for (const group of ["suite", "model"]) {
+      expect(results).toMatch(new RegExp(`role="tablist"[^>]*data-filter="${group}"`));
+    }
+    const tasks = results.match(/<button[^>]*role="tab"[^>]*data-value="[a-z]+"[^>]*>/g) ?? [];
+    expect(tasks).toHaveLength(4);
+    expect(tasks.filter((tab) => tab.includes('aria-selected="true"'))).toHaveLength(1);
+    expect(tasks.filter((tab) => tab.includes('tabindex="0"'))).toHaveLength(1);
+    expect(results).not.toContain("aria-pressed");
+  });
+
+  it("point every tab at the panel it controls", () => {
+    const tasks = results.match(/<button[^>]*role="tab"[^>]*id="task-[a-z]+"[^>]*>/g) ?? [];
+    expect(tasks).toHaveLength(4);
+    for (const tab of tasks) expect(tab).toContain('aria-controls="task-panel"');
+    expect(glance).toContain('role="tab" id="model-${model.key}" aria-controls="model-panel"');
+  });
+
+  it("keeps the setup swatch on the benchmark legend, not the trust shelf", () => {
+    expect(compare).toContain(".legend li[data-arm]::before");
+    expect(compare).not.toMatch(/\.legend li::before/);
+  });
+
+  it("name their tab panels, and show every model before the table", () => {
+    expect(results).toContain('role="tabpanel" id="task-panel" aria-labelledby="task-resume"');
+    expect(results).toContain('role="tabpanel" id="model-panel"');
+    expect(results.indexOf('data-filter="model"')).toBeLessThan(results.indexOf("<details>"));
+    expect(results).toContain('<table id="points">');
+  });
+
+  it("draw bars on one track, not squares to count", () => {
+    expect(results).not.toMatch(/\b20 squares|Fewer squares|<canvas/);
+    expect(results).toContain("The line marks the baseline, 100%");
   });
 });
 

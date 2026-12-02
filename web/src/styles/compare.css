@@ -1,0 +1,469 @@
+/* Measurements: the model strip, the verdict and the comparison bars. No texture on any of it. */
+
+/* Tabs mark the selected one with a border, which forced-colours mode keeps; a fill would vanish. */
+.seg button[aria-selected="true"],
+.models [role="tab"][aria-selected="true"] {
+  position: relative;
+}
+.seg button[aria-selected="true"]::after,
+.models [role="tab"][aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 8px 0;
+  border-block-end: 3px solid var(--ink-us);
+  border-radius: 2px;
+}
+
+.glance {
+  margin-top: 30px;
+}
+.glance h3 {
+  font: 300 clamp(1.4rem, 2.4vw, 1.9rem) / 1.2 var(--display);
+}
+.models {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  gap: 10px;
+  margin-top: 16px;
+}
+.models [role="tab"] {
+  display: grid;
+  gap: 3px;
+  padding: 12px 12px 14px;
+  text-align: start;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.models [role="tab"][aria-selected="true"] {
+  border-color: var(--ink-us);
+}
+.models [role="tab"]:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.models .nm {
+  font-weight: 600;
+}
+.models small {
+  color: var(--muted);
+  font-weight: 400;
+}
+.models b {
+  color: var(--tone);
+  font: 600 1.35rem / 1.1 var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+.models .pass {
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+.models .pass[data-tone="better"]::before {
+  content: "▲ " / "";
+}
+.models .pass[data-tone="worse"] {
+  color: var(--warn);
+  font-weight: 600;
+}
+.models .pass[data-tone="worse"]::before {
+  content: "▼ " / "";
+}
+/* The centre is no change; a bar to the left read less, one to the right read more. */
+.swing {
+  position: relative;
+  block-size: 10px;
+  margin-block: 6px 4px;
+  border-radius: 2px;
+  background: color-mix(in oklab, var(--line) 55%, transparent);
+}
+.swing::before {
+  content: "";
+  position: absolute;
+  inset-block: -3px;
+  inset-inline-start: calc(50% - 1px);
+  inline-size: 2px;
+  background: var(--edge);
+}
+.swing i {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 50%;
+  inline-size: calc(var(--w, 0) * 50%);
+  background: var(--tone);
+}
+.swing i[data-tone="better"] {
+  inset-inline-start: auto;
+  inset-inline-end: 50%;
+}
+
+/* The picked model: one sentence, three numbers, then the bars. */
+.focus {
+  margin-top: 30px;
+  container: bench / inline-size;
+}
+.focus:focus-visible {
+  outline: 2px solid var(--heat-3);
+  outline-offset: 6px;
+  border-radius: 6px;
+}
+.pick h3 {
+  color: var(--muted);
+  font: 500 0.88rem / 1.4 var(--sans);
+}
+.takeaway {
+  max-width: 34ch;
+  margin-top: 8px;
+  font: 300 clamp(1.7rem, 3.4vw, 2.6rem) / 1.14 var(--display);
+  text-wrap: balance;
+}
+.handoff-note {
+  max-width: 62ch;
+  margin-top: 10px;
+  color: var(--soft);
+  font-size: 0.95rem;
+}
+.handoff-note:empty {
+  display: none;
+}
+.facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+  margin: 20px 0 0;
+}
+.facts div {
+  border-top: 3px solid var(--tone);
+  padding-top: 12px;
+}
+.facts dt {
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+.facts dd {
+  margin: 0;
+}
+.facts .big {
+  color: var(--tone);
+  font: 300 clamp(2rem, 3.8vw, 2.9rem) / 1.15 var(--display);
+}
+.facts .note {
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+@container bench (max-width: 560px) {
+  .facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .facts div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 12px;
+    align-items: baseline;
+  }
+  .facts .big {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-self: center;
+  }
+  .facts .note {
+    grid-column: 1;
+  }
+}
+
+/* What each setup was, in one line. */
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+  margin: 24px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+.legend:empty {
+  display: none;
+}
+.legend b {
+  color: var(--text);
+  font-weight: 600;
+}
+.legend li[data-arm]::before {
+  content: "";
+  display: inline-block;
+  inline-size: 12px;
+  block-size: 12px;
+  margin-inline-end: 8px;
+  vertical-align: -1px;
+  border-radius: 3px;
+  background: var(--bar);
+}
+[data-arm="engram"] {
+  --bar: var(--mark-us);
+}
+[data-arm="previous"] {
+  --bar: var(--mark-prev);
+}
+[data-arm="handoff"] {
+  --bar: var(--soft);
+}
+[data-arm="scratch"] {
+  --bar: var(--mark-ctx);
+}
+
+/* The bars: one row a setup, one track a measure, the baseline's line through every track. */
+.bench-chart {
+  container: chart / inline-size;
+  margin: 14px 0 0;
+  padding: 16px 16px 12px;
+  background: var(--bg-deep);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.bench-chart .none {
+  color: var(--muted);
+}
+.head,
+.row {
+  display: grid;
+  grid-template-columns: minmax(150px, 190px) repeat(2, minmax(0, 1fr));
+  column-gap: 24px;
+}
+.head {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.head b {
+  display: block;
+  color: var(--text);
+  font-size: 0.92rem;
+}
+.mark {
+  display: inline-block;
+  inline-size: 2px;
+  block-size: 0.95em;
+  margin-inline-end: 6px;
+  vertical-align: -2px;
+  background: var(--text);
+}
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.row {
+  align-items: center;
+  padding-block: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.row:last-child {
+  border-bottom: 0;
+}
+.who {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+}
+.who .nm {
+  font-weight: 500;
+}
+.row.us .nm {
+  color: var(--ink-us);
+  font-weight: 600;
+}
+.pill {
+  position: relative;
+  padding: 2px 10px;
+  border: 1px solid var(--edge);
+  border-radius: 99px;
+  color: var(--soft);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pill[data-tone="better"] {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+/* Fewer passed than the baseline: filled, so it reads as a loss without its colour. */
+.pill[data-tone="worse"] {
+  border-color: var(--warn);
+  background: var(--warn);
+  color: var(--bg);
+  font-weight: 600;
+}
+.cell {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(7.5ch, auto) minmax(7.5ch, auto);
+  grid-template-areas: "cap cap cap" "track val badge" "limit limit limit";
+  align-items: center;
+  column-gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.cap {
+  grid-area: cap;
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.track {
+  grid-area: track;
+  position: relative;
+  block-size: 18px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: color-mix(in oklab, var(--line) 40%, transparent);
+}
+.track::after {
+  content: "";
+  position: absolute;
+  inset-block: -5px;
+  inset-inline-start: calc(var(--ref) - 1px);
+  inline-size: 2px;
+  background: var(--text);
+}
+.bar {
+  position: absolute;
+  inset: 0;
+  transform-origin: left;
+}
+.fill,
+.over {
+  position: absolute;
+  inset-block: 0;
+}
+.fill {
+  inset-inline-start: 0;
+  inline-size: var(--end);
+  background: var(--bar);
+}
+.over {
+  inset-inline-start: var(--start);
+  inline-size: var(--end);
+  background: var(--warn);
+}
+.val {
+  grid-area: val;
+  text-align: end;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.badge {
+  grid-area: badge;
+  justify-self: end;
+  padding: 1px 7px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  color: var(--tone);
+  font-size: 0.78rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.badge[data-tone="same"] {
+  color: var(--muted);
+  font-weight: 400;
+}
+.limit {
+  grid-area: limit;
+  margin-top: 4px;
+  color: var(--warn);
+  font-size: 0.76rem;
+}
+@container chart (max-width: 719px) {
+  .head {
+    display: none;
+  }
+  .row {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 12px;
+  }
+  .who {
+    grid-auto-flow: column;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .cap {
+    position: static;
+    inline-size: auto;
+    block-size: auto;
+    overflow: visible;
+    clip-path: none;
+    margin-bottom: 4px;
+    color: var(--muted);
+    font-size: 0.78rem;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .bar {
+    transition: scale 0.8s cubic-bezier(0.2, 0.7, 0.2, 1) calc(var(--i, 0) * 0.12s);
+  }
+  .swing i {
+    transition: inline-size 0.5s ease;
+  }
+  /* A fresh row grows in; the chart stays empty until it is first seen. */
+  @starting-style {
+    .bar {
+      scale: 0 1;
+    }
+  }
+  #charts[data-motion="wait"] .bar {
+    scale: 0 1;
+    transition: none;
+  }
+  @supports (interpolate-size: allow-keywords) {
+    :root {
+      interpolate-size: allow-keywords;
+    }
+    details::details-content {
+      block-size: 0;
+      overflow: clip;
+      transition:
+        block-size 0.3s ease,
+        content-visibility 0.3s allow-discrete;
+    }
+    details[open]::details-content {
+      block-size: auto;
+    }
+  }
+}
+
+/* More contrast: heavier edges on the tracks and pills. */
+@media (prefers-contrast: more) {
+  .track,
+  .pill,
+  .models [role="tab"] {
+    border-color: var(--text);
+  }
+}
+/* Forced colours drop backgrounds, so the bars take system colours and keep their meaning. */
+@media (forced-colors: active) {
+  .fill,
+  .over,
+  .swing i,
+  .track::after,
+  .mark,
+  .swing::before,
+  .legend li[data-arm]::before {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  .over,
+  .swing i[data-tone="worse"] {
+    background: LinkText;
+  }
+  .pill[data-tone="worse"] {
+    border-width: 3px;
+  }
+}

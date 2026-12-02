@@ -90,37 +90,40 @@
   </div>
 
   <div class="filters">
-    <div class="seg" role="group" aria-label="Task" data-filter="suite">
-      <button type="button" data-value="resume" aria-pressed="true">Resume</button>
-      <button type="button" data-value="discovery" aria-pressed="false">Find code</button>
-      <button type="button" data-value="coding" aria-pressed="false">Fix a bug</button>
-      <button type="button" data-value="relay" aria-pressed="false">Hand over</button>
+    <div class="seg tasks" role="tablist" aria-label="Task" data-filter="suite">
+      <button type="button" role="tab" id="task-resume" aria-controls="task-panel" data-value="resume" aria-selected="true" tabindex="0">Resume</button>
+      <button type="button" role="tab" id="task-discovery" aria-controls="task-panel" data-value="discovery" aria-selected="false" tabindex="-1">Find code</button>
+      <button type="button" role="tab" id="task-coding" aria-controls="task-panel" data-value="coding" aria-selected="false" tabindex="-1">Fix a bug</button>
+      <button type="button" role="tab" id="task-relay" aria-controls="task-panel" data-value="relay" aria-selected="false" tabindex="-1">Hand over</button>
     </div>
     <p class="task-says" id="task-says"></p>
-    <div class="seg models" role="group" aria-label="Model" data-filter="model"></div>
-    <p class="fine">Under each model: tokens read with engram, against its own runs without it. Models marked 1.5 are from the round before.</p>
   </div>
 
-  <div class="answer" aria-live="polite" aria-atomic="true">
-    <h3 id="answer-title"></h3>
-    <dl class="facts" id="facts"></dl>
-  </div>
+  <div role="tabpanel" id="task-panel" aria-labelledby="task-resume">
+    <div class="glance">
+      <h3>Every model on this task</h3>
+      <p class="fine">Tokens read with engram against that model's own runs without it, and how many runs passed. A bar to the left read less, one to the right read more. Pick a model to see it in detail. Models marked 1.5 are from the round before.</p>
+      <div class="models" role="tablist" aria-label="Model" data-filter="model"></div>
+    </div>
 
-  <div class="duo" id="charts">
-    <figure class="panel">
-      <figcaption><h3>Tokens read</h3><span id="unit-tokens"></span></figcaption>
-      <div class="tapes" id="tapes"></div>
-    </figure>
-    <figure class="panel">
-      <figcaption><h3>Time taken</h3><span id="unit-time"></span></figcaption>
-      <div class="tapes" id="tapes-time"></div>
-    </figure>
+    <div role="tabpanel" id="model-panel" class="focus" tabindex="0" aria-labelledby="model-glm">
+      <div class="pick" aria-live="polite" aria-atomic="true">
+        <h3 id="answer-title"></h3>
+        <p class="takeaway" id="takeaway"></p>
+        <p class="handoff-note" id="aside"></p>
+        <dl class="facts" id="facts"></dl>
+      </div>
+      <ul class="legend" id="legend" aria-label="The setups compared"></ul>
+      <figure class="bench-chart" aria-label="Tokens read and time taken by each setup">
+        <div id="charts"></div>
+        <figcaption class="fine">A shorter bar is better. The line marks the baseline, 100%; a bar that crosses it did worse, and the part past the line shows how much. Each number is a median, failed runs included.</figcaption>
+      </figure>
+    </div>
+    <details>
+      <summary>Every model on this task, as a table</summary>
+      <div class="scroll"><table id="points"></table></div>
+    </details>
   </div>
-  <p class="fine">Fewer squares is better. Each number is a median, failed runs included.</p>
-  <details>
-    <summary>Every model on this task, as a table</summary>
-    <div class="scroll"><table id="points"></table></div>
-  </details>
 
   <div class="sub">
     <h3>Each release read less</h3>
