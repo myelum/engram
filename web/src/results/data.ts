@@ -12,23 +12,22 @@ import {
 /** The task and model the benchmark panels show. */
 export type View = { suite: SuiteId; model: string };
 
-/** A compared setup and its colour token. */
-export type Arm = { readonly id: ArmId; readonly color: string };
+/** A compared setup. */
+export type Arm = { readonly id: ArmId };
 
-/** Newest engram first; the order of the squares and the table. */
+/** Newest engram first; the order of the bars and the table. */
 export const ARMS: readonly Arm[] = [
-  { id: "engram", color: "--mark-us" },
-  { id: "previous", color: "--mark-prev" },
-  { id: "older", color: "--mark-prev" },
-  { id: "handoff", color: "--soft" },
-  { id: "scratch", color: "--mark-ctx" },
+  { id: "engram" },
+  { id: "previous" },
+  { id: "older" },
+  { id: "handoff" },
+  { id: "scratch" },
 ];
 
-/** The baseline's names: as a setup, after "than", as a single run and after "its". */
+/** The baseline's names: as a setup, after "than", and after "its". */
 type Baseline = {
   readonly arm: string;
   readonly than: string;
-  readonly run: string;
   readonly own: string;
 };
 
@@ -38,8 +37,8 @@ type Baseline = {
  */
 export function baseline(suite: SuiteId): Baseline {
   return suite === "relay"
-    ? { arm: "Notes file", than: "with a notes file", run: "the notes-file run", own: "notes file" }
-    : { arm: "From scratch", than: "from scratch", run: "a fresh start", own: "fresh start" };
+    ? { arm: "Notes file", than: "with a notes file", own: "notes file" }
+    : { arm: "From scratch", than: "from scratch", own: "fresh start" };
 }
 
 /** A setup's name on a task, for a model whose newest engram is `version`. */

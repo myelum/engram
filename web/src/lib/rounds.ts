@@ -110,7 +110,7 @@ export const NO_TRAP_FOLLOWED: boolean =
   TRAPS16.length > 0 && TRAPS16.every(([, , , followed]) => followed === 0);
 
 function median(values: readonly number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
+  const sorted = values.toSorted((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   const high = sorted[mid] ?? 0;
   return sorted.length % 2 ? high : ((sorted[mid - 1] ?? high) + high) / 2;
