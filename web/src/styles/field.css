@@ -1,249 +1,151 @@
-/* In the field: four measured figures, then the projection, labelled as one at every step. */
+/* In the field: briefing coverage per harness and how claims ended. Counted, not compared. */
 
-.field-body {
-  margin-block-start: 40px;
-}
-.field-tag {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-  color: var(--muted);
-  font-size: 0.86rem;
-}
-.field-tag b {
-  padding: 3px 8px;
-  background: var(--text);
-  color: var(--bg);
-  font: 700 0.72rem / 1.2 var(--mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-.field-figs {
+.fd-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 0;
-  margin-block-start: 18px;
-  border: 2px solid var(--text);
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  gap: 0 24px;
+  align-items: start;
 }
-.field-figs div {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 20px 18px;
-  border-inline-end: 2px solid var(--text);
-}
-.field-figs div:last-child {
-  border-inline-end: 0;
-}
-.field-figs dt {
-  order: 2;
-  color: var(--soft);
-  font-size: 0.88rem;
-  line-height: 1.35;
-}
-.field-figs dd {
-  order: 1;
-  margin: 0;
-  font: 850 clamp(2.2rem, 3.6vw, 3.2rem) / 1 var(--display);
-  font-stretch: 65%;
-}
-.field-figs dd.note {
-  order: 3;
-  color: var(--muted);
-  font: 400 0.8rem / 1.45 var(--sans);
-  font-stretch: 100%;
-}
-.field-figs div:nth-child(1) dd:not(.note) {
-  color: var(--accent);
+.fd-grid .rs-fig {
+  margin-block-start: 40px;
 }
 
-/* The projection: a hatched cobalt frame says "not measured" before a word is read. */
-.cf {
-  margin-block-start: 40px;
-  padding: clamp(18px, 3vw, 32px);
-  border: 2px dashed var(--cobalt);
+/* Coverage: one row a harness, the share as a bar, the count beside it. */
+.fd-cover {
+  display: grid;
+  gap: 16px;
+  margin-block-start: 20px;
+  padding: 0;
+  list-style: none;
 }
-.cf-tag b {
+.fd-row {
+  display: grid;
+  grid-template-columns: minmax(0, 13rem) minmax(0, 1fr) 6.5rem;
+  gap: 4px 16px;
+  align-items: center;
+}
+.fd-name {
+  display: grid;
+  font-weight: 650;
+  line-height: 1.25;
+}
+.fd-name small,
+.fd-val small {
+  color: var(--muted);
+  font: 400 0.74rem / 1.3 var(--mono);
+}
+.fd-track {
+  block-size: 16px;
+  background: var(--raised);
+}
+.fd-track i {
+  display: block;
+  inline-size: var(--w);
+  block-size: 100%;
   background: var(--cobalt);
-  color: var(--bg);
+  transform-origin: left;
 }
-.cf h3 {
-  margin-block-start: 14px;
-  font-size: clamp(1.4rem, 2.6vw, 2rem);
-  font-weight: 800;
-  font-stretch: 75%;
-  line-height: 1.05;
+.fd-val {
+  display: grid;
+  font: 850 1.9rem / 1 var(--display);
+  font-stretch: 65%;
+  font-variant-numeric: proportional-nums;
+  text-align: end;
 }
-.cf-key {
+
+/* Claims: one tall bar split by outcome, its number printed inside each part. */
+.fd-read {
+  margin-block-start: 8px;
+  color: var(--soft);
+  font-weight: 650;
+}
+.fd-bar {
+  display: flex;
+  gap: 2px;
+  block-size: 28px;
+  margin-block-start: 22px;
+}
+.fd-part {
+  display: flex;
+  align-items: center;
+  padding-inline: 8px;
+  border-radius: 4px;
+  font: 700 0.82rem / 1 var(--mono);
+  transform-origin: left;
+}
+.fd-part[data-k="revoked"],
+.fd-key [data-k="revoked"]::before {
+  background: var(--grad-3);
+  color: #ffffff;
+}
+.fd-part[data-k="expired"],
+.fd-key [data-k="expired"]::before {
+  background: var(--grad-1);
+  color: #141414;
+}
+.fd-key [data-k="released"]::before {
+  border: 2px solid var(--edge);
+}
+.fd-key {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 22px;
-  margin-block-start: 14px;
+  gap: 6px 20px;
+  margin-block-start: 12px;
   padding: 0;
   list-style: none;
   color: var(--muted);
-  font-size: 0.84rem;
+  font-size: 0.86rem;
 }
-.cf-key li::before {
+.fd-key li::before {
   content: "";
   display: inline-block;
-  inline-size: 18px;
+  inline-size: 12px;
   block-size: 12px;
   margin-inline-end: 8px;
   vertical-align: -1px;
-  background: var(--seg);
 }
-[data-k="m"] {
-  --seg: var(--mark-us);
+.fd-key b {
+  color: var(--text);
 }
-[data-k="x"] {
-  --seg: repeating-linear-gradient(-45deg, var(--cobalt) 0 3px, transparent 3px 6px);
+.intro p b {
+  color: var(--text);
 }
-[data-k="r"] {
-  --seg: repeating-linear-gradient(-45deg, var(--muted) 0 2px, transparent 2px 6px);
-}
-.cf-case {
-  margin-block-start: 26px;
-}
-.cf-case figcaption {
-  display: grid;
-  gap: 2px;
-}
-.cf-case h4 {
-  font-size: 1.05rem;
-  font-weight: 750;
-}
-.cf-case figcaption span {
-  color: var(--muted);
-  font-size: 0.86rem;
-}
-.cf-row,
-.cf-axis {
-  display: grid;
-  grid-template-columns: minmax(120px, 200px) minmax(0, 1fr) minmax(90px, 130px);
-  gap: 16px;
-  align-items: center;
-}
-.cf-row {
-  margin-block-start: 10px;
-  font-size: 0.88rem;
-}
-.cf-name {
-  color: var(--soft);
-}
-.cf-row b {
-  font-weight: 700;
-  white-space: nowrap;
-}
-.cf-track {
-  position: relative;
-  block-size: 18px;
-  background: color-mix(in oklab, var(--line) 45%, transparent);
-}
-.cf-track i {
-  position: absolute;
-  inset-block: 0;
-  inset-inline-start: var(--from);
-  inline-size: var(--len);
-  background: var(--seg);
-  transform-origin: left;
-}
-.cf-track i[data-k="x"] {
-  background: repeating-linear-gradient(-45deg, var(--cobalt) 0 4px, transparent 4px 8px);
-  box-shadow: inset 0 0 0 1px var(--cobalt);
-}
-.cf-track i[data-k="r"] {
-  background: repeating-linear-gradient(-45deg, var(--muted) 0 2px, transparent 2px 7px);
-  box-shadow: inset 0 0 0 1px var(--muted);
-}
-.cf-extra {
-  margin-block-start: 10px;
-  color: var(--soft);
-  font-size: 0.9rem;
-}
-.cf-axis {
-  margin-block-start: 14px;
-  color: var(--muted);
-  font-size: 0.76rem;
-}
-.cf-axis > div:nth-child(2) {
-  position: relative;
-  block-size: 20px;
-  border-block-start: 1px solid var(--edge);
-}
-.cf-axis b {
-  position: absolute;
-  inset-block-start: 4px;
-  translate: -50%;
-  font-weight: 600;
-}
-.cf > .fine {
-  margin-block-start: 18px;
-  max-inline-size: 90ch;
+.fd-stamp {
+  margin-block-start: 16px;
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .cf[data-motion="wait"] .cf-track i {
+  .fd-grid[data-motion="wait"] .fd-track i,
+  .fd-grid[data-motion="wait"] .fd-part {
     scale: 0 1;
   }
-  .cf[data-motion="go"] .cf-track i {
-    animation: grow 0.9s var(--ease) both;
+  .fd-grid[data-motion="go"] .fd-track i {
+    animation: grow 0.8s var(--ease) calc(var(--i) * 0.12s) backwards;
   }
-  .cf[data-motion="go"] .cf-track i[data-k="x"] {
-    animation-delay: 0.6s;
-  }
-  .cf[data-motion="go"] .cf-track i[data-k="r"] {
-    animation-delay: 1.2s;
+  .fd-grid[data-motion="go"] .fd-part {
+    animation: grow 0.8s var(--ease) 0.2s backwards;
   }
 }
 
-@media (max-width: 900px) {
-  .field-figs {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .field-figs div:nth-child(2) {
-    border-inline-end: 0;
-  }
-  .field-figs div:nth-child(-n + 2) {
-    border-block-end: 2px solid var(--text);
+@media (max-width: 1020px) {
+  .fd-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 @media (max-width: 640px) {
-  .field-figs {
-    grid-template-columns: minmax(0, 1fr);
+  .fd-row {
+    grid-template-columns: minmax(0, 1fr) auto;
   }
-  .field-figs div {
-    border-inline-end: 0;
-    border-block-end: 2px solid var(--text);
-  }
-  .field-figs div:last-child {
-    border-block-end: 0;
-  }
-  .cf-row,
-  .cf-axis {
-    grid-template-columns: minmax(0, 1fr) 104px;
-    gap: 6px 10px;
-  }
-  .cf-row b {
-    font-size: 0.8rem;
-    white-space: normal;
-  }
-  .cf-name {
+  .fd-track {
     grid-column: 1 / -1;
-  }
-  .cf-axis span:first-child {
-    display: none;
+    grid-row: 2;
   }
 }
 @media (forced-colors: active) {
-  .cf-track i,
-  .cf-key li::before {
+  .fd-track i,
+  .fd-part {
     forced-color-adjust: none;
     background: CanvasText;
-  }
-  .cf-track i[data-k="x"],
-  .cf-track i[data-k="r"] {
-    background: LinkText;
+    color: Canvas;
   }
 }

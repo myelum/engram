@@ -1,0 +1,165 @@
+/* The win/loss grid: one cell per model and task, coloured by the change, words always text. */
+
+.hm-frame {
+  position: relative;
+  margin-block-start: 18px;
+  overflow-x: auto;
+}
+.hm {
+  display: grid;
+  min-inline-size: 600px;
+  gap: 2px;
+}
+.hm-row {
+  display: grid;
+  grid-template-columns: 4.6rem repeat(4, minmax(0, 1fr));
+  gap: 2px;
+}
+.hm-corner,
+.hm-task {
+  display: grid;
+  align-content: end;
+  padding: 0 8px 6px;
+  color: var(--muted);
+  font: 700 0.72rem / 1.2 var(--mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.hm-task {
+  color: var(--text);
+}
+.hm-task small {
+  color: var(--muted);
+  font-size: 0.64rem;
+  text-transform: none;
+}
+.hm-model,
+.hm-corner {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  background: var(--panel);
+}
+.hm-model {
+  display: grid;
+  align-items: center;
+  padding-inline: 8px;
+  font: 750 0.95rem / 1.1 var(--display);
+  font-stretch: 85%;
+}
+.hm-cell {
+  position: relative;
+  display: grid;
+  align-content: center;
+  gap: 2px;
+  min-block-size: 76px;
+  padding: 8px 10px;
+  background: var(--hm-0);
+  color: var(--text);
+}
+.hm-cell[data-bin="-3"] {
+  background: var(--hm-c3);
+}
+.hm-cell[data-bin="-2"] {
+  background: var(--hm-c2);
+}
+.hm-cell[data-bin="-1"] {
+  background: var(--hm-c1);
+}
+.hm-cell[data-bin="1"] {
+  background: var(--hm-w1);
+}
+.hm-cell[data-bin="2"] {
+  background: var(--hm-w2);
+}
+.hm-cell[data-bin="3"] {
+  background: var(--hm-w3);
+}
+.hm-cell[data-bin="low"] {
+  background: repeating-linear-gradient(135deg, var(--hm-0) 0 6px, var(--panel) 6px 9px);
+}
+.hm-cell[data-bin="none"] {
+  background: transparent;
+  color: var(--muted);
+}
+.hm-pct {
+  font: 800 clamp(1.25rem, 2.2vw, 1.6rem) / 1 var(--display);
+  font-stretch: 75%;
+  font-variant-numeric: proportional-nums;
+}
+.hm-pass {
+  font: 400 0.7rem / 1.2 var(--mono);
+  white-space: nowrap;
+}
+.hm-flag {
+  position: absolute;
+  inset: 6px 6px auto auto;
+  font: 700 0.62rem / 1 var(--mono);
+}
+.hm-key {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-block-start: 12px;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.hm-steps {
+  display: inline-flex;
+  gap: 2px;
+}
+.hm-steps i {
+  inline-size: 18px;
+  block-size: 12px;
+}
+.hm-steps i[data-bin="-3"] {
+  background: var(--hm-c3);
+}
+.hm-steps i[data-bin="-2"] {
+  background: var(--hm-c2);
+}
+.hm-steps i[data-bin="-1"] {
+  background: var(--hm-c1);
+}
+.hm-steps i[data-bin="0"] {
+  background: var(--hm-0);
+}
+.hm-steps i[data-bin="1"] {
+  background: var(--hm-w1);
+}
+.hm-steps i[data-bin="2"] {
+  background: var(--hm-w2);
+}
+.hm-steps i[data-bin="3"] {
+  background: var(--hm-w3);
+}
+.hm-keylow {
+  margin-inline-start: 12px;
+}
+.hm-keylow::before {
+  content: "";
+  display: inline-block;
+  inline-size: 18px;
+  block-size: 12px;
+  margin-inline-end: 6px;
+  vertical-align: -1px;
+  background: repeating-linear-gradient(135deg, var(--hm-0) 0 4px, var(--panel) 4px 6px);
+}
+.hm-more {
+  display: none;
+  color: var(--muted);
+  font: 400 0.74rem / 1.2 var(--mono);
+}
+
+@media (max-width: 640px) {
+  .hm-more {
+    display: block;
+    margin-block-start: 6px;
+  }
+}
+@media (forced-colors: active) {
+  .hm-cell {
+    border: 1px solid CanvasText;
+  }
+}

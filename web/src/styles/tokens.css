@@ -37,6 +37,23 @@
   --tex-ink: #f4eee2;
   --tex-hero: 0.12;
   --tex-chrome: 0.07;
+  /* Charts (validated with the dataviz palette script against --panel): the baseline in a
+     neutral, the written handoff in cobalt, engram releases as one ordinal amber ramp. */
+  --arm-base: #85868f;
+  --arm-handoff: #7d9de0;
+  --eng-14: #8b6400;
+  --eng-15: #a97a00;
+  --eng-16: #c79100;
+  /* Diverging: cobalt for fewer tokens, red for more, a grey middle; cells carry text. */
+  --cool: #729be6;
+  --warm: #e57669;
+  --hm-c3: #355da9;
+  --hm-c2: #2f497b;
+  --hm-c1: #2a3852;
+  --hm-0: #2a2b2e;
+  --hm-w1: #4f2e29;
+  --hm-w2: #73352e;
+  --hm-w3: #9d3d34;
 }
 
 @media (prefers-color-scheme: light) {
@@ -71,6 +88,20 @@
     --tex-ink: #141414;
     --tex-hero: 0.1;
     --tex-chrome: 0.06;
+    --arm-base: #8a8273;
+    --arm-handoff: #1f4e9e;
+    --eng-14: #e39287;
+    --eng-15: #cd6055;
+    --eng-16: #b8241a;
+    --cool: #1f4e9e;
+    --warm: #b8241a;
+    --hm-c3: #95b5ee;
+    --hm-c2: #b9cff6;
+    --hm-c1: #dae5f9;
+    --hm-0: #eae7e3;
+    --hm-w1: #f8deda;
+    --hm-w2: #f3c0b8;
+    --hm-w3: #e89e94;
   }
 }
 
@@ -105,6 +136,20 @@
   --tex-ink: #141414;
   --tex-hero: 0.1;
   --tex-chrome: 0.06;
+  --arm-base: #8a8273;
+  --arm-handoff: #1f4e9e;
+  --eng-14: #e39287;
+  --eng-15: #cd6055;
+  --eng-16: #b8241a;
+  --cool: #1f4e9e;
+  --warm: #b8241a;
+  --hm-c3: #95b5ee;
+  --hm-c2: #b9cff6;
+  --hm-c1: #dae5f9;
+  --hm-0: #eae7e3;
+  --hm-w1: #f8deda;
+  --hm-w2: #f3c0b8;
+  --hm-w3: #e89e94;
 }
 
 /* The board: dark in both themes, mustard for what changed. */

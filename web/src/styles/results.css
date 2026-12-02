@@ -1,11 +1,121 @@
-/* Results: the task switch, the earlier releases' bars and the speed figures. */
+/*
+ * Results: three headline tiles, the every-run strip plot, release bars and the win/loss grid.
+ * Marks wear the chart tokens; every word wears a text token. Motion plays once, on first view.
+ */
 
-.filters {
+/* Headline tiles: a poster numeral under a Bauhaus shape, the passes and the basis below. */
+.rs-tiles {
   display: grid;
-  gap: 14px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
   margin-block-start: 40px;
 }
-/* The task switch: four big square keys in one row; the picked one is filled. */
+.rs-tile {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  padding-block-start: 16px;
+  border-block-start: 3px solid var(--text);
+}
+.rs-tile::before {
+  content: "";
+  inline-size: 22px;
+  block-size: 22px;
+  margin-block-end: 6px;
+}
+.rs-tile[data-shape="c"]::before {
+  border-radius: 50%;
+  background: var(--grad-1);
+}
+.rs-tile[data-shape="s"]::before {
+  background: var(--grad-2);
+}
+.rs-tile[data-shape="t"]::before {
+  background: var(--cobalt);
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+.rs-task {
+  font: 700 0.78rem / 1 var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.rs-num {
+  font: 850 clamp(3.6rem, 8vw, 6.4rem) / 0.9 var(--display);
+  font-stretch: 62%;
+  font-variant-numeric: proportional-nums;
+  letter-spacing: -0.02em;
+}
+.rs-what {
+  color: var(--soft);
+  font-weight: 650;
+}
+.rs-passes {
+  margin-block-start: 6px;
+  color: var(--soft);
+  font-size: 0.92rem;
+}
+.rs-passes b {
+  color: var(--text);
+}
+.rs-basis {
+  color: var(--muted);
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+/* A chart: a framed figure, its title and a table switch on one line. */
+.rs-fig {
+  position: relative;
+  margin-block-start: 48px;
+  padding: clamp(16px, 2.4vw, 28px);
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.rs-head {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.rs-fig h3 {
+  font-size: clamp(1.4rem, 2.4vw, 1.9rem);
+  font-weight: 800;
+  font-stretch: 75%;
+  line-height: 1.05;
+}
+.rs-fig .fine {
+  margin-block-start: 6px;
+  max-inline-size: 62ch;
+}
+.rs-view {
+  flex: none;
+  min-inline-size: 72px;
+  min-block-size: 44px;
+  padding: 0 14px;
+  border: 2px solid var(--text);
+  background: transparent;
+  color: var(--text);
+  font: 700 0.8rem / 1 var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.rs-view:hover {
+  background: var(--raised);
+}
+.rs-view[aria-pressed="true"] {
+  background: var(--text);
+  color: var(--bg);
+}
+
+/* Filters: the task keys and the model menu, in one row above the plot they scope. */
+.rs-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px 20px;
+  align-items: end;
+  margin-block: 20px 8px;
+}
 .seg {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -13,13 +123,13 @@
 }
 .seg button {
   position: relative;
-  min-block-size: 56px;
+  min-block-size: 52px;
   padding: 0 12px;
   border: 0;
   border-inline-end: 2px solid var(--text);
   background: transparent;
   color: var(--text);
-  font: 750 clamp(0.95rem, 1.6vw, 1.15rem) / 1.1 var(--display);
+  font: 750 clamp(0.95rem, 1.6vw, 1.1rem) / 1.1 var(--display);
   font-stretch: 85%;
   cursor: pointer;
   transition:
@@ -46,114 +156,334 @@
 .seg button:focus-visible {
   outline-offset: -5px;
 }
-.task-says {
-  max-inline-size: 70ch;
-  color: var(--soft);
-}
-
-.progress {
+.rs-model {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 20px;
-  margin-block-start: 24px;
+  gap: 4px;
+  color: var(--muted);
+  font: 700 0.72rem / 1 var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
-.panel {
-  padding: 18px;
-  border: 1px solid var(--line);
+.rs-model select {
+  min-block-size: 52px;
+  min-inline-size: 13rem;
+  padding: 0 12px;
+  border: 2px solid var(--text);
+  border-radius: 0;
   background: var(--panel);
-}
-.panel figcaption {
-  display: grid;
-  gap: 2px;
-  margin-block-end: 14px;
-}
-.panel figcaption h3 {
-  font-size: 1.1rem;
-  font-weight: 800;
-  font-stretch: 85%;
-}
-.panel figcaption span {
-  color: var(--muted);
-  font-size: 0.82rem;
-}
-.bars {
-  display: grid;
-  gap: 8px;
-  padding: 0;
-  list-style: none;
-}
-.bars li {
-  display: grid;
-  grid-template-columns: 88px minmax(0, 1fr) 46px;
-  gap: 8px;
-  align-items: center;
-  color: var(--muted);
-  font-size: 0.8rem;
-}
-.bars div {
-  block-size: 14px;
-}
-.bars i {
-  display: block;
-  block-size: 100%;
-  background: var(--mark-ctx);
-  transform-origin: left;
-}
-.bars b {
   color: var(--text);
-  font-weight: 650;
-  text-align: end;
-}
-.bars .prior i {
-  background: color-mix(in oklab, var(--mark-us) 55%, var(--panel));
-}
-.bars .latest i {
-  background: var(--mark-us);
-}
-.bars .latest span {
-  color: var(--text);
-  font-weight: 700;
-}
-.bars .gap {
-  margin-block-start: 8px;
-  padding-block-start: 8px;
-  border-block-start: 1px dashed var(--line);
+  font: 650 1rem / 1 var(--sans);
+  letter-spacing: 0;
+  text-transform: none;
 }
 
-/* Speed: three numerals, set like the hero figures but smaller. */
-.speed {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 20px;
-  margin-block: 20px 12px;
+/* The plots: SVG sized from the frame's own width, words in text tokens. */
+.rs-plot {
+  position: relative;
+  margin-block-start: 12px;
 }
-.speed div {
-  display: flex;
-  flex-direction: column-reverse;
-  justify-content: flex-end;
-  gap: 6px;
-  padding-block-start: 14px;
-  border-block-start: 3px solid var(--text);
+.rs-plot svg {
+  display: block;
+  overflow: visible;
 }
-.speed dd {
-  margin: 0;
-  font: 850 clamp(2.6rem, 5vw, 4.2rem) / 0.95 var(--display);
-  font-stretch: 62%;
+.rs-plot:focus-visible {
+  outline-offset: 6px;
 }
-.speed dd small {
-  margin-inline-start: 4px;
-  color: var(--accent);
-  font-size: 0.42em;
-  font-stretch: 100%;
+.rs-grid {
+  stroke: var(--line);
+  stroke-width: 1;
 }
-.speed dt {
+.rs-tick,
+.rs-colhead {
+  fill: var(--muted);
+  font: 400 11px var(--mono);
+}
+.rs-colhead {
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.rs-row {
+  --arm: var(--arm-base);
+}
+.rs-row[data-arm="handoff"] {
+  --arm: var(--arm-handoff);
+}
+.rs-row[data-arm="engram-1.4.0"] {
+  --arm: var(--eng-14);
+}
+.rs-row[data-arm="engram-1.5.0"] {
+  --arm: var(--eng-15);
+}
+.rs-row[data-arm="engram-1.6.0"] {
+  --arm: var(--eng-16);
+}
+.rs-base {
+  stroke: var(--line);
+}
+.rs-sw {
+  fill: var(--arm);
+}
+.rs-name {
+  fill: var(--soft);
+  font: 650 13px var(--sans);
+}
+.rs-us .rs-name {
+  fill: var(--text);
+  font-weight: 800;
+}
+.rs-row .rs-pass {
+  fill: var(--text);
+  font: 700 12px var(--mono);
+}
+.rs-dot {
+  fill: var(--arm);
+  stroke: var(--panel);
+  stroke-width: 2;
+  transition: opacity 0.3s ease;
+}
+.rs-dot.rs-miss {
+  fill: var(--panel);
+  stroke: var(--arm);
+}
+.rs-dot.rs-dim {
+  opacity: 0.12;
+}
+.rs-med {
+  transition: transform 0.45s var(--ease);
+}
+.rs-med line {
+  stroke: var(--text);
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+.rs-med text {
+  fill: var(--text);
+  font: 700 12px var(--mono);
+  paint-order: stroke;
+  stroke: var(--panel);
+  stroke-width: 4;
+}
+.rs-hi {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 2;
+  pointer-events: none;
+}
+.rs-note {
+  margin-block-start: 8px;
+  padding-inline-start: 12px;
+  border-inline-start: 4px solid var(--red);
   color: var(--soft);
   font-size: 0.9rem;
 }
 
-@media (max-width: 860px) {
-  .progress {
+/* The key: drawn glyphs for passed, failed and the median, then a hint. */
+.rs-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  margin-block-start: 14px;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+.rs-key li::before {
+  content: "";
+  display: inline-block;
+  inline-size: 10px;
+  block-size: 10px;
+  margin-inline-end: 8px;
+  vertical-align: -1px;
+}
+.rs-key .k-pass::before {
+  border-radius: 50%;
+  background: var(--soft);
+}
+.rs-key .k-fail::before {
+  border: 2px solid var(--soft);
+  border-radius: 50%;
+}
+.rs-key .k-med::before {
+  inline-size: 3px;
+  block-size: 16px;
+  vertical-align: -4px;
+  background: var(--text);
+}
+.rs-key .k-dim {
+  margin-inline-start: auto;
+}
+.rs-key .k-dim::before {
+  content: none;
+}
+
+/* The tooltip: the value leads, the details follow; it never takes the pointer. */
+.rs-tip {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--edge);
+  background: var(--bg);
+  color: var(--soft);
+  font-size: 0.8rem;
+  line-height: 1.35;
+  white-space: nowrap;
+  pointer-events: none;
+  translate: -50% -100%;
+  box-shadow: 3px 3px 0 var(--text);
+}
+.rs-tip[hidden] {
+  display: none;
+}
+.rs-tip b {
+  color: var(--text);
+  font: 700 0.95rem / 1.2 var(--mono);
+}
+
+/* Release bars and the win/loss grid share a row on a wide screen. */
+.rs-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
+  gap: 0 24px;
+  align-items: start;
+}
+.rv {
+  position: relative;
+}
+.rv-task {
+  fill: var(--text);
+  paint-order: stroke;
+  stroke: var(--panel);
+  stroke-width: 6px;
+  font: 800 15px var(--display);
+  font-stretch: 85%;
+}
+.rv-base {
+  fill: var(--muted);
+  stroke-width: 6px;
+  font: 400 11px var(--mono);
+}
+.rv-rel {
+  fill: var(--soft);
+  font: 400 12px var(--mono);
+}
+.rv-bar path {
+  fill: var(--cool);
+  transform-box: fill-box;
+  transform-origin: right;
+}
+.rv-bar[data-sign="more"] path {
+  fill: var(--warm);
+  transform-origin: left;
+}
+.rv-val {
+  fill: var(--text);
+  font: 700 12px var(--mono);
+}
+.rv-zero {
+  stroke: var(--text);
+  stroke-width: 1.5;
+}
+
+.rs-loss {
+  margin-block-start: 14px;
+  padding-inline-start: 12px;
+  border-inline-start: 4px solid var(--red);
+  color: var(--soft);
+  font-size: 0.9rem;
+}
+
+/* Table views: the switch hides one view; `hidden` must beat each part's own display. */
+[data-view][hidden] {
+  display: none;
+}
+.rs-table caption {
+  padding-block: 12px 8px;
+  color: var(--muted);
+  font-size: 0.84rem;
+  text-align: start;
+}
+.rs-table th[scope="row"] {
+  color: var(--text);
+  font: 600 0.88rem / 1.3 var(--sans);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* Arrival: runs fall into place left to right, bars grow from zero; once, never on reduce. */
+@keyframes rs-drop {
+  from {
+    opacity: 0;
+    translate: 0 -18px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-motion="wait"] .rs-dot,
+  [data-motion="wait"] .rs-med {
+    opacity: 0;
+  }
+  [data-motion="go"] .rs-dot {
+    animation: rs-drop 0.42s var(--ease) var(--d) backwards;
+  }
+  [data-motion="go"] .rs-med {
+    animation: fade 0.3s ease 0.6s backwards;
+  }
+  [data-motion="wait"] .rv-bar path {
+    scale: 0 1;
+  }
+  [data-motion="go"] .rv-bar path {
+    animation: grow 0.6s var(--ease) calc(var(--i) * 0.1s) backwards;
+  }
+  [data-motion="wait"] .rv-val {
+    opacity: 0;
+  }
+  [data-motion="go"] .rv-val {
+    animation: fade 0.3s ease-out calc(var(--i) * 0.1s + 0.45s) backwards;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rs-med,
+  .rs-dot {
+    transition: none;
+  }
+}
+
+@media (max-width: 1020px) {
+  .rs-pair {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 760px) {
+  .rs-tiles {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .rs-tile {
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 16px;
+    padding-block: 14px;
+  }
+  .rs-tile::before {
+    display: none;
+  }
+  .rs-tile > * {
+    grid-column: 2;
+  }
+  .rs-tile > .rs-num {
+    grid-column: 1;
+    grid-row: 1 / span 4;
+    font-size: 4rem;
+  }
+  .rs-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rs-model select {
+    inline-size: 100%;
+  }
+  .rs-key .k-dim {
+    margin-inline-start: 0;
   }
 }
 @media (max-width: 640px) {
@@ -166,18 +496,15 @@
   .seg button:nth-child(-n + 2) {
     border-block-end: 2px solid var(--text);
   }
-  .speed {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0;
+}
+@media (forced-colors: active) {
+  .rs-dot,
+  .rs-sw,
+  .rv-bar path {
+    fill: CanvasText;
   }
-  .speed div {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: center;
-    gap: 16px;
-    padding-block: 12px;
-  }
-  .speed dd {
-    grid-row: 1;
+  .rs-dot.rs-miss {
+    fill: Canvas;
+    stroke: CanvasText;
   }
 }
