@@ -167,10 +167,13 @@
 .editor .s {
   color: var(--ok);
 }
+/* A light tint keeps the line's tokens at AA; the bar on the left carries the mark. */
 .editor mark {
-  background: color-mix(in oklab, var(--accent) 30%, transparent);
+  background: color-mix(in oklab, var(--accent) 12%, transparent);
   color: inherit;
-  box-shadow: -16px 0 0 color-mix(in oklab, var(--accent) 30%, transparent);
+  box-shadow:
+    -16px 0 0 color-mix(in oklab, var(--accent) 12%, transparent),
+    -16px 0 0 -13px var(--accent);
 }
 
 .says {
