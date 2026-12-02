@@ -47,7 +47,7 @@ to the new hash. That is the product in one gesture: memory that says when it st
   from zero once. Picking a model slides each median tick to that model's median.
 - A mustard reading line under the header follows the scroll (scroll-driven, where supported).
 - `prefers-reduced-motion`: everything is drawn at once and the demo waits for the reader. Print
-  draws every chart in full (`motion.css`). A block plays on its first visible pixel, never later.
+  draws every chart in full (`motion.css`, a `beforeprint` handler, and `print.test.ts` guards the specificity). A block plays on its first visible pixel, never later, and never goes from drawn to empty: a block already on screen when it is first reported plays without being emptied.
 - No full-screen colour change is ever animated. A flap is one small tile.
 
 ## Data
@@ -58,7 +58,7 @@ to the new hash. That is the product in one gesture: memory that says when it st
 - Only the 1.6 round is shown: engram 1.4.0, 1.5.0 and 1.6.0 on the same models, tasks and harness.
   Trap runs and cells of one run (Hy4's hand-over) stay off the charts; the table names them.
 - Numbers written into `index.html` are checked against the data by `page.test.ts`; the briefing
-  times come from `lib/heat-model.ts`. Tiles, captions, the loss line and the significance note (`gapsLine`) are written from the data.
+  times come from `lib/heat-model.ts`. Tiles, captions, the loss line and the significance note (`gapsLine`) are written from the data; the note's no-script copy in `index.html` is held equal to `gapsLine()` by `page.test.ts`.
 - Rounds never mix: each model is compared only with its own runs, in its own round.
 - A task's baseline is a fresh start; for Hand over it is the notes file the first agent leaves.
 - Medians include failed and timed-out runs. A round that is still running says how far it is.
@@ -73,6 +73,7 @@ to the new hash. That is the product in one gesture: memory that says when it st
   The chart tokens in `styles/tokens.css` pass the dataviz palette validator in both themes.
 - Failed runs are hollow, a one-run cell is hatched, a significant gap says p<.05: never colour alone.
 - Words always wear text tokens. Every chart has a table view and states its values as text.
+- Each chart is one tab stop (roving tabindex, `results/rove.ts`): the win/loss grid is a `grid` with arrows in 2D, the release bars a list with Up and Down; Home and End jump, Escape hides the tip.
 
 ## Code
 

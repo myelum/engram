@@ -5,6 +5,7 @@
 
 import { label, monoWidth, svg, tipMark } from "./draw.ts";
 import { suiteLabel } from "./labels.ts";
+import { setStop } from "./rove.ts";
 import { linearScale, linearTicks } from "./scale.ts";
 import { pct, progression, totalOf } from "./stats.ts";
 import type { SuiteId } from "./types.ts";
@@ -97,7 +98,13 @@ export function drawReleases(frame: HTMLElement, width: number): void {
   const x = linearScale(lo, hi, left + pad, width - pad);
   const rows = changes.length;
   const height = groups.length * (HEAD + GAP) + rows * ROW + 24;
-  const root = svg("svg", { width, height, viewBox: `0 0 ${width} ${height}`, role: "group" });
+  const root = svg("svg", {
+    width,
+    height,
+    viewBox: `0 0 ${width} ${height}`,
+    role: "group",
+    "data-cols": 1,
+  });
   root.setAttribute("aria-label", summary());
   const bottom = height - 24;
   const ticks = linearTicks(lo, hi, width >= 560 ? 6 : 3);
@@ -110,6 +117,9 @@ export function drawReleases(frame: HTMLElement, width: number): void {
   }
   let top = 0;
   for (const { suite } of groups) top += drawGroup(root, suite, top, x, ticks) + GAP;
+  const bars = (node: Element) => [...node.querySelectorAll<SVGElement>("[data-tip]")];
+  const kept = bars(frame).findIndex((bar) => bar.getAttribute("tabindex") === "0");
+  setStop(bars(root), Math.max(0, kept));
   frame.querySelector("svg")?.remove();
   frame.prepend(root);
 }
