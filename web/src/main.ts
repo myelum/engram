@@ -9,6 +9,7 @@ import "./styles/hero.css";
 import "./styles/sections.css";
 import "./styles/results.css";
 import "./styles/compare.css";
+import "./styles/field.css";
 import "./styles/closing.css";
 import "./styles/motion.css";
 import "./styles/responsive.css";

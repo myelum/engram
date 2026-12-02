@@ -259,7 +259,7 @@ describe("the measurements switchers", () => {
     const tasks = results.match(/<button[^>]*role="tab"[^>]*id="task-[a-z]+"[^>]*>/g) ?? [];
     expect(tasks).toHaveLength(4);
     for (const tab of tasks) expect(tab).toContain('aria-controls="task-panel"');
-    expect(glance).toContain('role="tab" id="model-${model.key}" aria-controls="model-panel"');
+    expect(glance).toMatch(/role="tab" id="model-\$\{model\.key\}" aria-controls="model-panel"/);
   });
 
   it("keeps the setup swatch on the benchmark legend, not the trust shelf", () => {
@@ -291,7 +291,7 @@ describe("the field telemetry band", () => {
   });
 
   it("keeps the field numbers out of the controlled results", () => {
-    for (const figure of ["1,316", "16 of 53", "324 "]) {
+    for (const figure of ["1,316", "16 of 53", "342 "]) {
       expect(field).toContain(figure);
       expect(results).not.toContain(figure);
     }
@@ -303,6 +303,81 @@ describe("the field telemetry band", () => {
     expect(field).toContain("There was no run without engram");
     expect(field).toContain("It is no savings claim");
     expect(field).toContain("--release-claim");
+  });
+
+  it("shows the measured sprint scale as four figures", () => {
+    const figs = field.match(/<dl class="field-figs field-kpis">[\s\S]*?<\/dl>/)?.[0] ?? "";
+    for (const figure of ["2.70B", "0.023%", "40 / 0", "<dd>38</dd>"])
+      expect(figs).toContain(figure);
+    expect(figs.match(/<dd>/g)).toHaveLength(4);
+    for (const detail of [
+      "342 agent runs",
+      "573K tokens",
+      "210 engram-touched runs",
+      "105 unrated",
+    ])
+      expect(figs).toContain(detail);
+    expect(field).not.toContain("324");
+  });
+
+  it("labels the counterfactual a projection, never a measured control run", () => {
+    const cf = field.match(/<div class="cf">[\s\S]*?<\/p>\s*<\/div>/)?.[0] ?? "";
+    expect(cf).toContain("PROJECTION FROM CONTROLLED BENCHMARK (-37% TO -42%) · NOT A CONTROL RUN");
+    expect(cf).toContain("Estimated cost without engram (projected, not measured)");
+    expect(cf).toContain("measured ÷ (1 − s)");
+    expect(cf).toContain("37% (fixing a bug) to 42% (resuming a task)");
+    for (const range of ["+360M – +440M", "$160 – $200", "+1.46B – +1.80B", "$690 – $850"])
+      expect(cf).toContain(range);
+    expect(cf).not.toMatch(/\bsaved\b|\bwe saved\b|actually cost/i);
+  });
+
+  it("keeps the projected bars on one scale and each bar named for screen readers", () => {
+    const tracks = field.match(/<div class="cf-track"[^>]*>/g) ?? [];
+    expect(tracks).toHaveLength(4);
+    for (const track of tracks)
+      expect(track).toMatch(/role="img" aria-label="[^"]+scale 0 to 4\.3 billion"/);
+    const widths = [...field.matchAll(/--from:([\d.]+)%;--len:([\d.]+)%/g)].map(
+      ([, from, len]) => Number(from) + Number(len),
+    );
+    expect(Math.max(...widths)).toBeLessThanOrEqual(100);
+  });
+
+  it("draws every bar and tick in exact proportion to the 4.3B scale", () => {
+    const pct = (millions: number) => (millions / 4300) * 100;
+    type Seg = { from: number; len: number };
+    const tracks: Seg[][] = [...field.matchAll(/<div class="cf-track"[^>]*>(.*?)<\/div>/g)].map(
+      (track) =>
+        [...(track[1] ?? "").matchAll(/--from:([\d.]+)%;--len:([\d.]+)%/g)].map((seg) => ({
+          from: Number(seg[1]),
+          len: Number(seg[2]),
+        })),
+    );
+    const cases = [
+      { measured: 610, low: 610 / 0.63, high: 610 / 0.58 },
+      { measured: 2480, low: 2480 / 0.63, high: 2480 / 0.58 },
+    ];
+    cases.forEach(({ measured, low, high }, i) => {
+      const [m] = tracks[i * 2] ?? [];
+      const [, x, r] = tracks[i * 2 + 1] ?? [];
+      expect(tracks[i * 2]).toHaveLength(1);
+      expect(m?.from).toBe(0);
+      expect(m?.len).toBeCloseTo(pct(measured), 1);
+      expect(x?.from).toBeCloseTo(pct(measured), 1);
+      expect((x?.from ?? 0) + (x?.len ?? 0)).toBeCloseTo(pct(low), 1);
+      expect(r?.from).toBeCloseTo(pct(low), 1);
+      expect((r?.from ?? 0) + (r?.len ?? 0)).toBeCloseTo(pct(high), 1);
+    });
+    const ticks = [...field.matchAll(/left:([\d.]+)%">(\d)B/g)];
+    expect(ticks).toHaveLength(4);
+    for (const tick of ticks) expect(Number(tick[1])).toBeCloseTo(pct(Number(tick[2]) * 1000), 1);
+  });
+
+  it("repeats the measured overhead and the projection's limits", () => {
+    expect(field).toContain("0.023%");
+    expect(field).toContain("no parallel un-instrumented control run");
+    expect(field).toContain("a projection from the controlled 1.6.0 medians, not a subtraction");
+    expect(field).toContain("Hy4, read 60% more tokens");
+    expect(field).toContain("short one-shot subagents");
   });
 
   it("is not counted up on view, so its thousands separator survives", () => {
