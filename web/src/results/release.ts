@@ -3,6 +3,7 @@
  * task's baseline, as bars around zero. Left of zero read less. One round, so one harness.
  */
 
+import { settle } from "../motion.ts";
 import { label, monoWidth, svg, tipMark } from "./draw.ts";
 import { suiteLabel } from "./labels.ts";
 import { setStop } from "./rove.ts";
@@ -89,6 +90,7 @@ function drawGroup(
 
 /** Draws the release bars at `width` into `frame`. */
 export function drawReleases(frame: HTMLElement, width: number): void {
+  settle(frame);
   const groups = progression(RELEASE_ORDER);
   const changes = groups.flatMap((g) => g.steps.map((s) => s.change));
   const left = width >= 560 ? 104 : 56;
@@ -118,10 +120,15 @@ export function drawReleases(frame: HTMLElement, width: number): void {
   let top = 0;
   for (const { suite } of groups) top += drawGroup(root, suite, top, x, ticks) + GAP;
   const bars = (node: Element) => [...node.querySelectorAll<SVGElement>("[data-tip]")];
-  const kept = bars(frame).findIndex((bar) => bar.getAttribute("tabindex") === "0");
-  setStop(bars(root), Math.max(0, kept));
+  const old = bars(frame);
+  const held = old.indexOf(document.activeElement as SVGElement);
+  const kept = old.findIndex((bar) => bar.getAttribute("tabindex") === "0");
+  const next = bars(root);
+  setStop(next, Math.max(0, held, kept));
   frame.querySelector("svg")?.remove();
   frame.prepend(root);
+  // A redraw replaces the bars: give focus back to the one that had it.
+  if (held >= 0) next[held]?.focus({ preventScroll: true });
 }
 
 /** The chart in one sentence per task, for screen readers. */

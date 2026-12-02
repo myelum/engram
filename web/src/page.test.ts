@@ -7,7 +7,7 @@ import { REPO_URL } from "./lib/content.ts";
 import { computeHeatAtDay, HEAT_FLOOR } from "./lib/heat-model.ts";
 import { CELLS, FIELD } from "./results/bench.generated.ts";
 import { MODELS, NEWEST } from "./results/labels.ts";
-import { gapsLine, totalOf } from "./results/stats.ts";
+import { gapsLine, lossLine, totalOf } from "./results/stats.ts";
 import type { ArmId, Cell, SuiteId } from "./results/types.ts";
 
 const page = await Bun.file(new URL("../index.html", import.meta.url)).text();
@@ -176,6 +176,12 @@ describe("the results section", () => {
     const written = results.match(/<li id="method-gaps">([^<]*)<\/li>/)?.[1] ?? "";
     expect(written.replaceAll("&lt;", "<").replaceAll("&amp;", "&")).toBe(gapsLine());
     expect(sectionScript).toContain('byId("method-gaps").textContent = gapsLine()');
+  });
+
+  it("keeps the no-script loss line equal to the one written from the data", () => {
+    const written = results.match(/<p class="rs-loss" id="loss-line">([^<]*)<\/p>/)?.[1] ?? "";
+    expect(written.replaceAll("&lt;", "<").replaceAll("&amp;", "&")).toBe(lossLine(3));
+    expect(sectionScript).toContain('byId("loss-line").textContent = lossLine(3)');
   });
 
   it("keeps the method and its limits one click away, in five lines at most", () => {

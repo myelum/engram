@@ -12,6 +12,7 @@ const media = { matches: false };
 /** Installs a fake window whose observers are recorded, and loads motion.ts against it. */
 async function setup(reduce = false) {
   const watches: Watch[] = [];
+  const timers: (() => void)[] = [];
   class FakeObserver {
     private readonly watch: Watch;
     constructor(callback: (entries: Seen[]) => void, init: IntersectionObserverInit = {}) {
@@ -31,6 +32,7 @@ async function setup(reduce = false) {
   const win = {
     matchMedia: () => media,
     innerHeight: 800,
+    setTimeout: (run: () => void) => timers.push(run),
     IntersectionObserver: FakeObserver,
   };
   g.window = win;
@@ -38,7 +40,7 @@ async function setup(reduce = false) {
   const { onFirstView } = await import("./motion.ts");
   const place = { top: 2000, bottom: 2400 };
   const below = { getBoundingClientRect: () => place } as Element;
-  return { onFirstView, watches, below, place };
+  return { onFirstView, watches, below, place, timers };
 }
 
 afterEach(() => {
@@ -131,5 +133,42 @@ describe("drawAllForPrint", () => {
     drawAllForPrint(root as unknown as ParentNode);
     expect(waiting.dataset.motion).toBe("go");
     expect([going.dataset.motion, done.dataset.motion]).toEqual(["go", "done"]);
+  });
+});
+
+type Frame = HTMLElement & { dataset: { motion?: string } };
+const frameAt = (top: number): Frame =>
+  ({ dataset: {}, getBoundingClientRect: () => ({ top, bottom: top + 300 }) }) as unknown as Frame;
+
+describe("growOnView and settle", () => {
+  it("plays once and settles to done, so a redraw never replays the animation", async () => {
+    const { timers } = await setup();
+    const { growOnView, settle } = await import("./motion.ts");
+    const frame = frameAt(100);
+    growOnView(frame, 2000);
+    expect(frame.dataset.motion).toBe("go");
+    expect(timers).toHaveLength(1);
+    timers[0]?.();
+    expect(frame.dataset.motion).toBe("done");
+    settle(frame);
+    expect(frame.dataset.motion).toBe("done");
+  });
+
+  it("ends a play that a redraw interrupts, instead of regrowing the new marks", async () => {
+    await setup();
+    const { settle } = await import("./motion.ts");
+    const frame = frameAt(100);
+    frame.dataset.motion = "go";
+    settle(frame);
+    expect(frame.dataset.motion).toBe("done");
+  });
+
+  it("leaves a waiting frame waiting, so it still plays when seen", async () => {
+    await setup();
+    const { settle } = await import("./motion.ts");
+    const frame = frameAt(100);
+    frame.dataset.motion = "wait";
+    settle(frame);
+    expect(frame.dataset.motion).toBe("wait");
   });
 });
