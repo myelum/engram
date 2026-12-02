@@ -1,5 +1,6 @@
 /*
- * Results: three headline tiles, the every-run strip plot, release bars and the win/loss grid.
+ * Results: the headline tiles and what every chart shares: frame, filters, tooltip, tables.
+ * The strip plot is in strip.css; release bars and the win/loss grid are in heat.css.
  * Marks wear the chart tokens; every word wears a text token. Motion plays once, on first view.
  */
 
@@ -202,120 +203,6 @@
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
-.rs-row {
-  --arm: var(--arm-base);
-}
-.rs-row[data-arm="handoff"] {
-  --arm: var(--arm-handoff);
-}
-.rs-row[data-arm="engram-1.4.0"] {
-  --arm: var(--eng-14);
-}
-.rs-row[data-arm="engram-1.5.0"] {
-  --arm: var(--eng-15);
-}
-.rs-row[data-arm="engram-1.6.0"] {
-  --arm: var(--eng-16);
-}
-.rs-base {
-  stroke: var(--line);
-}
-.rs-sw {
-  fill: var(--arm);
-}
-.rs-name {
-  fill: var(--soft);
-  font: 650 13px var(--sans);
-}
-.rs-us .rs-name {
-  fill: var(--text);
-  font-weight: 800;
-}
-.rs-row .rs-pass {
-  fill: var(--text);
-  font: 700 12px var(--mono);
-}
-.rs-dot {
-  fill: var(--arm);
-  stroke: var(--panel);
-  stroke-width: 2;
-  transition: opacity 0.3s ease;
-}
-.rs-dot.rs-miss {
-  fill: var(--panel);
-  stroke: var(--arm);
-}
-.rs-dot.rs-dim {
-  opacity: 0.12;
-}
-.rs-med {
-  transition: transform 0.45s var(--ease);
-}
-.rs-med line {
-  stroke: var(--text);
-  stroke-width: 3;
-  stroke-linecap: round;
-}
-.rs-med text {
-  fill: var(--text);
-  font: 700 12px var(--mono);
-  paint-order: stroke;
-  stroke: var(--panel);
-  stroke-width: 4;
-}
-.rs-hi {
-  fill: none;
-  stroke: var(--text);
-  stroke-width: 2;
-  pointer-events: none;
-}
-.rs-note {
-  margin-block-start: 8px;
-  padding-inline-start: 12px;
-  border-inline-start: 4px solid var(--red);
-  color: var(--soft);
-  font-size: 0.9rem;
-}
-
-/* The key: drawn glyphs for passed, failed and the median, then a hint. */
-.rs-key {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 20px;
-  margin-block-start: 14px;
-  padding: 0;
-  list-style: none;
-  color: var(--muted);
-  font-size: 0.84rem;
-}
-.rs-key li::before {
-  content: "";
-  display: inline-block;
-  inline-size: 10px;
-  block-size: 10px;
-  margin-inline-end: 8px;
-  vertical-align: -1px;
-}
-.rs-key .k-pass::before {
-  border-radius: 50%;
-  background: var(--soft);
-}
-.rs-key .k-fail::before {
-  border: 2px solid var(--soft);
-  border-radius: 50%;
-}
-.rs-key .k-med::before {
-  inline-size: 3px;
-  block-size: 16px;
-  vertical-align: -4px;
-  background: var(--text);
-}
-.rs-key .k-dim {
-  margin-inline-start: auto;
-}
-.rs-key .k-dim::before {
-  content: none;
-}
 
 /* The tooltip: the value leads, the details follow; it never takes the pointer. */
 .rs-tip {
@@ -342,59 +229,6 @@
   font: 700 0.95rem / 1.2 var(--mono);
 }
 
-/* Release bars and the win/loss grid share a row on a wide screen. */
-.rs-pair {
-  display: grid;
-  grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
-  gap: 0 24px;
-  align-items: start;
-}
-.rv {
-  position: relative;
-}
-.rv-task {
-  fill: var(--text);
-  paint-order: stroke;
-  stroke: var(--panel);
-  stroke-width: 6px;
-  font: 800 15px var(--display);
-  font-stretch: 85%;
-}
-.rv-base {
-  fill: var(--muted);
-  stroke-width: 6px;
-  font: 400 11px var(--mono);
-}
-.rv-rel {
-  fill: var(--soft);
-  font: 400 12px var(--mono);
-}
-.rv-bar path {
-  fill: var(--cool);
-  transform-box: fill-box;
-  transform-origin: right;
-}
-.rv-bar[data-sign="more"] path {
-  fill: var(--warm);
-  transform-origin: left;
-}
-.rv-val {
-  fill: var(--text);
-  font: 700 12px var(--mono);
-}
-.rv-zero {
-  stroke: var(--text);
-  stroke-width: 1.5;
-}
-
-.rs-loss {
-  margin-block-start: 14px;
-  padding-inline-start: 12px;
-  border-inline-start: 4px solid var(--red);
-  color: var(--soft);
-  font-size: 0.9rem;
-}
-
 /* Table views: the switch hides one view; `hidden` must beat each part's own display. */
 [data-view][hidden] {
   display: none;
@@ -412,49 +246,6 @@
   text-transform: none;
 }
 
-/* Arrival: runs fall into place left to right, bars grow from zero; once, never on reduce. */
-@keyframes rs-drop {
-  from {
-    opacity: 0;
-    translate: 0 -18px;
-  }
-}
-@media (prefers-reduced-motion: no-preference) {
-  [data-motion="wait"] .rs-dot,
-  [data-motion="wait"] .rs-med {
-    opacity: 0;
-  }
-  [data-motion="go"] .rs-dot {
-    animation: rs-drop 0.42s var(--ease) var(--d) backwards;
-  }
-  [data-motion="go"] .rs-med {
-    animation: fade 0.3s ease 0.6s backwards;
-  }
-  [data-motion="wait"] .rv-bar path {
-    scale: 0 1;
-  }
-  [data-motion="go"] .rv-bar path {
-    animation: grow 0.6s var(--ease) calc(var(--i) * 0.1s) backwards;
-  }
-  [data-motion="wait"] .rv-val {
-    opacity: 0;
-  }
-  [data-motion="go"] .rv-val {
-    animation: fade 0.3s ease-out calc(var(--i) * 0.1s + 0.45s) backwards;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .rs-med,
-  .rs-dot {
-    transition: none;
-  }
-}
-
-@media (max-width: 1020px) {
-  .rs-pair {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
 @media (max-width: 760px) {
   .rs-tiles {
     grid-template-columns: minmax(0, 1fr);
@@ -482,9 +273,6 @@
   .rs-model select {
     inline-size: 100%;
   }
-  .rs-key .k-dim {
-    margin-inline-start: 0;
-  }
 }
 @media (max-width: 640px) {
   .seg {
@@ -495,16 +283,5 @@
   }
   .seg button:nth-child(-n + 2) {
     border-block-end: 2px solid var(--text);
-  }
-}
-@media (forced-colors: active) {
-  .rs-dot,
-  .rs-sw,
-  .rv-bar path {
-    fill: CanvasText;
-  }
-  .rs-dot.rs-miss {
-    fill: Canvas;
-    stroke: CanvasText;
   }
 }

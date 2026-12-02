@@ -26,12 +26,14 @@ type Play = {
   /** Empties the block. Only runs when the block is about to be seen, so a still page has no holes. */
   readonly wait: () => void;
   readonly play: () => void;
-  /** Bottom inset of the viewport a block must cross before it plays. */
-  readonly inset?: string;
 };
 
-/** Returns a function that forgets the block, for when something else draws it first. */
-export function onFirstView(target: Element, { wait, play, inset = "-15%" }: Play): () => void {
+/**
+ * Plays a block the first time any part of it is visible; it is emptied only just before that,
+ * so a block on screen is never left empty. Returns a function that forgets the block, for when
+ * something else draws it first.
+ */
+export function onFirstView(target: Element, { wait, play }: Play): () => void {
   if (!moving()) return () => {};
   const at = target.getBoundingClientRect();
   if (at.top < window.innerHeight && at.bottom > 0) {
@@ -59,7 +61,7 @@ export function onFirstView(target: Element, { wait, play, inset = "-15%" }: Pla
       arm();
       play();
     },
-    { rootMargin: `0px 0px ${inset} 0px` },
+    { threshold: 0 },
   );
   const forget = () => {
     near.disconnect();

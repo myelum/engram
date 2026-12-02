@@ -38,7 +38,7 @@
   --tex-hero: 0.12;
   --tex-chrome: 0.07;
   /* Charts (validated with the dataviz palette script against --panel): the baseline in a
-     neutral, the written handoff in cobalt, engram releases as one ordinal amber ramp. */
+     neutral, the written handoff in cobalt, engram releases as one ordinal ramp (amber here, red in light), each step 3:1 on the panel. */
   --arm-base: #85868f;
   --arm-handoff: #7d9de0;
   --eng-14: #8b6400;
@@ -90,9 +90,9 @@
     --tex-chrome: 0.06;
     --arm-base: #8a8273;
     --arm-handoff: #1f4e9e;
-    --eng-14: #e39287;
-    --eng-15: #cd6055;
-    --eng-16: #b8241a;
+    --eng-14: #d96f63;
+    --eng-15: #c5463a;
+    --eng-16: #a8200f;
     --cool: #1f4e9e;
     --warm: #b8241a;
     --hm-c3: #95b5ee;
@@ -138,9 +138,9 @@
   --tex-chrome: 0.06;
   --arm-base: #8a8273;
   --arm-handoff: #1f4e9e;
-  --eng-14: #e39287;
-  --eng-15: #cd6055;
-  --eng-16: #b8241a;
+  --eng-14: #d96f63;
+  --eng-15: #c5463a;
+  --eng-16: #a8200f;
   --cool: #1f4e9e;
   --warm: #b8241a;
   --hm-c3: #95b5ee;

@@ -62,3 +62,22 @@
     }
   }
 }
+
+/*
+ * On paper nothing waits for a scroll: every block is drawn in full, whatever state it was in.
+ * The attribute is repeated so these rules outrank every wait rule without `!important`.
+ */
+@media print {
+  [data-motion][data-motion][data-motion],
+  [data-motion][data-motion][data-motion]::before,
+  [data-motion][data-motion][data-motion] *,
+  [data-motion][data-motion][data-motion] *::before,
+  [data-motion][data-motion][data-motion] *::after {
+    animation: none;
+    opacity: 1;
+    scale: none;
+  }
+  [data-motion][data-motion][data-motion] .rs-dim {
+    opacity: 0.12;
+  }
+}

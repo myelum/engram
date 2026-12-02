@@ -295,6 +295,5 @@ export function arriveOnce(frame: HTMLElement): void {
         frame.dataset.motion = "done";
       }, 1400);
     },
-    inset: "-20%",
   });
 }

@@ -7,10 +7,11 @@ import { REPO_URL } from "./lib/content.ts";
 import { computeHeatAtDay, HEAT_FLOOR } from "./lib/heat-model.ts";
 import { CELLS, FIELD } from "./results/bench.generated.ts";
 import { MODELS, NEWEST } from "./results/labels.ts";
-import { totalOf } from "./results/stats.ts";
+import { gapsLine, totalOf } from "./results/stats.ts";
 import type { ArmId, Cell, SuiteId } from "./results/types.ts";
 
 const page = await Bun.file(new URL("../index.html", import.meta.url)).text();
+const sectionScript = await Bun.file(new URL("./results/section.ts", import.meta.url)).text();
 
 /** Shapes that must never be committed: local paths, e-mail addresses, full git hashes, GitHub owners (REPO_URL is stripped first). */
 const LEAK_PATTERNS =
@@ -160,17 +161,21 @@ describe("the results section", () => {
   it("says how many models ran, and how many runs a cell holds at most", () => {
     expect(new Set(CELLS.map((c) => c.model)).size).toBe(4);
     expect(results).toContain("Four models did the same tasks");
-    expect(results).toContain(`At most ${Math.max(...CELLS.map((c) => c.runs))} runs per model`);
   });
 
-  it("states how few gaps are significant, from the data", () => {
+  it("writes the significance line from the data, never into the page", () => {
     const charted = CELLS.filter((c) => c.arm === NEWEST && !c.lowN);
     const clear = charted.filter((c) => c.p !== null && c.p < 0.05);
     const fixes = clear.filter((c) => c.suite === "coding").map((c) => c.model);
     expect(fixes).toEqual(["muse"]);
-    expect(results).toContain(
-      `${clear.length} of ${charted.length} engram 1.6.0 gaps reach p&lt;.05, and on bug fixes only Muse's does.`,
+    const most = Math.max(...CELLS.map((c) => c.runs));
+    expect(gapsLine()).toBe(
+      `At most ${most} runs per model, task and setup: ${clear.length} of ${charted.length} engram 1.6.0 gaps reach p<.05, and on bug fixes only Muse's does.`,
     );
+    expect(results).toContain('<li id="method-gaps"></li>');
+    expect(results).not.toMatch(/\d+ of \d+ engram/);
+    expect(results).not.toContain("p&lt;.05");
+    expect(sectionScript).toContain('byId("method-gaps").textContent = gapsLine()');
   });
 
   it("keeps the method and its limits one click away, in five lines at most", () => {
