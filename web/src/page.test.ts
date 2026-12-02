@@ -189,3 +189,38 @@ describe("the headline figures", () => {
     }
   });
 });
+
+describe("the field telemetry band", () => {
+  const field = page.match(/<section class="band" id="field">[\s\S]*?<\/section>/)?.[0] ?? "";
+  const results = page.match(/<section class="band" id="results">[\s\S]*?<\/section>/)?.[0] ?? "";
+
+  it("renders after the results, as its own section", () => {
+    expect(field).not.toBe("");
+    expect(page.indexOf('id="field"')).toBeGreaterThan(page.indexOf('id="results"'));
+    expect(results).not.toContain('id="field"');
+  });
+
+  it("keeps the field numbers out of the controlled results", () => {
+    for (const figure of ["1,316", "16 of 53", "324 "]) {
+      expect(field).toContain(figure);
+      expect(results).not.toContain(figure);
+    }
+    expect(field).not.toContain('id="points"');
+    expect(field).not.toContain('id="charts"');
+  });
+
+  it("says plainly that it is no savings claim and names the claim gap", () => {
+    expect(field).toContain("There was no run without engram");
+    expect(field).toContain("It is no savings claim");
+    expect(field).toContain("--release-claim");
+  });
+
+  it("is not counted up on view, so its thousands separator survives", () => {
+    expect(field).not.toContain('class="speed"');
+    expect(field).not.toContain('class="figures"');
+  });
+
+  it("leaks no private name, path or commit", () => {
+    expect(field).not.toMatch(/navo|vane|sidewise|\/mnt\/|\/home\/|\b[0-9a-f]{7,40}\b/i);
+  });
+});
