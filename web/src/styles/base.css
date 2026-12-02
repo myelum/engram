@@ -160,7 +160,7 @@ footer div {
   width: 30px;
   height: 30px;
   padding: 0;
-  border: 1px solid var(--line);
+  border: 1px solid var(--edge);
   border-radius: 8px;
   background: transparent;
   color: var(--muted);

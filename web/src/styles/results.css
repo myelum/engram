@@ -36,7 +36,7 @@ td small {
   flex-wrap: wrap;
   gap: 2px;
   padding: 3px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--edge);
   border-radius: 10px;
 }
 .seg button {
