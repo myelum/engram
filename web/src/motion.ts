@@ -28,29 +28,31 @@ type Play = {
   readonly play: () => void;
 };
 
+/** Whether any part of `target` is inside the viewport right now. */
+function onScreen(target: Element): boolean {
+  const at = target.getBoundingClientRect();
+  return at.top < window.innerHeight && at.bottom > 0;
+}
+
 /**
- * Plays a block the first time any part of it is visible; it is emptied only just before that,
- * so a block on screen is never left empty. Returns a function that forgets the block, for when
- * something else draws it first.
+ * Plays a block the first time any part of it is visible. It is emptied only while it is near
+ * but not yet on screen, so a block that is on screen is never drawn, emptied and drawn again:
+ * after an anchor jump or a scroll restore it plays straight away, from its own empty first frame.
+ * Returns a function that forgets the block, for when something else draws it first.
  */
 export function onFirstView(target: Element, { wait, play }: Play): () => void {
   if (!moving()) return () => {};
-  const at = target.getBoundingClientRect();
-  if (at.top < window.innerHeight && at.bottom > 0) {
+  if (onScreen(target)) {
     wait();
     play();
     return () => {};
   }
-  let waiting = false;
-  const arm = () => {
-    if (!waiting) wait();
-    waiting = true;
-  };
   const near = new IntersectionObserver(
     ([entry]) => {
       if (!entry?.isIntersecting) return;
       near.disconnect();
-      arm();
+      if (onScreen(target)) return;
+      wait();
     },
     { rootMargin: "60% 0px" },
   );
@@ -58,7 +60,6 @@ export function onFirstView(target: Element, { wait, play }: Play): () => void {
     ([entry]) => {
       if (!entry?.isIntersecting) return;
       forget();
-      arm();
       play();
     },
     { threshold: 0 },
@@ -70,6 +71,16 @@ export function onFirstView(target: Element, { wait, play }: Play): () => void {
   near.observe(target);
   seen.observe(target);
   return forget;
+}
+
+/**
+ * Before printing, finishes every block that is still waiting, so paper never gets empty bars.
+ * The print stylesheet draws them in full as well; this keeps the two in step.
+ */
+export function drawAllForPrint(root: ParentNode = document): void {
+  for (const block of root.querySelectorAll<HTMLElement>('[data-motion="wait"]')) {
+    block.dataset.motion = "go";
+  }
 }
 
 /** An element that can run a view transition scoped to its own subtree. */

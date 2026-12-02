@@ -25,7 +25,7 @@ import { createBoard } from "./board/brief-board.ts";
 import { byId, easeOut } from "./dom.ts";
 import { createEditor } from "./hero/editor.ts";
 import { RELEASES } from "./lib/content.ts";
-import { counter, onFirstView, tween } from "./motion.ts";
+import { counter, drawAllForPrint, onFirstView, tween } from "./motion.ts";
 import { trackSections } from "./nav.ts";
 import { initResults } from "./results/section.ts";
 import { initTheme } from "./theme.ts";
@@ -43,6 +43,7 @@ function countOnView(): void {
       },
       play: () => {
         for (const [i, count] of counts.entries()) {
+          count(0);
           tween(1300, (t) => count(easeOut(t)), 300 + i * 200);
         }
       },
@@ -103,5 +104,6 @@ initResults();
 bindCopyButtons();
 initTheme(() => {});
 playOnView();
+window.addEventListener("beforeprint", () => drawAllForPrint());
 trackSections();
 editor.demoAfter(5200);

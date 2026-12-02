@@ -163,7 +163,7 @@ describe("the results section", () => {
     expect(results).toContain("Four models did the same tasks");
   });
 
-  it("writes the significance line from the data, never into the page", () => {
+  it("writes the significance line from the data, and keeps the no-script copy equal to it", () => {
     const charted = CELLS.filter((c) => c.arm === NEWEST && !c.lowN);
     const clear = charted.filter((c) => c.p !== null && c.p < 0.05);
     const fixes = clear.filter((c) => c.suite === "coding").map((c) => c.model);
@@ -172,9 +172,9 @@ describe("the results section", () => {
     expect(gapsLine()).toBe(
       `At most ${most} runs per model, task and setup: ${clear.length} of ${charted.length} engram 1.6.0 gaps reach p<.05, and on bug fixes only Muse's does.`,
     );
-    expect(results).toContain('<li id="method-gaps"></li>');
-    expect(results).not.toMatch(/\d+ of \d+ engram/);
-    expect(results).not.toContain("p&lt;.05");
+    // Without script the bullet reads the same words; the script then rewrites it from the data.
+    const written = results.match(/<li id="method-gaps">([^<]*)<\/li>/)?.[1] ?? "";
+    expect(written.replaceAll("&lt;", "<").replaceAll("&amp;", "&")).toBe(gapsLine());
     expect(sectionScript).toContain('byId("method-gaps").textContent = gapsLine()');
   });
 

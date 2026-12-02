@@ -5,16 +5,18 @@
 
 import { el, tipMark } from "./draw.ts";
 import { MODELS, SUITES } from "./labels.ts";
+import { setStop } from "./rove.ts";
 import { binOf } from "./scale.ts";
 import { compact, type HeatCell, heatOf, pct } from "./stats.ts";
 
 /** One cell: change, passes against the baseline's, and a significance mark when it has one. */
 function cellOf(cell: HeatCell | undefined, model: string, task: string): HTMLElement {
   const box = el("div", "hm-cell");
-  box.setAttribute("role", "cell");
+  box.setAttribute("role", "gridcell");
   if (!cell) {
     box.dataset.bin = "none";
     box.append(el("span", "hm-pct", "–"));
+    tipMark(box, `no runs|${model} · ${task}`);
     return box;
   }
   box.dataset.bin = cell.lowN ? "low" : String(binOf(cell.vsScratch));
@@ -42,7 +44,8 @@ function cellOf(cell: HeatCell | undefined, model: string, task: string): HTMLEl
 /** Builds the grid into `frame`: a header row of tasks, then one row per model. */
 export function buildHeat(frame: HTMLElement): void {
   const grid = el("div", "hm");
-  grid.setAttribute("role", "table");
+  grid.setAttribute("role", "grid");
+  grid.dataset.cols = String(SUITES.length);
   grid.setAttribute("aria-label", "engram 1.6.0 against each model's baseline, by model and task");
   const head = el("div", "hm-row hm-head");
   head.setAttribute("role", "row");
@@ -67,6 +70,7 @@ export function buildHeat(frame: HTMLElement): void {
     grid.append(row);
   }
   frame.replaceChildren(grid);
+  setStop([...grid.querySelectorAll<HTMLElement>("[data-tip]")], 0);
 }
 
 /** The diverging key: seven steps from much fewer to much more tokens. */

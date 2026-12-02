@@ -36,8 +36,9 @@ async function setup(reduce = false) {
   g.window = win;
   g.IntersectionObserver = FakeObserver;
   const { onFirstView } = await import("./motion.ts");
-  const below = { getBoundingClientRect: () => ({ top: 2000, bottom: 2400 }) } as Element;
-  return { onFirstView, watches, below };
+  const place = { top: 2000, bottom: 2400 };
+  const below = { getBoundingClientRect: () => place } as Element;
+  return { onFirstView, watches, below, place };
 }
 
 afterEach(() => {
@@ -78,11 +79,57 @@ describe("onFirstView", () => {
     expect(log).toEqual(["wait", "play"]);
   });
 
+  it("never empties a block that is already on screen when its observers fire", async () => {
+    const { onFirstView, watches, below, place } = await setup();
+    const log: string[] = [];
+    onFirstView(below, { wait: () => log.push("wait"), play: () => log.push("play") });
+    // An anchor jump or a scroll restore: the block is on screen before either observer reports.
+    place.top = 100;
+    place.bottom = 500;
+    for (const watch of watches) watch.fire(true);
+    expect(log).toEqual(["play"]);
+  });
+
+  it("plays a block that was never armed without emptying it first", async () => {
+    const { onFirstView, watches, below } = await setup();
+    const log: string[] = [];
+    onFirstView(below, { wait: () => log.push("wait"), play: () => log.push("play") });
+    watches.at(-1)?.fire(true);
+    expect(log).toEqual(["play"]);
+  });
+
+  it("empties a block that is near, then plays it when seen", async () => {
+    const { onFirstView, watches, below } = await setup();
+    const log: string[] = [];
+    onFirstView(below, { wait: () => log.push("wait"), play: () => log.push("play") });
+    watches[0]?.fire(true);
+    expect(log).toEqual(["wait"]);
+    watches[1]?.fire(true);
+    expect(log).toEqual(["wait", "play"]);
+  });
+
   it("does nothing with reduced motion, so the block stays fully drawn", async () => {
     const { onFirstView, watches, below } = await setup(true);
     const log: string[] = [];
     onFirstView(below, { wait: () => log.push("wait"), play: () => log.push("play") });
     expect(watches).toHaveLength(0);
     expect(log).toEqual([]);
+  });
+});
+
+describe("drawAllForPrint", () => {
+  it("finishes only the blocks that are still waiting", async () => {
+    const { drawAllForPrint } = await setup().then(async () => import("./motion.ts"));
+    const block = (motion: string) => ({ dataset: { motion } });
+    const [waiting, going, done] = [block("wait"), block("go"), block("done")];
+    const root = {
+      querySelectorAll: (selector: string) => {
+        expect(selector).toBe('[data-motion="wait"]');
+        return [waiting];
+      },
+    };
+    drawAllForPrint(root as unknown as ParentNode);
+    expect(waiting.dataset.motion).toBe("go");
+    expect([going.dataset.motion, done.dataset.motion]).toEqual(["go", "done"]);
   });
 });
