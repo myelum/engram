@@ -1,187 +1,161 @@
-/* Hero: headline, seal, verdict, editor and the three headline numbers. */
+/* Hero: the pitch with its three numbers on the left, the live demo on a dusk plate on the right. */
 
 .hero {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
-  grid-template-areas: "pitch stage" "editor stage";
-  grid-template-rows: auto 1fr;
-  column-gap: 56px;
-  row-gap: 28px;
-  padding-block: 8px 56px;
+  grid-template-columns: minmax(0, 0.94fr) minmax(0, 1.06fr);
+  align-items: center;
+  gap: var(--space-8);
+  padding-block: var(--space-8) var(--space-9);
 }
 .pitch {
-  grid-area: pitch;
-  padding-top: 28px;
   min-width: 0;
 }
 .lede {
-  margin-top: 18px;
-  font-size: 1.12rem;
+  margin-top: var(--space-5);
+  max-width: 44ch;
+  font-size: var(--step-lead);
+  line-height: 1.5;
   color: var(--soft);
-  max-width: 50ch;
 }
-.stage {
-  grid-area: stage;
+
+/* Three medians, set large; the words under each say what was measured. */
+.figures {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-5);
+  margin: var(--space-7) 0 0;
+}
+.figures div {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 12px;
   min-width: 0;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
 }
-/* clip: a rotating square canvas would otherwise widen the page on a phone */
-.seal {
-  position: relative;
-  width: min(100%, 540px, max(300px, 62vh));
-  aspect-ratio: 1;
-  overflow: clip;
-  --px: 0;
-  --py: 0;
+.figures div:first-child {
+  border-top-color: var(--accent);
 }
-.halo {
-  position: absolute;
-  border-radius: 50%;
-}
-.layer {
-  position: absolute;
-  inset: 0;
-  translate: calc(var(--px) * var(--depth, 0) * 1px) calc(var(--py) * var(--depth, 0) * 1px);
-  transition: translate 0.45s ease-out;
-}
-.layer canvas {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .layer[style*="--dur"] canvas {
-    animation: spin var(--dur) linear infinite;
-    animation-direction: var(--dir, normal);
-  }
-}
-@keyframes spin {
-  to {
-    rotate: 1turn;
-  }
-}
-.hash {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 4px 10px;
-  font-size: 0.8rem;
+.figures dt {
+  order: 2;
+  margin-top: var(--space-2);
+  max-width: 22ch;
+  font-size: var(--step-caption);
+  line-height: 1.4;
   color: var(--muted);
 }
-.hash code {
-  color: var(--heat-3);
-  font-size: 0.8rem;
-  overflow-wrap: anywhere;
+.figures dd {
+  order: 1;
+  margin: 0;
+  font: 300 clamp(2.25rem, 1.5rem + 2.6vw, 3.5rem) / 1 var(--display);
+  font-variant-numeric: lining-nums tabular-nums;
+  letter-spacing: -0.02em;
 }
 
-.verdict {
-  width: 100%;
-  max-width: 560px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 14px 18px;
-  align-items: start;
-  border-top: 1px solid var(--line);
-  padding-top: 16px;
-}
-.v-title {
-  font: 400 1.55rem / 1.15 var(--display);
-  text-wrap: balance;
-}
-.v-title::before {
-  content: "✓";
-  color: var(--ok);
-  margin-right: 0.4em;
-  font-family: var(--sans);
-  font-weight: 600;
-}
-.verdict[data-state="stale"] .v-title::before {
-  content: "↻";
-  color: var(--warn);
-}
-.v-body {
-  margin-top: 4px;
+/* The basis of the numbers, with what they hide one click away. */
+.basis {
+  margin-top: var(--space-4);
+  font-size: var(--step-caption);
   color: var(--muted);
-  font-size: 0.92rem;
 }
-.btn {
-  font: 600 0.92rem var(--sans);
-  padding: 11px 17px;
-  border-radius: 8px;
-  border: 1px solid var(--button);
-  background: var(--button);
-  color: var(--on-button);
-  cursor: pointer;
+.basis summary {
+  display: block;
+  min-block-size: 0;
+  padding-block: var(--space-2);
+  font-weight: 400;
+  color: var(--muted);
+}
+.basis summary::before {
+  display: none;
+}
+.basis summary span {
+  color: var(--soft);
+  text-decoration: underline;
+  text-decoration-color: var(--edge);
+  text-underline-offset: 0.2em;
   white-space: nowrap;
 }
-.btn:hover {
-  filter: brightness(1.08);
+.basis summary span::after {
+  content: "";
+  display: inline-block;
+  inline-size: 0.42em;
+  block-size: 0.42em;
+  margin-inline-start: 0.5em;
+  border-inline-end: 1.5px solid currentColor;
+  border-block-end: 1.5px solid currentColor;
+  rotate: 45deg;
+  translate: 0 -0.2em;
 }
-.compare {
-  grid-column: 1 / -1;
+.basis[open] summary span::after {
+  rotate: 225deg;
+  translate: 0 0.05em;
+}
+.basis .note {
+  max-width: 68ch;
+  padding: var(--space-3) var(--space-4);
+  border-inline-start: 2px solid var(--line);
+  line-height: 1.55;
+}
+.actions {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 10px 18px;
-}
-.compare figure {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 0;
-  font-size: 0.8rem;
-  line-height: 1.35;
-  color: var(--muted);
-}
-.compare canvas,
-.pair canvas {
-  width: 56px;
-  height: 56px;
-}
-.compare code {
-  display: block;
-  color: var(--text);
-  font-size: 0.82rem;
-}
-.eq {
-  font: 300 2rem / 1 var(--display);
-  color: var(--ok);
-}
-.verdict[data-state="stale"] .eq {
-  color: var(--warn);
-}
-.verdict[data-state="stale"] #h-now {
-  color: var(--warn);
+  gap: var(--space-3);
+  margin-top: var(--space-6);
 }
 
-.editor-card {
-  grid-area: editor;
-  align-self: start;
+/* The plate: the palette's dusk ramp under woven linen. It frames the demo and never sits behind text. */
+.plate {
+  position: relative;
+  isolation: isolate;
   min-width: 0;
+  padding: clamp(12px, 1.8vw, 26px);
+  border-radius: calc(var(--radius-l) + 8px);
+  background: linear-gradient(
+    172deg,
+    var(--grad-0) 0%,
+    var(--grad-1) 34%,
+    var(--grad-2) 66%,
+    var(--grad-3) 86%,
+    var(--grad-4) 100%
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--line) 60%, transparent);
+}
+
+/* The demo card: the file, the brief engram gives for it, and the check. */
+.demo {
+  position: relative;
+  overflow: hidden;
   background: var(--bg-deep);
   border: 1px solid var(--line);
-  border-radius: 12px;
-  overflow: hidden;
-}
-.card-head,
-.says {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 4px 14px;
-  padding: 10px 16px;
-  font-size: 0.76rem;
-  color: var(--muted);
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow);
 }
 .card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-4);
+  padding: 11px var(--space-4);
   border-bottom: 1px solid var(--line);
+  font-size: var(--step-caption);
+  color: var(--muted);
 }
 .card-head code {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   color: var(--text);
-  font-size: 0.78rem;
+  font-size: 0.8125rem;
+}
+.card-head code::before {
+  content: "";
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+.demo:has([data-state="stale"]) .card-head code::before {
+  background: var(--warn);
 }
 .editor {
   position: relative;
@@ -189,8 +163,8 @@
 .editor pre,
 .editor textarea {
   margin: 0;
-  padding: 14px 16px;
-  font: 400 12.5px / 1.7 var(--mono);
+  padding: var(--space-4);
+  font: 400 0.8125rem / 1.7 var(--mono);
   white-space: pre-wrap;
   overflow-wrap: break-word;
   tab-size: 4;
@@ -210,10 +184,10 @@
   overflow: hidden;
   background: transparent;
   color: transparent;
-  caret-color: var(--text);
+  caret-color: var(--accent);
 }
 .editor textarea:focus-visible {
-  outline: 2px solid var(--heat-3);
+  outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
 .editor i {
@@ -223,7 +197,7 @@
   color: var(--muted);
 }
 .editor .k {
-  color: var(--heat-1);
+  color: var(--syn-key);
 }
 .editor .t {
   color: var(--heat-3);
@@ -235,54 +209,137 @@
   color: var(--ok);
 }
 .editor mark {
-  background: color-mix(in oklab, var(--warn) 24%, transparent);
+  background: color-mix(in oklab, var(--warn) 22%, transparent);
   color: inherit;
   border-radius: 3px;
-  box-shadow: 0 0 0 2px color-mix(in oklab, var(--warn) 24%, transparent);
-}
-.says {
-  border-top: 1px solid var(--line);
-  display: block;
-}
-.says code {
-  display: block;
-  margin-top: 3px;
-  font-size: 0.76rem;
-  color: var(--text);
-  overflow-wrap: anywhere;
-}
-.says[data-state="stale"] code {
-  color: var(--warn);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--warn) 22%, transparent);
 }
 
-.figures {
+.says {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 24px;
-  margin: 0;
-  padding-block: 34px 0;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--line);
+  background: color-mix(in oklab, var(--surface) 55%, var(--bg-deep));
+  font: 400 0.75rem / 1.5 var(--mono);
+  color: var(--muted);
+}
+.says code {
+  font-size: 0.78rem;
+  color: var(--says-ink, var(--text));
+  overflow-wrap: anywhere;
+}
+.says[data-state="stale"] {
+  --says-ink: var(--warn);
+}
+
+.verdict {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--space-4) var(--space-4);
+  padding: var(--space-4) var(--space-4) var(--space-4);
   border-top: 1px solid var(--line);
 }
-.figures div {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
+.v-title {
+  font: 400 1.375rem / 1.2 var(--display);
+  text-wrap: balance;
 }
-.figures dt {
-  order: 2;
-  color: var(--soft);
-  max-width: 24ch;
+.v-title::before {
+  content: "✓";
+  margin-right: 0.4em;
+  font: 600 1em var(--sans);
+  color: var(--ok);
 }
-.figures dd {
-  order: 1;
-  margin: 0;
-  font: 300 clamp(3.2rem, 7.4vw, 6rem) / 1 var(--display);
-  font-variant-numeric: lining-nums;
+.verdict[data-state="stale"] .v-title::before {
+  content: "↻";
+  color: var(--warn);
 }
-.note {
-  margin-top: 18px;
-  padding-bottom: 40px;
-  font-size: 0.84rem;
+.v-body {
+  margin-top: var(--space-1);
+  font-size: 0.875rem;
   color: var(--muted);
-  max-width: 80ch;
+}
+.verdict .btn {
+  min-height: 40px;
+  padding-inline: 14px;
+  font-size: 0.875rem;
+}
+.compare {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+}
+.compare figure {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  color: var(--muted);
+}
+.compare canvas {
+  width: 44px;
+  height: 44px;
+}
+.compare code {
+  display: block;
+  color: var(--now-ink, var(--text));
+  font-size: 0.8125rem;
+}
+.compare figure:first-child code {
+  --now-ink: var(--text);
+}
+.eq {
+  font: 300 1.75rem / 1 var(--display);
+  color: var(--ok);
+}
+.verdict[data-state="stale"] {
+  --now-ink: var(--warn);
+}
+.verdict[data-state="stale"] .eq {
+  color: var(--warn);
+}
+.hash {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) 10px;
+  padding-top: var(--space-3);
+  border-top: 1px dashed var(--line);
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+#hash {
+  color: var(--soft);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+/* One orchestrated entrance: words first, then numbers, then the plate. Opacity and transform only. */
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes enter {
+    from {
+      opacity: 0;
+      translate: 0 14px;
+    }
+  }
+  .pitch > * {
+    animation: enter 0.7s var(--ease-out) backwards;
+  }
+  .pitch > :nth-child(2) {
+    animation-delay: 0.08s;
+  }
+  .pitch > :nth-child(3) {
+    animation-delay: 0.16s;
+  }
+  .pitch > :nth-child(n + 4) {
+    animation-delay: 0.24s;
+  }
+  .hero .plate {
+    animation: enter 0.9s var(--ease-out) 0.18s backwards;
+  }
 }

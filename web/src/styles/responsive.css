@@ -1,86 +1,101 @@
 /* Narrow layouts. Imported last. */
 
-@media (max-width: 920px) {
+@media (max-width: 1080px) {
   .hero {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: "pitch" "stage" "editor";
-    grid-template-rows: none;
-    row-gap: 22px;
-    padding-bottom: 40px;
+    gap: var(--space-7);
+    min-height: 0;
+    padding-block: var(--space-6) var(--space-8);
   }
-  .pitch {
-    padding-top: 8px;
-  }
-  .seal {
-    width: min(100%, 460px);
+  .plate {
+    max-width: 640px;
   }
   .steps {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: var(--space-7);
   }
+}
+@media (max-width: 920px) {
   .install,
   .progress,
   .trust {
     grid-template-columns: minmax(0, 1fr);
   }
   section.band {
-    padding-block: 46px;
+    padding-block: var(--space-8) var(--space-7);
   }
 }
 @media (max-width: 700px) {
   .caveat {
     grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
+    gap: var(--space-3);
+  }
+  /* Header: brand and theme on one row, the page links on a second row under them. */
+  .top-in {
+    flex-wrap: wrap;
+    row-gap: 0;
+    padding-block: var(--space-2) 0;
+  }
+  .top {
+    position: static;
+  }
+  nav {
+    order: 3;
+    flex-basis: 100%;
+    margin-inline: -12px;
+    font-size: 0.875rem;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  html {
+    scroll-padding-top: var(--space-4);
   }
 }
 @media (max-width: 560px) {
-  header {
-    gap: 8px 12px;
+  .wrap,
+  .top-in {
+    padding-inline: max(var(--space-4), env(safe-area-inset-left, 0px))
+      max(var(--space-4), env(safe-area-inset-right, 0px));
   }
-  nav {
-    gap: 12px;
-    font-size: 0.86rem;
+  nav a {
+    padding-inline: 10px;
+  }
+  nav a::after {
+    inset-inline: 10px;
   }
   .brand {
     font-size: 1.35rem;
   }
+  .hero {
+    padding-top: var(--space-5);
+  }
   .figures {
-    gap: 12px;
-    padding-top: 24px;
+    gap: var(--space-3);
+    margin-top: var(--space-6);
   }
   .figures dd {
-    font-size: min(2.6rem, 10.4vw);
+    font-size: min(2.4rem, 10.4vw);
   }
-  .figures dt {
-    font-size: 0.8rem;
-    line-height: 1.35;
-    margin-top: 6px;
+  .actions .btn {
+    flex: 1 1 auto;
+  }
+  .plate {
+    margin-inline: calc(var(--space-2) * -1);
+  }
+  .verdict {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .verdict .btn {
+    justify-self: stretch;
   }
   .steps {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .speed,
-  .field-figs {
-    gap: 12px;
-  }
-  .speed dd,
-  .field-figs dd {
-    font-size: 2rem;
-  }
-  .speed dt,
-  .field-figs dt {
-    font-size: 0.78rem;
-    line-height: 1.35;
-  }
-  .seg button {
-    padding: 7px 10px;
-  }
-  .steps {
-    gap: 24px;
+    row-gap: var(--space-6);
   }
   .steps li {
     display: grid;
     grid-template-columns: 72px minmax(0, 1fr);
-    column-gap: 16px;
+    column-gap: var(--space-4);
     align-content: start;
   }
   .steps li > :not(.art) {
@@ -100,20 +115,30 @@
   }
   .pair {
     flex-direction: column;
-    gap: 4px;
+    gap: var(--space-1);
   }
   .pair canvas {
-    width: 48px;
-    height: 48px;
+    width: 44px;
+    height: 44px;
   }
   .pair span {
     font-size: 1.5rem;
   }
-  .verdict {
-    grid-template-columns: minmax(0, 1fr);
+  .speed,
+  .field-figs {
+    gap: var(--space-3);
   }
-  .btn {
-    justify-self: stretch;
+  .speed dd,
+  .field-figs dd {
+    font-size: 2rem;
+  }
+  .speed dt,
+  .field-figs dt {
+    font-size: 0.8125rem;
+    line-height: 1.35;
+  }
+  .seg button {
+    padding: 7px 10px;
   }
   footer {
     flex-direction: column;
@@ -141,5 +166,17 @@
   }
   .shelf .axis span {
     grid-column: 1;
+  }
+}
+@media (max-width: 380px) {
+  nav {
+    margin-inline: -6px;
+    font-size: 0.8125rem;
+  }
+  nav a {
+    padding-inline: 6px;
+  }
+  nav a::after {
+    inset-inline: 6px;
   }
 }

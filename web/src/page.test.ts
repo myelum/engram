@@ -204,7 +204,7 @@ const css = (name: string) => Bun.file(new URL(`./styles/${name}.css`, import.me
 const [tokens, texture] = await Promise.all([css("tokens"), css("texture")]);
 
 describe("the textured-gradient styles", () => {
-  it("defines the five-stop ramp and the texture strengths in dark and light", () => {
+  it("defines the five-stop dusk ramp and the texture strengths in dark and light", () => {
     for (const token of [
       "--grad-0",
       "--grad-4",
@@ -220,24 +220,20 @@ describe("the textured-gradient styles", () => {
   });
 
   it("draws static masks only, with no filter, animation or blend", () => {
-    expect(texture).toContain("--tex-hatch");
-    expect(texture).toContain("--tex-grain");
+    expect(texture).toContain("--tex-linen");
     expect(texture).not.toMatch(/feTurbulence|@keyframes|animation|mix-blend-mode/);
   });
 
-  it("falls back to flat tokens for reduced motion, more contrast and forced colours", () => {
-    const flat = texture.slice(texture.indexOf("@media (prefers-reduced-motion: reduce)"));
-    expect(flat).toContain("(prefers-contrast: more)");
+  it("falls back to flat tokens for more contrast and forced colours", () => {
+    const flat = texture.slice(texture.indexOf("@media (prefers-contrast: more)"));
     expect(flat).toContain("(forced-colors: active)");
-    expect(flat).toMatch(/\.halo \{\s*background: none;/);
-    expect(flat).toMatch(/section\.band \{\s*border-top: 1px solid var\(--line\);/);
+    expect(flat).toMatch(/\.plate \{\s*background: none;/);
     expect(flat).toContain("display: none");
-    expect(flat).not.toContain("--ramp");
-    expect(flat).not.toContain("--medal");
+    expect(flat).not.toContain("--grad-");
   });
 
   it("keeps texture off scanning surfaces", () => {
-    expect(texture).not.toMatch(/table|pre\b|code|\.panel|\.cmds|\.field-figs|\.editor-card/);
+    expect(texture).not.toMatch(/table|pre\b|code|\.panel|\.cmds|\.field-figs|\.demo|\.editor/);
   });
 });
 

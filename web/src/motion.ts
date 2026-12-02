@@ -70,6 +70,19 @@ export function onFirstView(target: Element, { wait, play, inset = "-15%" }: Pla
   return forget;
 }
 
+/** An element that can run a view transition scoped to its own subtree. */
+type Scope = HTMLElement & { startViewTransition?: (update: () => void) => unknown };
+
+/**
+ * Runs `update` as a view transition scoped to `scope`, so the rest of the page stays live.
+ * Without scoped transitions, or with reduced motion, it just runs `update`.
+ */
+export function morph(scope: HTMLElement, update: () => void): void {
+  const target = scope as Scope;
+  if (reducedMotion.matches || typeof target.startViewTransition !== "function") update();
+  else target.startViewTransition(update);
+}
+
 /** Sets the leading number of an element's text to a share of its printed value. */
 export function counter(element: Element): (share: number) => void {
   const node = element.firstChild;
