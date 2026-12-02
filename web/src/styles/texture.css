@@ -44,7 +44,6 @@ section.band::after,
 /* Chapter caps: a thin ramp above every band, with chrome-strength hatching. */
 section.band {
   position: relative;
-  border-top: 0;
 }
 section.band::before {
   content: "";
@@ -79,17 +78,19 @@ section.band::after {
   opacity: var(--tex-hero);
 }
 
-/* Flat, high-contrast fallback: no texture, no ramp. */
+/* Flat, high-contrast fallback: no ramp, no medal, no hatching; a plain rule marks each band. */
 @media (prefers-reduced-motion: reduce), (prefers-contrast: more), (forced-colors: active) {
-  :root {
-    --tex-hero: 0;
-    --tex-chrome: 0;
-    --ramp: linear-gradient(var(--line), var(--line));
-    --medal: radial-gradient(closest-side, var(--halo), transparent 78%);
+  .halo {
+    background: none;
   }
   .halo::after,
+  section.band::before,
   section.band::after,
+  #field .intro::before,
   #field .intro::after {
     display: none;
+  }
+  section.band {
+    border-top: 1px solid var(--line);
   }
 }

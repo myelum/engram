@@ -3,6 +3,7 @@
 import { describe, expect, it } from "bun:test";
 import type { MemoryKind } from "../server/types.ts";
 import { INDEXING_ROWS } from "./lib/benchmark-data.ts";
+import { REPO_URL } from "./lib/content.ts";
 import { computeHeatAtDay, HEAT_FLOOR } from "./lib/heat-model.ts";
 import { getReleaseSuite, type ReleaseArm, releaseResult } from "./lib/release-benchmark-data.ts";
 import { ROWS16 } from "./lib/round16-data.ts";
@@ -19,6 +20,13 @@ import {
 import { SUITES } from "./results/data.ts";
 
 const page = await Bun.file(new URL("../index.html", import.meta.url)).text();
+
+/** Shapes that must never be committed: local paths, e-mail addresses, full git hashes, GitHub owners (REPO_URL is stripped first). */
+const LEAK_PATTERNS =
+  /\/(?:mnt|home|Users)\/|\b[A-Za-z]:\\\w|[\w.+-]+@[\w-]+\.[a-z]{2,}|\b[0-9a-f]{40}\b|github\.com\/[\w.-]+/i;
+
+/** Files whose 40-char hashes are blob hashes of synthetic demo text, not commits. */
+const HASH_FIXTURES = new Set(["src/hero/demo-source.test.ts"]);
 
 /** Width of the "how long a note stays" axis, in days. */
 const AXIS_DAYS = 540;
@@ -219,9 +227,11 @@ describe("the textured-gradient styles", () => {
     const flat = texture.slice(texture.indexOf("@media (prefers-reduced-motion: reduce)"));
     expect(flat).toContain("(prefers-contrast: more)");
     expect(flat).toContain("(forced-colors: active)");
-    expect(flat).toMatch(/--tex-hero: 0;/);
-    expect(flat).toMatch(/--tex-chrome: 0;/);
+    expect(flat).toMatch(/\.halo \{\s*background: none;/);
+    expect(flat).toMatch(/section\.band \{\s*border-top: 1px solid var\(--line\);/);
     expect(flat).toContain("display: none");
+    expect(flat).not.toContain("--ramp");
+    expect(flat).not.toContain("--medal");
   });
 
   it("keeps texture off scanning surfaces", () => {
@@ -259,7 +269,44 @@ describe("the field telemetry band", () => {
     expect(field).not.toContain('class="figures"');
   });
 
-  it("leaks no private name, path or commit", () => {
-    expect(field).not.toMatch(/navo|vane|sidewise|\/mnt\/|\/home\/|\b[0-9a-f]{7,40}\b/i);
+  it("leaks no private path, address, hash or handle", () => {
+    expect(field).not.toMatch(LEAK_PATTERNS);
+    expect(field).not.toMatch(/\b[0-9a-f]{7,40}\b/i);
+  });
+});
+
+describe("source privacy", () => {
+  const sources = async (): Promise<[string, string][]> => {
+    const files = [
+      ...new Bun.Glob("**/*").scanSync({ cwd: new URL(".", import.meta.url).pathname }),
+    ];
+    const found = await Promise.all(
+      files.map(
+        async (f): Promise<[string, string]> => [
+          `src/${f}`,
+          await Bun.file(new URL(f, import.meta.url)).text(),
+        ],
+      ),
+    );
+    return [["index.html", page], ...found];
+  };
+
+  it("keeps private paths, addresses, hashes and handles out of the page and src/", async () => {
+    for (const [name, text] of await sources()) {
+      const own = text.split(REPO_URL).join("");
+      const body = HASH_FIXTURES.has(name) ? own.replace(/\b[0-9a-f]{40}\b/gi, "") : own;
+      expect([name, body.match(LEAK_PATTERNS)?.[0]]).toEqual([name, undefined]);
+    }
+  });
+
+  it("keeps names from the optional out-of-repo denylist out of the page and src/", async () => {
+    const names = (process.env.ENGRAM_PRIVATE_NAMES ?? "")
+      .split(",")
+      .map((n) => n.trim())
+      .filter(Boolean);
+    for (const [name, text] of await sources()) {
+      for (const n of names)
+        expect([name, text.toLowerCase().includes(n.toLowerCase())]).toEqual([name, false]);
+    }
   });
 });

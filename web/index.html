@@ -184,7 +184,7 @@
     <div><dt>agent runs logged in those two days, across three harnesses</dt><dd>324</dd></div>
   </dl>
   <ul class="field-notes">
-    <li>Each fresh session started from one bounded briefing: pinned rules first, then ready tasks and the latest handoff. The larger ledger holds 38 open handoffs, so work was picked up from it again and again after context resets.</li>
+    <li>The larger ledger holds 38 stored handoffs, written so a later session can resume. This count shows they were saved, not that anyone read them. The automatic briefing at session start (pinned rules, ready tasks, latest handoff) is a separate path, counted below.</li>
     <li>That ledger holds 46 active notes, 122 snapshots, 196 tickets and 4,650 indexed files in 2.4 MB. The second workspace joined mid-sprint with 5 notes, 3 of them pinned (558 tokens).</li>
     <li>Of the 324 runs, 208 ran in Claude Code, 112 in Antigravity and 4 in Pi. Many were short one-shot subagents.</li>
   </ul>
@@ -193,7 +193,7 @@
     <ul>
       <li>It is no savings claim. With no control arm there is nothing to subtract: only the controlled rounds above compare tokens.</li>
       <li>Claims expire too often: 16 of 53 ran out their lease, 37 were revoked and none was released with <code>--release-claim</code>. Agents drop a claim by walking away, not by saying so.</li>
-      <li>Most sessions never typed an engram command. Of 147 subagents, 17 received the automatic briefing and 3 ran any command. The briefing works unprompted, but this log cannot say how much of it they used.</li>
+      <li>Most sessions never typed an engram command. Of 147 subagents, 17 received the automatic briefing and 3 ran any command. Delivery is not use: this log cannot say whether any of them read or acted on it.</li>
     </ul>
   </div>
 </section>
