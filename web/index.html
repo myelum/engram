@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#0c1124" />
+    <meta name="theme-color" content="#081126" />
     <meta
       name="description"
       content="Engram is local, verifiable project memory and a code index for coding agents. Pick up where the last agent stopped."
@@ -16,59 +16,60 @@
   </head>
   <body>
 <a class="skip-link" href="#main">Skip to content</a>
-<div class="wrap">
-<header>
-  <div class="brand"><canvas id="mark" aria-hidden="true"></canvas>engram</div>
-  <nav aria-label="Page"><a href="#how">How it works</a><a href="#results">Results</a><a href="#install">Install</a><button class="theme" id="theme" type="button" aria-label="Switch theme"><span aria-hidden="true"></span></button></nav>
+<div class="readline" aria-hidden="true"></div>
+<header class="top">
+  <div class="top-in">
+    <a class="brand" href="#main"><canvas id="mark" aria-hidden="true"></canvas>engram</a>
+    <nav aria-label="Page"><a href="#how">How it works</a><a href="#results">Results</a><a href="#field">In the field</a><a href="#install">Install</a></nav>
+    <button class="theme" id="theme" type="button" aria-label="Switch theme"><span aria-hidden="true"></span></button>
+  </div>
 </header>
 
-<main id="main">
-<div class="hero">
+<div class="wrap">
+<main id="main" tabindex="-1">
+<section class="hero" aria-labelledby="hero-title">
   <div class="pitch">
-    <h1>Pick up where the last agent stopped.</h1>
+    <h1 id="hero-title">Pick up where the last agent stopped.</h1>
     <p class="lede">engram is local memory for coding agents. It remembers which test passed on which bytes, and says so when that stops being true.</p>
+    <dl class="figures">
+      <div><dt>fewer prompt tokens to resume a task</dt><dd>42%</dd></div>
+      <div><dt>fewer prompt tokens to fix a real bug</dt><dd>37%</dd></div>
+      <div><dt>bug fixes passed, against 16/24 from scratch</dt><dd>20/24</dd></div>
+    </dl>
+    <details class="basis">
+      <summary>Engram 1.6.0 against starting from scratch, median of four models. <span>What the medians hide</span></summary>
+      <p class="note">Resuming, Hy4 read 60% more; engram passed 34 of 36 runs, as many as from scratch but fewer than 1.5.0 (35) and 1.4.0 (36). A written handoff passed 19 of 24 bug fixes. Handing over, engram read more than a plain notes file with all three models measured there, and passed 16 of 18 runs; the notes file passed all 18. <a href="#losses">Every loss</a></p>
+    </details>
+    <div class="actions">
+      <a class="btn primary" href="#install">Install engram</a>
+      <a class="btn ghost" href="#results">See the benchmarks</a>
+    </div>
   </div>
 
-  <div class="stage">
-    <div class="seal" id="seal" role="img" aria-label="Seal engraved from the hash of src/sync/retry.rs">
-      <div class="halo"></div>
-      <div class="layer" style="--depth:0"><canvas id="rim"></canvas></div>
-      <div class="layer" style="--depth:3; --dur:520s; --dir:reverse"><canvas id="l3"></canvas></div>
-      <div class="layer" style="--depth:6; --dur:330s"><canvas id="l2"></canvas></div>
-      <div class="layer" style="--depth:10; --dur:224s; --dir:reverse"><canvas id="l1"></canvas></div>
-      <div class="layer" style="--depth:14; --dur:90s"><canvas id="l0"></canvas></div>
-    </div>
-    <p class="hash"><span>git blob</span><code id="hash">778a0391 88ddf868 b8868eb5 152f76dc 30623947</code></p>
-    <div class="verdict" id="verdict" data-state="ok">
-      <div aria-live="polite">
-        <p class="v-title" id="v-title">cargo test retry still holds</p>
-        <p class="v-body" id="v-body">The file has the same bytes as when the test passed.</p>
+  <div class="plate">
+    <div class="demo">
+      <div class="card-head"><code>src/sync/retry.rs</code><span>Demo file. Type in it.</span></div>
+      <div class="editor">
+        <pre id="hl" aria-hidden="true"></pre>
+        <textarea id="code" aria-label="Source of src/sync/retry.rs, editable" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off"></textarea>
       </div>
-      <button class="btn" id="toggle" type="button">Change the code</button>
-      <div class="compare">
-        <figure><canvas id="mini-then" aria-hidden="true"></canvas><figcaption>When it passed<code>778a0391</code></figcaption></figure>
-        <span class="eq" id="eq" role="img" aria-label="matches">=</span>
-        <figure><canvas id="mini-now" aria-hidden="true"></canvas><figcaption>The file now<code id="h-now">778a0391</code></figcaption></figure>
+      <div class="says" id="says" data-state="ok"><span>$ engram brief</span><code id="brief">- `cargo test retry`: Pass (Matching) — retry loop</code></div>
+      <div class="verdict" id="verdict" data-state="ok">
+        <div class="v-text" aria-live="polite">
+          <p class="v-title" id="v-title">cargo test retry still holds</p>
+          <p class="v-body" id="v-body">The file has the same bytes as when the test passed.</p>
+        </div>
+        <button class="btn" id="toggle" type="button">Change the code</button>
+        <div class="compare">
+          <figure><canvas id="mini-then" aria-hidden="true"></canvas><figcaption>When it passed<code>778a0391</code></figcaption></figure>
+          <span class="eq" id="eq" role="img" aria-label="matches">=</span>
+          <figure><canvas id="mini-now" aria-hidden="true"></canvas><figcaption>The file now<code id="h-now">778a0391</code></figcaption></figure>
+        </div>
+        <p class="hash"><span>git blob</span><code id="hash">778a0391 88ddf868 b8868eb5 152f76dc 30623947</code></p>
       </div>
     </div>
   </div>
-
-  <div class="editor-card">
-    <div class="card-head"><code>src/sync/retry.rs</code><span>Demo repository. Type in it.</span></div>
-    <div class="editor">
-      <pre id="hl" aria-hidden="true"></pre>
-      <textarea id="code" aria-label="Source of src/sync/retry.rs, editable" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off"></textarea>
-    </div>
-    <div class="says" id="says" data-state="ok">engram 1.6.0 brief says<code id="brief">- `cargo test retry`: Pass (Matching) — retry loop</code></div>
-  </div>
-</div>
-
-<dl class="figures">
-  <div><dt>fewer prompt tokens to resume a task</dt><dd>42%</dd></div>
-  <div><dt>fewer prompt tokens to fix a real bug</dt><dd>37%</dd></div>
-  <div><dt>bug fixes passed, against 16/24 from scratch</dt><dd>20/24</dd></div>
-</dl>
-<p class="note">Engram 1.6.0 against starting from scratch, median of four models. Resuming, Hy4 read 60% more; engram passed 34 of 36 runs, as many as from scratch but fewer than 1.5.0 (35) and 1.4.0 (36). A written handoff passed 19 of 24 bug fixes. Handing over, engram read more than a plain notes file with all three models measured there, and passed 16 of 18 runs; the notes file passed all 18. <a href="#results">Method</a></p>
+</section>
 
 <section class="band" id="how">
   <div class="intro">
@@ -268,12 +269,14 @@
 <section class="band" id="install">
   <div class="intro"><h2>Install</h2><p>Build once from a checkout of engram, then run the rest inside your project.</p></div>
   <div class="install">
-    <ol class="cmds">
-      <li><code>cargo build --release</code><small>Builds the single binary.</small><button class="copy" type="button" aria-label="Copy cargo build --release">Copy</button></li>
-      <li><code>engram init</code><small>Registers your repository.</small><button class="copy" type="button" aria-label="Copy engram init">Copy</button></li>
-      <li><code>engram admin index --all</code><small>Indexes your code.</small><button class="copy" type="button" aria-label="Copy engram admin index --all">Copy</button></li>
-      <li><code>engram brief</code><small>Briefs your next session.</small><button class="copy" type="button" aria-label="Copy engram brief">Copy</button></li>
-    </ol>
+    <div class="plate">
+      <ol class="cmds">
+        <li><code>cargo build --release</code><small>Builds the single binary.</small><button class="copy" type="button" aria-label="Copy cargo build --release">Copy</button></li>
+        <li><code>engram init</code><small>Registers your repository.</small><button class="copy" type="button" aria-label="Copy engram init">Copy</button></li>
+        <li><code>engram admin index --all</code><small>Indexes your code.</small><button class="copy" type="button" aria-label="Copy engram admin index --all">Copy</button></li>
+        <li><code>engram brief</code><small>Briefs your next session.</small><button class="copy" type="button" aria-label="Copy engram brief">Copy</button></li>
+      </ol>
+    </div>
     <p class="vh" id="copied" aria-live="polite"></p>
     <div class="aside">
       <h3>Works with</h3>

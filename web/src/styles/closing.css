@@ -37,42 +37,59 @@
 .install > * {
   min-width: 0;
 }
+/* The four commands: one terminal card on the dusk plate, one row a command. */
+.install .plate {
+  align-self: start;
+}
 .cmds {
+  counter-reset: cmd;
   margin: 0;
   padding: 0;
   list-style: none;
   display: grid;
-  gap: 8px;
+  gap: 1px;
+  overflow: hidden;
+  background: var(--line);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow);
 }
 .cmds li {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 2px 12px;
+  gap: 2px var(--space-3);
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
   background: var(--bg-deep);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 10px 10px 10px 14px;
 }
 .cmds code {
-  font-size: 0.86rem;
+  font-size: 0.875rem;
   overflow-wrap: anywhere;
+}
+.cmds code::before {
+  content: "$ ";
+  color: var(--accent);
 }
 .cmds small {
   grid-column: 1;
   color: var(--muted);
-  font-size: 0.8rem;
+  font-size: var(--step-caption);
 }
 .copy {
   grid-column: 2;
   grid-row: 1 / span 2;
-  font: 500 0.8rem var(--sans);
+  min-width: 72px;
+  min-height: 36px;
+  font: 500 0.8125rem var(--sans);
   padding: 6px 12px;
-  border-radius: 6px;
+  border-radius: var(--radius-s);
   border: 1px solid var(--edge);
   background: transparent;
   color: var(--text);
   cursor: pointer;
+}
+.copy:hover {
+  background: var(--surface);
 }
 .aside h3 {
   margin-bottom: 8px;
@@ -102,6 +119,14 @@
 }
 .shelf .legend {
   margin: -4px 0 10px;
+}
+.shelf .legend .k-in,
+.shelf .legend .k-out {
+  display: inline-block;
+  inline-size: 16px;
+  margin-inline-end: 8px;
+  vertical-align: middle;
+  border-radius: 2px;
 }
 .shelf .legend .k-in {
   height: 8px;

@@ -1,25 +1,51 @@
-/* How-it-works steps. */
+/* How it works: four steps in order, one thread through them, each with the seal of its bytes. */
 
 .steps {
+  counter-reset: step;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 28px;
+  gap: var(--space-6);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .steps li {
+  counter-increment: step;
+  position: relative;
   min-width: 0;
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--line);
+}
+/* The step number sits on the thread: the steps really are a sequence. */
+.steps li::before {
+  content: counter(step);
+  position: absolute;
+  top: -13px;
+  left: 0;
+  display: grid;
+  place-items: center;
+  inline-size: 26px;
+  block-size: 26px;
+  border-radius: 50%;
+  background: var(--bg);
+  border: 1px solid var(--edge);
+  font: 600 0.75rem / 1 var(--sans);
+  font-variant-numeric: tabular-nums;
+  color: var(--soft);
+}
+.steps li:last-child::before {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 .art {
-  height: 128px;
+  height: 112px;
   display: flex;
   align-items: center;
-  margin-bottom: 14px;
+  margin-bottom: var(--space-4);
 }
 .art > canvas {
-  width: 128px;
-  height: 128px;
+  width: 112px;
+  height: 112px;
 }
 .pair {
   display: flex;
@@ -27,22 +53,53 @@
   gap: 10px;
 }
 .pair canvas {
-  width: 60px;
-  height: 60px;
+  width: 56px;
+  height: 56px;
 }
 .pair span {
   font: 300 2rem / 1 var(--display);
   color: var(--warn);
 }
+.steps h3 {
+  font: 400 1.375rem / 1.2 var(--display);
+}
 .steps p {
-  margin-top: 6px;
+  margin-top: var(--space-2);
   color: var(--muted);
-  font-size: 0.93rem;
+  font-size: 0.9375rem;
 }
 .steps code {
-  display: block;
-  margin-top: 10px;
-  font-size: 0.76rem;
+  display: inline-block;
+  margin-top: var(--space-3);
+  padding: 3px 8px;
+  border-radius: var(--radius-s);
+  background: var(--bg-deep);
+  border: 1px solid var(--line);
+  font-size: 0.75rem;
   color: var(--soft);
   overflow-wrap: anywhere;
+}
+
+/*
+ * Scroll-driven reveal for section openings and big blocks: decorative, so no fallback. No fill:
+ * a block not yet reached is drawn whole (print, full-page capture, find in page), and the fade
+ * starts only as its top edge enters the viewport.
+ */
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: view()) {
+    @keyframes reveal {
+      from {
+        opacity: 0;
+        translate: 0 24px;
+      }
+    }
+    .intro,
+    .steps li,
+    .trust > div,
+    .field-kpis > div {
+      animation: reveal linear;
+      animation-timeline: view();
+      animation-range: entry 0% entry 70%;
+    }
+  }
 }

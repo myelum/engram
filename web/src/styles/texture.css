@@ -1,96 +1,47 @@
-/* Static textured-gradient surfaces: a 5-stop ramp, a hatch and a grain mask. Scanning surfaces get none. */
+/* Kyoto Dusk's texture, woven linen (Styles studio, 8 px basket weave), on framing only. Static masks. */
 
 :root {
-  --tex-hatch: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='11' height='11'%3E%3Cpath d='M-1 1L1 -1M0 11L11 0M10 12L12 10' stroke='%23000' stroke-width='1'/%3E%3C/svg%3E");
-  --tex-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Cpath d='M35 24h1v1h-1zM37 7h1v1h-1zM4 27h1v1h-1zM42 11h1v1h-1zM43 37h1v1h-1zM19 29h1v1h-1zM17 1h1v1h-1zM13 41h1v1h-1zM38 1h1v1h-1zM25 20h1v1h-1zM21 21h1v1h-1zM37 15h1v1h-1zM45 19h1v1h-1zM15 33h1v1h-1zM13 0h1v1h-1zM3 17h1v1h-1zM4 31h1v1h-1zM36 20h1v1h-1zM26 10h1v1h-1zM1 34h1v1h-1zM4 21h1v1h-1zM27 8h1v1h-1zM28 2h1v1h-1zM44 46h1v1h-1zM10 5h1v1h-1zM47 31h1v1h-1zM4 15h1v1h-1zM2 16h1v1h-1zM31 36h1v1h-1zM26 20h1v1h-1zM34 8h1v1h-1zM46 0h1v1h-1zM45 47h1v1h-1zM24 14h1v1h-1zM28 7h1v1h-1zM42 4h1v1h-1zM45 17h1v1h-1zM7 4h1v1h-1zM11 14h1v1h-1zM4 30h1v1h-1zM19 18h1v1h-1zM7 43h1v1h-1zM3 44h1v1h-1zM35 16h1v1h-1zM0 11h1v1h-1zM29 34h1v1h-1zM12 2h1v1h-1zM18 25h1v1h-1zM16 38h1v1h-1zM21 18h1v1h-1zM42 9h1v1h-1zM23 25h1v1h-1zM10 7h1v1h-1zM44 44h1v1h-1zM11 0h1v1h-1zM27 6h1v1h-1zM21 40h1v1h-1zM5 36h1v1h-1zM29 45h1v1h-1zM5 40h1v1h-1zM20 34h1v1h-1zM33 29h1v1h-1zM18 30h1v1h-1zM7 1h1v1h-1zM6 20h1v1h-1zM27 20h1v1h-1zM25 12h1v1h-1zM45 7h1v1h-1zM9 2h1v1h-1zM24 35h1v1h-1zM5 17h1v1h-1zM26 36h1v1h-1zM15 33h1v1h-1zM0 18h1v1h-1zM6 17h1v1h-1zM45 5h1v1h-1zM30 12h1v1h-1zM5 39h1v1h-1zM35 37h1v1h-1zM17 17h1v1h-1zM39 34h1v1h-1zM15 2h1v1h-1zM43 0h1v1h-1zM31 9h1v1h-1zM14 15h1v1h-1zM36 24h1v1h-1zM39 3h1v1h-1zM0 25h1v1h-1zM38 5h1v1h-1zM33 47h1v1h-1zM26 26h1v1h-1zM23 2h1v1h-1zM43 45h1v1h-1zM12 5h1v1h-1zM37 13h1v1h-1zM16 8h1v1h-1zM33 1h1v1h-1zM20 43h1v1h-1zM16 16h1v1h-1zM34 1h1v1h-1zM47 2h1v1h-1zM40 17h1v1h-1zM35 41h1v1h-1zM8 38h1v1h-1zM8 24h1v1h-1zM0 26h1v1h-1zM40 35h1v1h-1zM23 37h1v1h-1zM23 13h1v1h-1zM33 31h1v1h-1z'/%3E%3C/svg%3E");
-  --ramp: linear-gradient(
-    100deg,
-    var(--grad-0) 0%,
-    var(--grad-1) 25%,
-    var(--grad-2) 50%,
-    var(--grad-3) 75%,
-    var(--grad-4) 100%
-  );
-  --medal:
-    radial-gradient(closest-side, var(--halo), transparent 78%),
-    linear-gradient(158deg, var(--grad-0), var(--grad-1) 55%, var(--grad-2));
+  --tex-linen: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8'%3E%3Cpath d='M0 .5H4M4 4.5H8' stroke='%23000' stroke-width='1'/%3E%3Cpath d='M4.5 0V4M.5 4V8' stroke='%23000' stroke-opacity='.55' stroke-width='1'/%3E%3C/svg%3E");
 }
 
-/* The texture layer: ink shows through the masks, so one rule serves both themes. */
-.halo::after,
-section.band::after,
-#field .intro::after {
+/* The hero plate: threads in the theme's ink over the dusk ramp, at the studio's subtle strength. */
+.plate::before {
   content: "";
   position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
   pointer-events: none;
   background-color: var(--tex-ink);
-  mask-image: var(--tex-hatch), var(--tex-grain);
-  -webkit-mask-image: var(--tex-hatch), var(--tex-grain);
+  mask-image: var(--tex-linen);
+  -webkit-mask-image: var(--tex-linen);
+  opacity: var(--tex-hero);
+}
+
+/* The footer rule: one thread of the same weave, at chrome strength. */
+footer {
+  position: relative;
+}
+footer::before {
+  content: "";
+  position: absolute;
+  inset: -1px 0 auto;
+  height: 8px;
+  pointer-events: none;
+  background-color: var(--tex-ink);
+  mask-image: var(--tex-linen);
+  -webkit-mask-image: var(--tex-linen);
   opacity: var(--tex-chrome);
 }
 
-/* Seal showcase: a medallion behind the engraved seal, full specimen strength. */
-.halo {
-  inset: 3%;
-  background: var(--medal);
-  box-shadow: inset 0 0 0 1px var(--line);
-}
-.halo::after {
-  inset: 0;
-  border-radius: 50%;
-  opacity: var(--tex-hero);
-}
-
-/* Chapter caps: a thin ramp above every band, with chrome-strength hatching. */
-section.band {
-  position: relative;
-}
-section.band::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto;
-  height: 10px;
-  background: var(--ramp);
-  border-radius: 0 0 3px 3px;
-}
-section.band::after {
-  inset: 0 0 auto;
-  height: 10px;
-}
-
-/* Field telemetry header: a cover cap above the heading, never behind text. */
-#field .intro {
-  position: relative;
-}
-#field .intro::before {
-  content: "";
-  display: block;
-  height: 72px;
-  margin-bottom: 24px;
-  border-radius: 10px;
-  background: var(--ramp);
-  box-shadow: inset 0 0 0 1px var(--line);
-}
-#field .intro::after {
-  inset: 0 0 auto;
-  height: 72px;
-  border-radius: 10px;
-  opacity: var(--tex-hero);
-}
-
-/* Flat, high-contrast fallback: no ramp, no medal, no hatching; a plain rule marks each band. */
-@media (prefers-reduced-motion: reduce), (prefers-contrast: more), (forced-colors: active) {
-  .halo {
+/* Flat, high-contrast fallback: no ramp and no weave. */
+@media (prefers-contrast: more), (forced-colors: active) {
+  .plate {
     background: none;
+    border: 1px solid var(--line);
   }
-  .halo::after,
-  section.band::before,
-  section.band::after,
-  #field .intro::before,
-  #field .intro::after {
+  .plate::before,
+  footer::before {
     display: none;
-  }
-  section.band {
-    border-top: 1px solid var(--line);
   }
 }

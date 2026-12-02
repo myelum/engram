@@ -73,13 +73,7 @@ function showVerdict(hash: string): void {
   setText("h-now", hash.slice(0, 8));
   setText("eq", ok ? "=" : "≠");
   byId("eq").setAttribute("aria-label", ok ? "matches" : "does not match");
-  byId("seal").setAttribute(
-    "aria-label",
-    ok
-      ? "Seal engraved from the hash of src/sync/retry.rs. It is whole: the bytes match."
-      : "Seal engraved from the new hash of src/sync/retry.rs. It is broken: the bytes changed.",
-  );
-  drawSmall(byId<HTMLCanvasElement>("mini-now"), 56, hash, { broken: !ok });
+  drawSmall(byId<HTMLCanvasElement>("mini-now"), 44, hash, { broken: !ok });
 }
 
 /** Redraws the highlight and the hash line from the textarea; returns the file's hash. */
@@ -132,8 +126,8 @@ export type Editor = {
   readonly demoAfter: (ms: number) => void;
 };
 
-/** Wires the demo textarea and its button; `onHash` hears every settled hash. */
-export function createEditor(onHash: (hash: string) => void): Editor {
+/** Wires the demo textarea and its button. */
+export function createEditor(): Editor {
   const area = byId<HTMLTextAreaElement>("code");
   let current = THEN_HASH;
   let touched = false;
@@ -143,7 +137,6 @@ export function createEditor(onHash: (hash: string) => void): Editor {
   const settle = (hash: string) => {
     current = hash;
     showVerdict(hash);
-    onHash(hash);
   };
   const stop = () => {
     stopTyping();

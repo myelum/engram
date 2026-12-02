@@ -1,34 +1,36 @@
-/* Page ground, type, header, bands and footer. */
+/* Page ground, type, the sticky header with its reading line, bands and footer. */
 
 * {
   box-sizing: border-box;
 }
 html {
-  scroll-behavior: smooth;
-}
-@media (prefers-reduced-motion: reduce) {
-  html {
-    scroll-behavior: auto;
+  scroll-padding-top: calc(var(--header-h) + var(--space-4));
+  @media (prefers-reduced-motion: no-preference) {
+    scroll-behavior: smooth;
   }
 }
 :root {
   scrollbar-color: var(--edge) var(--bg);
-  padding-block: env(safe-area-inset-top, 0px) env(safe-area-inset-bottom, 0px);
 }
 body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font: 16px / 1.55 var(--sans);
-  padding-left: max(16px, env(safe-area-inset-left, 0px));
-  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  font: 400 var(--step-body) / 1.55 var(--sans);
+  -webkit-font-smoothing: antialiased;
 }
 .wrap {
-  max-width: 1160px;
+  max-width: 1200px;
   margin: 0 auto;
+  padding-inline: max(var(--space-5), env(safe-area-inset-left, 0px))
+    max(var(--space-5), env(safe-area-inset-right, 0px));
+}
+main:focus {
+  outline: none;
 }
 a {
   color: var(--soft);
+  text-underline-offset: 0.18em;
 }
 h1,
 h2 {
@@ -39,14 +41,14 @@ h2 {
   text-wrap: balance;
 }
 h1 {
-  font-size: clamp(3rem, 6.4vw, 5rem);
-  line-height: 0.98;
-  letter-spacing: -0.018em;
+  font-size: var(--step-display);
+  line-height: 1.02;
+  letter-spacing: -0.02em;
 }
 h2 {
-  font-size: clamp(2.1rem, 4vw, 3.1rem);
-  line-height: 1.04;
-  letter-spacing: -0.01em;
+  font-size: clamp(1.875rem, 1.45rem + 1.7vw, 2.875rem);
+  line-height: 1.08;
+  letter-spacing: -0.012em;
 }
 h3 {
   font: 600 1rem / 1.35 var(--sans);
@@ -66,6 +68,10 @@ pre,
 textarea {
   font-family: var(--mono);
 }
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
 /* Read by screen readers only. */
 .vh {
   position: absolute;
@@ -76,109 +82,232 @@ textarea {
   white-space: nowrap;
 }
 
-header {
+/* Header: sticky glass bar; the page stays readable behind it at every width. */
+.top {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-header);
+  background: var(--glass);
+  backdrop-filter: blur(14px) saturate(1.2);
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
+  border-bottom: 1px solid color-mix(in oklab, var(--line) 70%, transparent);
+}
+.top-in {
+  max-width: 1200px;
+  min-height: var(--header-h);
+  margin: 0 auto;
+  padding-inline: max(var(--space-5), env(safe-area-inset-left, 0px))
+    max(var(--space-5), env(safe-area-inset-right, 0px));
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  padding-block: 16px;
+  gap: var(--space-5);
 }
 .brand {
   display: flex;
   align-items: center;
   gap: 10px;
-  font: 400 1.6rem var(--display);
+  margin-inline-end: auto;
+  font: 400 1.5rem / 1 var(--display);
+  color: var(--text);
+  text-decoration: none;
 }
 .brand canvas {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
 }
 nav {
   display: flex;
   align-items: center;
-  gap: 22px;
-  font-size: 0.93rem;
+  gap: var(--space-1);
+  font-size: 0.9375rem;
 }
 nav a {
+  position: relative;
+  padding: 10px 12px;
   white-space: nowrap;
   color: var(--muted);
   text-decoration: none;
+  border-radius: var(--radius-s);
+  transition: color 0.15s;
 }
-a:focus-visible,
-button:focus-visible,
-summary:focus-visible {
-  outline: 2px solid var(--heat-3);
-  outline-offset: 3px;
+nav a::after {
+  content: "";
+  position: absolute;
+  inset: auto 12px 4px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  scale: 0 1;
+  transform-origin: left;
 }
-nav a:hover {
+nav a:hover,
+nav a[aria-current="true"] {
   color: var(--text);
 }
-
-section.band {
-  padding-block: 60px;
+nav a[aria-current="true"]::after {
+  scale: 1 1;
 }
-.intro {
-  max-width: 62ch;
-  margin-bottom: 34px;
-}
-.intro p {
-  margin-top: 12px;
-  color: var(--soft);
-}
-footer {
-  display: flex;
-  align-items: center;
-  gap: 24px;
-  border-top: 1px solid var(--line);
-  padding-block: 32px 40px;
-  color: var(--muted);
-  font-size: 0.84rem;
-}
-#releases {
-  width: 132px;
-  height: 132px;
-  flex: none;
-}
-footer div {
-  min-width: 0;
-  display: grid;
-  gap: 8px;
-}
-
-.skip-link {
-  position: fixed;
-  inset-block-start: 12px;
-  inset-inline-start: 12px;
-  z-index: 100;
-  padding: 8px 14px;
-  border-radius: 8px;
-  background: var(--button);
-  color: var(--on-button);
-  transform: translateY(-200%);
-}
-.skip-link:focus {
-  transform: none;
+@media (prefers-reduced-motion: no-preference) {
+  nav a::after {
+    transition: scale 0.25s var(--ease-out);
+  }
 }
 .theme {
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  flex: none;
+  width: 40px;
+  height: 40px;
   padding: 0;
-  border: 1px solid var(--edge);
-  border-radius: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
   background: transparent;
   color: var(--muted);
   cursor: pointer;
+  transition:
+    color 0.15s,
+    border-color 0.15s;
 }
 .theme span {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   border: 1.5px solid currentColor;
   border-radius: 50%;
   background: linear-gradient(90deg, transparent 50%, currentColor 50%);
 }
 .theme:hover {
   color: var(--text);
+  border-color: var(--edge);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .theme span {
+    transition: rotate 0.4s var(--ease-out);
+  }
+  .theme:active span {
+    rotate: 180deg;
+  }
+}
+
+/* The reading line: how far down the page the reader is, drawn by scroll alone. */
+.readline {
+  position: fixed;
+  inset: 0 0 auto;
+  height: 2px;
+  z-index: calc(var(--z-header) + 1);
+  background: var(--accent);
+  transform-origin: left;
+  scale: 0 1;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: scroll()) {
+    @keyframes read {
+      to {
+        scale: 1 1;
+      }
+    }
+    .readline {
+      animation: read linear both;
+      animation-timeline: scroll(root block);
+    }
+  }
+}
+
+section.band {
+  padding-block: var(--space-9) var(--space-8);
+  border-top: 1px solid var(--line);
+}
+.intro {
+  max-width: 60ch;
+  margin-bottom: var(--space-7);
+}
+.intro p {
+  margin-top: var(--space-4);
+  font-size: var(--step-lead);
+  line-height: 1.5;
+  color: var(--soft);
+}
+
+footer {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  border-top: 1px solid var(--line);
+  padding-block: var(--space-6) var(--space-7);
+  color: var(--muted);
+  font-size: var(--step-caption);
+}
+#releases {
+  width: 120px;
+  height: 120px;
+  flex: none;
+}
+footer div {
+  min-width: 0;
+  display: grid;
+  gap: var(--space-2);
+  max-width: 80ch;
+}
+
+.skip-link {
+  position: fixed;
+  inset-block-start: var(--space-3);
+  inset-inline-start: var(--space-3);
+  z-index: var(--z-skip);
+  padding: var(--space-2) 14px;
+  border-radius: var(--radius-s);
+  background: var(--accent);
+  color: var(--on-accent);
+  translate: 0 -200%;
+}
+.skip-link:focus {
+  translate: none;
+}
+
+/* Buttons: one primitive, three looks. A press sinks a little; nothing else moves. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 10px 18px;
+  font: 600 0.9375rem / 1.2 var(--sans);
+  border-radius: var(--radius-m);
+  border: 1px solid var(--edge);
+  background: transparent;
+  color: var(--text);
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.15s,
+    border-color 0.15s,
+    color 0.15s;
+}
+.btn:hover {
+  color: var(--text);
+  background: var(--surface);
+}
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.btn.primary:hover {
+  background: color-mix(in oklab, var(--accent) 88%, var(--text));
+}
+@media (prefers-reduced-motion: no-preference) {
+  .btn,
+  .copy,
+  .seg button,
+  .models [role="tab"] {
+    transition-property: background-color, border-color, color, scale;
+    transition-duration: 0.15s;
+  }
+  .btn:active,
+  .copy:active,
+  .seg button:active,
+  .models [role="tab"]:active {
+    scale: 0.97;
+  }
 }

@@ -1,4 +1,4 @@
-/** The engram product page: wires the seal demo, the benchmark panels and the motion. */
+/** The engram product page: wires the demo file, the benchmark panels, the page nav and the motion. */
 
 import "@fontsource-variable/newsreader/opsz.css";
 import "@fontsource-variable/geist/wght.css";
@@ -18,9 +18,9 @@ import "./styles/texture.css";
 import { byId, ease, easeOut } from "./dom.ts";
 import { CHANGED_HASH, THEN_HASH } from "./hero/demo-source.ts";
 import { createEditor } from "./hero/editor.ts";
-import { createHeroSeal } from "./hero/seal.ts";
 import { RELEASES } from "./lib/content.ts";
 import { counter, onFirstView, tween } from "./motion.ts";
+import { trackSections } from "./nav.ts";
 import {
   bindFilters,
   buildNotes,
@@ -32,13 +32,12 @@ import { drawReleaseDisc, drawSmall } from "./seal/figure.ts";
 import { initTheme } from "./theme.ts";
 
 const versions = RELEASES.map((r) => r.version);
-const seal = createHeroSeal(THEN_HASH);
-const editor = createEditor((hash) => seal.morphTo(hash));
+const editor = createEditor();
 
 /** One of the "How it works" seals; `progress` engraves it part way. */
 function drawStepSeal(canvas: HTMLCanvasElement, progress = 1): void {
   const now = canvas.dataset.seal === "now";
-  const size = canvas.closest(".pair") ? 60 : 128;
+  const size = canvas.closest(".pair") ? 56 : 112;
   drawSmall(canvas, size, now ? CHANGED_HASH : THEN_HASH, {
     broken: now,
     sweep: progress * Number(canvas.dataset.sweep ?? 1),
@@ -49,9 +48,9 @@ const releaseDisc = byId<HTMLCanvasElement>("releases");
 
 /** Every canvas, drawn complete; used at load and when the theme changes. */
 function drawStatic(): void {
-  drawSmall(byId<HTMLCanvasElement>("mark"), 30, THEN_HASH);
-  drawSmall(byId<HTMLCanvasElement>("mini-then"), 56, THEN_HASH);
-  drawSmall(byId<HTMLCanvasElement>("mini-now"), 56, editor.hash(), {
+  drawSmall(byId<HTMLCanvasElement>("mark"), 28, THEN_HASH);
+  drawSmall(byId<HTMLCanvasElement>("mini-then"), 44, THEN_HASH);
+  drawSmall(byId<HTMLCanvasElement>("mini-now"), 44, editor.hash(), {
     broken: editor.hash() !== THEN_HASH,
   });
   for (const canvas of document.querySelectorAll<HTMLCanvasElement>("[data-seal]"))
@@ -115,22 +114,6 @@ function playOnView(): void {
   });
 }
 
-function redrawOnResize(): void {
-  const wrap = document.querySelector(".wrap");
-  if (!wrap) return;
-  let seen = Math.round(wrap.clientWidth);
-  let timer = 0;
-  new ResizeObserver(([entry]) => {
-    const width = Math.round(entry?.contentRect.width ?? seen);
-    if (width === seen) return;
-    seen = width;
-    window.clearTimeout(timer);
-    timer = window.setTimeout(() => {
-      seal.draw();
-    }, 80);
-  }).observe(wrap);
-}
-
 /** Copies a command, or selects it when the clipboard is closed, and says which happened. */
 function bindCopyButtons(): void {
   const status = byId("copied");
@@ -158,14 +141,9 @@ buildReleaseBars();
 buildNotes();
 bindFilters();
 bindCopyButtons();
-initTheme(() => {
-  seal.draw();
-  drawStatic();
-});
-redrawOnResize();
+initTheme(drawStatic);
 drawStatic();
 drawBench();
-seal.draw();
 playOnView();
-seal.start();
+trackSections();
 editor.demoAfter(4200);

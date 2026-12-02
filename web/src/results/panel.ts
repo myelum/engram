@@ -4,7 +4,7 @@ import { byId, say } from "../dom.ts";
 import { formatNumber } from "../lib/format.ts";
 import { TRAPS16 } from "../lib/round16-data.ts";
 import { CURRENT, MODEL_RUNS, NO_TRAP_FOLLOWED, type SuiteId } from "../lib/rounds.ts";
-import { onFirstView } from "../motion.ts";
+import { morph, onFirstView } from "../motion.ts";
 import { drawBars } from "./bars.ts";
 import {
   ARMS,
@@ -131,8 +131,9 @@ export function bindFilters(): void {
   buildGlance();
   selectTab(suiteList(), view.suite);
   selectTab(modelList(), view.model);
-  bindTabs(suiteList(), pickSuite);
-  bindTabs(modelList(), pickModel);
+  const panel = byId("task-panel");
+  bindTabs(suiteList(), (id) => morph(panel, () => pickSuite(id)));
+  bindTabs(modelList(), (key) => morph(byId("model-panel"), () => pickModel(key)));
 }
 
 /** Fills the list of places the current release did worse. */

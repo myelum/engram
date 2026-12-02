@@ -1,27 +1,47 @@
 # Engram showcase: design direction
 
 One page that explains Engram to a developer who has never heard of it, and proves it with data.
+The first screen answers three questions without a scroll: what it is, why it matters, and the
+numbers. Everything after it is evidence, in the order a sceptical reader asks for it.
 
-## The idea: a seal over the bytes
+## Style: Kyoto Dusk with Editorial Precision
 
-Engram verifies by bytes: same content, same hash. The page makes that visible.
+Both come from the Styles studio (`/mnt/work/styles`, `src/data/`), copied exactly.
 
-- **The seal.** A guilloché figure (the engraved security pattern on banknotes) drawn from a git
-  blob hash. In the hero it is drawn from the demo file the reader can edit: change one byte and
-  the figure morphs and its rim breaks, while the check turns to "needs a rerun".
-- **One accent.** Orange marks Engram and what is current. Baselines stay neutral.
+- **Palette: Kyoto Dusk** (atmospheric pack): nocturnal indigo glowing toward lantern peach and
+  torii ember. It keeps the page's night-and-lantern identity, its light mode is cool white
+  (`#F2F4F8`) instead of cream, and the studio built it for developer tools.
+- **Fonts: Editorial Precision**: Newsreader display, Geist text, Geist Mono for code. Already
+  bundled, so the restyle adds no font bytes.
+- **Texture: woven linen** (the palette's own), on framing only: the hero plate, the install plate
+  and one thread above the footer. Never behind text, charts, tables or code.
+- **Type scale:** the studio's fluid steps (`--step-caption` … `--step-display`).
+
+## The idea: a check over the bytes
+
+Engram verifies by bytes: same content, same hash. The page makes that visible once, in the hero.
+
+- **The plate.** The dusk ramp under linen frames a live demo: a file you can edit, the line
+  `engram brief` prints for it, and the check. Change one byte and the check turns to "needs a
+  rerun", the two small seals stop matching and the brief line says why.
+- **Small seals.** A guilloché figure (the engraved pattern on banknotes) drawn from a git blob
+  hash marks the brand, the hero's then/now pair, the four steps and the release disc. The large
+  rotating hero seal is gone: it cost a canvas loop at load and said less than the demo.
+- **One accent.** Orange marks Engram, what is current and the primary action. Baselines stay
+  neutral.
 - **Plain claims.** Every chart says what to take from it. Losses sit next to wins.
 
 ## Page order
 
 | Section | Job |
 | --- | --- |
-| Hero | Headline, the seal, the editable demo file and its verdict |
-| Figures | Three headline numbers against starting from scratch |
-| `#how` | A handoff in four steps, each with its seal |
-| `#results` | Task and model filters, the picked model's three answers and two charts, table, earlier releases, speed, losses, method |
+| Header | Sticky glass bar: brand, How it works, Results, In the field, Install, theme. A reading line along the top edge |
+| Hero | Headline, lede, three medians, what they hide (one click), Install and benchmark buttons; the demo on the plate |
+| `#how` | A handoff in four numbered steps, each with its seal |
+| `#results` | Task and model filters, the picked model's three answers and bars, table, earlier releases, speed, every loss (two columns), method |
+| `#field` | Real sprint telemetry, the labelled projection and what it does not show |
 | `#trust` | Three guarantees and "How long a note can stay in the briefing" |
-| `#install` | Four commands, harnesses, what is new |
+| `#install` | Four commands as one terminal card on a plate, harnesses, what is new |
 | Footer | One engraved band per release |
 
 The words are static HTML in `index.html`. Scripts draw the seals, the editor and the benchmark
@@ -36,26 +56,36 @@ panels.
 
 ## Type
 
-- Display: Newsreader, weight 300. Headlines and large numbers.
+- Display: Newsreader, weight 300. Headlines, step titles and large numbers.
 - Text and UI: Geist.
 - Hashes, commands and code only: Geist Mono. Never for decorative labels.
-- No all-caps labels, no eyebrow lines above headings, no arrows on buttons.
+- No eyebrow lines above headings, no arrows on buttons. The only capitals are the field band's
+  measured and projected tags, which a test requires word for word.
 
 ## Colour
 
-Dark is deep navy with ivory ink. Light is cool white paper with navy ink. All colour is OKLCH
-tokens in `styles/tokens.css`; the dark values sit on `:root`, the light ones under the system
-preference and under `data-theme="light"`. The header button stores a choice under `engram-theme`,
+All colour is the palette's hex tokens in `styles/tokens.css`; the dark values sit on `:root`,
+the light ones under the system preference and under `data-theme="light"`. Text pairs pass AA in
+both themes (muted text 5.5:1 or more). The header button stores a choice under `engram-theme`,
 and `public/theme-init.js` applies it before first paint. `index.html`, `theme.ts` and
-`public/favicon.svg` repeat the ground as hex.
+`public/favicon.svg` repeat the ground as hex. A theme switch is instant: never a cross-fade of
+the whole page.
 
 ## Motion
 
-- On load the hero seal is engraved. Its layers then turn slowly and lean towards a mouse.
-- After 4.2 s the demo file changes once, unless the reader has already touched it.
-- Each other block plays once, when first seen: counted numbers, engraved step seals, token
-  squares, release bars, the briefing bars and the footer disc.
-- Nothing flashes. Large areas never switch quickly between bright and dark.
+Only `transform` and `opacity` move. Nothing flashes, and large areas never switch between bright
+and dark.
+
+- **Load:** one orchestrated entrance. The headline, lede, numbers and buttons rise in turn, then
+  the plate.
+- **Demo:** after 4.2 s the file changes once, unless the reader has already touched it.
+- **Scroll:** the reading line grows with the page, section openings and step, trust and field
+  blocks fade up as they enter (CSS scroll-driven animations, no fill, so unreached blocks print
+  and capture whole). Counted numbers, step seals, release bars, benchmark bars, briefing bars and
+  the footer disc still play once when first seen.
+- **Controls:** buttons and tabs sink slightly when pressed; the current section's nav link gets
+  an underline; switching a task or model is a view transition scoped to its panel, so the rest
+  of the page stays live.
 - `prefers-reduced-motion`: everything is drawn at rest, and the demo waits for the reader.
 
 ## Data
@@ -88,18 +118,20 @@ and `public/theme-init.js` applies it before first paint. `index.html`, `theme.t
 
 | Path | Job |
 | --- | --- |
-| `main.ts` | Wires everything; redraws on theme and width changes |
-| `hero/` | The seal in the hero, the editor and its git blob hash |
+| `main.ts` | Wires everything; redraws the seals on a theme change |
+| `nav.ts` | Marks the header link of the section under the reading line |
+| `hero/` | The demo editor, its verdict and its git blob hash |
 | `seal/figure.ts` | Draws a figure from a hash: layers, rim, small seals, release disc |
 | `results/` | Filters, answers, token and time squares, table and release bars |
 | `scripts/bench-data.ts` | Reduces the benchmark's runs to the medians the page ships |
-| `motion.ts` | Play-once-on-view and tweening |
+| `motion.ts` | Play-once-on-view, tweening and scoped view transitions |
 | `styles/` | Tokens first, then one file per part; `responsive.css` last |
 
 ## Floor
 
 - 320 px to 1920 px, both themes, keyboard only, 200 % zoom.
-- Only 2D canvas and SVG: no WebGL.
+- Only 2D canvas and SVG: no WebGL. `chapters/`, `charts/`, `components/`, `hooks/`, `stage/`,
+  `App.tsx` and `main.tsx` are an older React and three.js page that `index.html` no longer loads.
 - CSP is `script-src 'self'`: no inline scripts, no CDN. Fonts are bundled.
 
 ## Deploy warning

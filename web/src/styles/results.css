@@ -259,3 +259,20 @@ details ul {
   gap: 8px;
   color: var(--soft);
 }
+
+/* The losses of the benchmark rounds: full width, two columns where there is room. */
+#results .caveat {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+#results .caveat ul {
+  display: block;
+  max-width: none;
+  columns: 2 24rem;
+  column-gap: var(--space-7);
+  font-size: 0.9375rem;
+}
+#results .caveat li {
+  break-inside: avoid;
+  margin-bottom: var(--space-2);
+}
