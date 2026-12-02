@@ -190,6 +190,20 @@ describe("the headline figures", () => {
     );
   });
 
+  it("shows what the medians hide beside them, with no click", () => {
+    const hero = page.match(/<section class="hero"[\s\S]*?<\/section>/)?.[0] ?? "";
+    const figures = hero.indexOf('<dl class="figures">');
+    const hide = hero.indexOf("Resuming, Hy4 read");
+    expect(figures).toBeGreaterThan(-1);
+    expect(hide).toBeGreaterThan(figures);
+    expect(hero.slice(figures, hide)).not.toContain("<details");
+  });
+
+  it("names the release whose brief the demo prints", () => {
+    const [{ version } = { version: "" }] = CURRENT;
+    expect(page).toMatch(new RegExp(`\\$ engram brief <span class="cmt"># ${version}</span>`));
+  });
+
   it("states the indexing and brief times", () => {
     for (const { time } of INDEXING_ROWS) {
       const [value = "", unit = ""] = time.split(" ");
@@ -261,6 +275,13 @@ describe("the measurements switchers", () => {
   it("keeps the setup swatch on the benchmark legend, not the trust shelf", () => {
     expect(compare).toContain(".legend li[data-arm]::before");
     expect(compare).not.toMatch(/\.legend li::before/);
+  });
+
+  it("morph only the model panel, so both rows of tabs stay clickable", async () => {
+    const panel = await Bun.file(new URL("./results/panel.ts", import.meta.url)).text();
+    const scopes = [...panel.matchAll(/morph\(([^,]+),/g)].map(([, scope]) => scope);
+    expect(scopes).toHaveLength(2);
+    for (const scope of scopes) expect(scope).toBe('byId("model-panel")');
   });
 
   it("name their tab panels, and show every model before the table", () => {
