@@ -7,7 +7,7 @@ import { buildCoverage, buildLeases, claimed, snapshotLine } from "./field.ts";
 import { buildHeat, buildHeatKey } from "./heat.ts";
 import { MODELS, SUITES } from "./labels.ts";
 import { drawReleases } from "./release.ts";
-import { lossLine, type Pick, pct, type Tile, tileOf } from "./stats.ts";
+import { gapsLine, lossLine, type Pick, pct, type Tile, tileOf } from "./stats.ts";
 import { arriveOnce, bindStrip, drawStrip, pickModel, type Strip } from "./strip.ts";
 import { heatTable, releaseTable, stripTable } from "./table.ts";
 import { bindTabs, selectTab } from "./tabs.ts";
@@ -100,7 +100,6 @@ function playReleases(frame: HTMLElement): void {
     play: () => {
       frame.dataset.motion = "go";
     },
-    inset: "-20%",
   });
 }
 
@@ -121,6 +120,7 @@ export function initResults(): void {
   bindTips(heat.closest("figure") ?? heat);
   byId("heat-table").replaceChildren(heatTable());
   byId("loss-line").textContent = lossLine(3);
+  byId("method-gaps").textContent = gapsLine();
   bindTableToggles();
   buildCoverage(byId("fd-cover"));
   buildLeases(byId("fd-bar"), byId("fd-key"));

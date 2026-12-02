@@ -58,24 +58,49 @@ export function placeTip(box: HTMLElement, frame: HTMLElement, x: number, y: num
   box.style.top = `${y}px`;
 }
 
-/** Hover tooltips for every `[data-tip]` mark inside `root`; lines are split by "|". */
+/** Marks `node` as a tip target: a keyboard stop that reads the tip's words as its name. */
+export function tipMark(node: Element, tip: string): void {
+  node.setAttribute("data-tip", tip);
+  node.setAttribute("tabindex", "0");
+  node.setAttribute("aria-label", tip.split("|").join(", "));
+  if (node instanceof SVGElement) node.setAttribute("role", "img");
+}
+
+/**
+ * Tooltips for every `[data-tip]` mark inside `root`, on pointer hover and on keyboard focus;
+ * lines are split by "|". Escape closes the tip without leaving the mark.
+ */
 export function bindTips(root: HTMLElement): void {
   const box = el("div", "rs-tip");
   box.hidden = true;
   box.setAttribute("aria-hidden", "true");
   root.append(box);
-  root.addEventListener("pointerover", (event) => {
-    const mark = (event.target as Element).closest<Element>("[data-tip]");
-    if (!mark) return;
+  const markOf = (event: Event) => (event.target as Element).closest<Element>("[data-tip]");
+  const open = (mark: Element) => {
     const [lead = "", ...lines] = (mark.getAttribute("data-tip") ?? "").split("|");
     fillTip(box, { lead, lines });
     const at = mark.getBoundingClientRect();
     const frame = root.getBoundingClientRect();
     placeTip(box, root, at.left + at.width / 2 - frame.left, at.top - frame.top - 6);
+  };
+  root.addEventListener("pointerover", (event) => {
+    const mark = markOf(event);
+    if (mark) open(mark);
   });
   root.addEventListener("pointerout", (event) => {
     const to = (event.relatedTarget as Element | null)?.closest("[data-tip]");
     if (!to) box.hidden = true;
+  });
+  root.addEventListener("focusin", (event) => {
+    const mark = markOf(event);
+    if (mark) open(mark);
+  });
+  root.addEventListener("focusout", (event) => {
+    const to = (event.relatedTarget as Element | null)?.closest("[data-tip]");
+    if (!to) box.hidden = true;
+  });
+  root.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") box.hidden = true;
   });
 }
 

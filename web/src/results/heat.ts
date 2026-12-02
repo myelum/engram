@@ -3,7 +3,7 @@
  * the model's own baseline, warm cells more; each cell prints its change and its passes.
  */
 
-import { el } from "./draw.ts";
+import { el, tipMark } from "./draw.ts";
 import { MODELS, SUITES } from "./labels.ts";
 import { binOf } from "./scale.ts";
 import { compact, type HeatCell, heatOf, pct } from "./stats.ts";
@@ -27,12 +27,15 @@ function cellOf(cell: HeatCell | undefined, model: string, task: string): HTMLEl
   box.append(passes);
   if (cell.lowN) box.append(el("span", "hm-flag", `n=${cell.runs}`));
   else if (cell.p !== null && cell.p < 0.05) box.append(el("span", "hm-flag", "p<.05"));
-  box.dataset.tip = [
-    `${pct(cell.vsScratch)} tokens`,
-    `${model} · ${task}`,
-    `median ${compact(cell.tokens)} vs ${compact(cell.baseTokens)}`,
-    `passed ${cell.passed}/${cell.runs}, baseline ${cell.basePassed}/${cell.runs}`,
-  ].join("|");
+  tipMark(
+    box,
+    [
+      `${pct(cell.vsScratch)} tokens`,
+      `${model} · ${task}`,
+      `median ${compact(cell.tokens)} vs ${compact(cell.baseTokens)}`,
+      `passed ${cell.passed}/${cell.runs}, baseline ${cell.basePassed}/${cell.runs}`,
+    ].join("|"),
+  );
   return box;
 }
 

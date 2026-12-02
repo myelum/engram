@@ -12,6 +12,7 @@ import "./styles/hero.css";
 import "./styles/board.css";
 import "./styles/how.css";
 import "./styles/results.css";
+import "./styles/strip.css";
 import "./styles/heat.css";
 import "./styles/field.css";
 import "./styles/trust.css";
@@ -45,7 +46,6 @@ function countOnView(): void {
           tween(1300, (t) => count(easeOut(t)), 300 + i * 200);
         }
       },
-      inset: "-8%",
     });
   }
 }
@@ -62,7 +62,6 @@ function playOnView(): void {
       play: () => {
         block.dataset.motion = "go";
       },
-      inset: "-18%",
     });
   }
 }

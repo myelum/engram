@@ -46,7 +46,8 @@ to the new hash. That is the product in one gesture: memory that says when it st
 - The strip plot's runs fall into place left to right once, within 0.4 s; the release bars grow
   from zero once. Picking a model slides each median tick to that model's median.
 - A mustard reading line under the header follows the scroll (scroll-driven, where supported).
-- `prefers-reduced-motion`: everything is drawn at once and the demo waits for the reader.
+- `prefers-reduced-motion`: everything is drawn at once and the demo waits for the reader. Print
+  draws every chart in full (`motion.css`). A block plays on its first visible pixel, never later.
 - No full-screen colour change is ever animated. A flap is one small tile.
 
 ## Data
@@ -57,7 +58,7 @@ to the new hash. That is the product in one gesture: memory that says when it st
 - Only the 1.6 round is shown: engram 1.4.0, 1.5.0 and 1.6.0 on the same models, tasks and harness.
   Trap runs and cells of one run (Hy4's hand-over) stay off the charts; the table names them.
 - Numbers written into `index.html` are checked against the data by `page.test.ts`; the briefing
-  times come from `lib/heat-model.ts`. Tiles, captions and the loss line are written from the data.
+  times come from `lib/heat-model.ts`. Tiles, captions, the loss line and the significance note (`gapsLine`) are written from the data.
 - Rounds never mix: each model is compared only with its own runs, in its own round.
 - A task's baseline is a fresh start; for Hand over it is the notes file the first agent leaves.
 - Medians include failed and timed-out runs. A round that is still running says how far it is.
@@ -84,7 +85,7 @@ to the new hash. That is the product in one gesture: memory that says when it st
 | `results/` | Tiles, strip plot, release bars, win/loss grid, tables and the field figures |
 | `nav.ts` | Marks the header link of the section under the reading line |
 | `motion.ts` | Play-once-on-view, tweening and scoped view transitions |
-| `styles/` | Fonts and tokens first, then one file per part, motion and texture last |
+| `styles/` | Fonts and tokens first, then one file per part (`strip.css` the strip plot, `heat.css` release bars and the grid), motion and texture last |
 | `scripts/results-data.ts` | Reduces the benchmark audit's dataset to the numbers the page ships |
 
 ## Floor

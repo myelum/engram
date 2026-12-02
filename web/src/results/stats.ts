@@ -1,7 +1,7 @@
 /** What the results charts say, read from the generated module: tiles, rows, releases, losses. */
 
 import { CELLS, RUNS, TOTALS } from "./bench.generated.ts";
-import { ARMS, armName, modelName, NEWEST, RELEASES, suiteLabel } from "./labels.ts";
+import { ARMS, armName, MODELS, modelName, NEWEST, RELEASES, suiteLabel } from "./labels.ts";
 import { median } from "./scale.ts";
 import type { ArmId, Cell, ModelId, Run, SuiteId, Total } from "./types.ts";
 
@@ -135,3 +135,24 @@ export function lossLine(count: number): string {
 
 /** Cells too small to chart, which the table names instead. */
 export const smallCells = (): Cell[] => CELLS.filter((c) => c.lowN);
+
+/** "A", "A and B", "A, B and C". */
+const andList = (items: readonly string[]): string =>
+  items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : (items[0] ?? "");
+
+/** The method note on sample size and significance, counted from the cells it describes. */
+export function gapsLine(): string {
+  const charted = CELLS.filter((c) => c.arm === NEWEST && !c.lowN);
+  const clear = charted.filter((c) => c.p !== null && c.p < 0.05);
+  const fixers = clear
+    .filter((c) => c.suite === "coding")
+    .map((c) => MODELS.find((m) => m.id === c.model)?.short ?? c.model);
+  const fixes =
+    fixers.length === 0
+      ? "and none on bug fixes does"
+      : fixers.length === 1
+        ? `and on bug fixes only ${fixers[0]}'s does`
+        : `and on bug fixes ${andList(fixers.map((n) => `${n}'s`))} do`;
+  const most = Math.max(...CELLS.map((c) => c.runs));
+  return `At most ${most} runs per model, task and setup: ${clear.length} of ${charted.length} ${NEWEST.replace("engram-", "engram ")} gaps reach p<.05, ${fixes}.`;
+}

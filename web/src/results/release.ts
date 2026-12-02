@@ -3,7 +3,7 @@
  * task's baseline, as bars around zero. Left of zero read less. One round, so one harness.
  */
 
-import { label, monoWidth, svg } from "./draw.ts";
+import { label, monoWidth, svg, tipMark } from "./draw.ts";
 import { suiteLabel } from "./labels.ts";
 import { linearScale, linearTicks } from "./scale.ts";
 import { pct, progression, totalOf } from "./stats.ts";
@@ -60,10 +60,13 @@ function drawGroup(
       {
         class: "rv-bar",
         "data-sign": sign,
-        "data-tip": `${pct(step.change)} tokens|${step.arm.replace("-", " ")} on ${suiteLabel(suite)}|${total.passed}/${total.runs} runs passed`,
         style: `--i:${i}`,
       },
       g,
+    );
+    tipMark(
+      bar,
+      `${pct(step.change)} tokens|${step.arm.replace("-", " ")} on ${suiteLabel(suite)}|${total.passed}/${total.runs} runs passed`,
     );
     label(step.arm.replace("engram-", ""), { class: "rv-rel", x: 0, y: y + 12 }, bar);
     svg("path", { d: barPath(x(0), x(step.change), y) }, bar);
@@ -94,7 +97,7 @@ export function drawReleases(frame: HTMLElement, width: number): void {
   const x = linearScale(lo, hi, left + pad, width - pad);
   const rows = changes.length;
   const height = groups.length * (HEAD + GAP) + rows * ROW + 24;
-  const root = svg("svg", { width, height, viewBox: `0 0 ${width} ${height}`, role: "img" });
+  const root = svg("svg", { width, height, viewBox: `0 0 ${width} ${height}`, role: "group" });
   root.setAttribute("aria-label", summary());
   const bottom = height - 24;
   const ticks = linearTicks(lo, hi, width >= 560 ? 6 : 3);
