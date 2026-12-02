@@ -249,11 +249,11 @@ details ul {
 }
 .tape.us span,
 .tape.us b {
-  color: var(--heat-5);
+  color: var(--ink-us);
   font-weight: 600;
 }
 .bars .prior i {
-  background: color-mix(in oklab, var(--mark-prev) 45%, var(--bg-deep));
+  background: color-mix(in oklab, var(--mark-prev) 80%, var(--bg-deep));
 }
 .bars .latest i {
   background: var(--mark-prev);

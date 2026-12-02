@@ -39,9 +39,7 @@
 }
 .halo {
   position: absolute;
-  inset: 4%;
   border-radius: 50%;
-  background: radial-gradient(closest-side, var(--halo), transparent);
 }
 .layer {
   position: absolute;
@@ -231,7 +229,7 @@
   color: var(--heat-3);
 }
 .editor .n {
-  color: var(--heat-4);
+  color: var(--ink-num);
 }
 .editor .s {
   color: var(--ok);

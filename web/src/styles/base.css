@@ -110,7 +110,6 @@ nav a:hover {
 
 section.band {
   padding-block: 60px;
-  border-top: 1px solid var(--line);
 }
 .intro {
   max-width: 62ch;
