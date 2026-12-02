@@ -1,0 +1,201 @@
+/*
+ * The departure board. Tiles size from the board's own width (container units), so the same 33
+ * tile columns fill any screen; on a phone the bytes column steps aside and the rest grows.
+ */
+
+.bezel {
+  position: relative;
+  padding: clamp(8px, 1.2vw, 14px);
+  border-radius: 10px;
+  background: var(--board-rim);
+  box-shadow:
+    0 1px 0 rgb(255 255 255 / 0.06) inset,
+    0 24px 60px -24px rgb(0 0 0 / 0.55);
+}
+.board {
+  container: board / inline-size;
+  padding: clamp(12px, 2cqi, 22px);
+  border-radius: 6px;
+  background: var(--board);
+  color: var(--tile-ink);
+  font-family: var(--mono);
+}
+
+.board-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-block-end: 12px;
+  border-block-end: 1px solid #2a2b31;
+}
+.bh-title {
+  font: 800 clamp(1rem, 3.4cqi, 1.5rem) / 1 var(--display);
+  font-stretch: 75%;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.bh-meta {
+  margin-inline-end: auto;
+  padding: 3px 8px;
+  border: 1px solid #44454c;
+  border-radius: 99px;
+  color: var(--tile-dim);
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.clock {
+  --tw: 15px;
+  display: flex;
+  gap: 2px;
+}
+
+.board-cols,
+.board-rows li {
+  --tw: calc((100cqi - 56px) / 33);
+  display: flex;
+  gap: var(--tw);
+}
+.board-cols {
+  margin-block: 12px 8px;
+  color: var(--tile-dim);
+  font-size: clamp(0.6rem, 1.7cqi, 0.72rem);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.board-cols span {
+  flex: none;
+  inline-size: calc(var(--n) * var(--tw) + (var(--n) - 1) * 2px);
+}
+.board-cols span:nth-child(1) {
+  --n: 6;
+}
+.board-cols span:nth-child(2) {
+  --n: 17;
+}
+.board-cols span:nth-child(3) {
+  --n: 8;
+}
+.board-rows {
+  display: grid;
+  gap: calc(var(--tw, 12px) * 0.35);
+  padding: 0;
+  list-style: none;
+}
+.board-rows li {
+  row-gap: 0;
+}
+[data-col] {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+
+/* One tile: a flap split across the middle, darker below the split, like the real thing. */
+.ft {
+  position: relative;
+  display: grid;
+  place-items: center;
+  inline-size: var(--tw);
+  block-size: calc(var(--tw) * 1.5);
+  border-radius: 2px;
+  background: linear-gradient(var(--tile) 50%, var(--tile-low) 50%);
+  color: var(--tile-ink);
+  font: 700 calc(var(--tw) * 0.98) / 1 var(--mono);
+  text-transform: uppercase;
+  transition:
+    background-color 0.35s ease,
+    color 0.35s ease;
+}
+.ft::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: calc(50% - 0.5px);
+  block-size: 1px;
+  background: var(--tile-split);
+}
+
+/* What each row means, by colour and by word. */
+[data-kind="next"] [data-col="status"] .ft {
+  color: var(--tile-ink);
+}
+[data-kind="pin"] [data-col="status"] .ft {
+  color: var(--tile-blue);
+}
+[data-kind="note"] [data-col="status"] .ft,
+[data-kind="note"] [data-col="item"] .ft {
+  color: var(--tile-dim);
+}
+[data-kind="test"][data-state="ok"] [data-col="status"] .ft {
+  color: var(--tile-ok);
+}
+/* The one hot spot on the page: the check that must run again turns mustard. */
+[data-kind="test"][data-state="stale"] [data-col="status"] .ft {
+  background: linear-gradient(#f2c230 50%, #e2b324 50%);
+  color: var(--tile-hot-ink);
+}
+[data-kind="test"][data-state="stale"] [data-col="bytes"] .ft {
+  color: var(--tile-hot);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ft[data-f="a"] {
+    animation: fall-a 62ms linear;
+  }
+  .ft[data-f="b"] {
+    animation: fall-b 62ms linear;
+  }
+}
+@keyframes fall-a {
+  from {
+    transform: perspective(160px) rotateX(70deg);
+    filter: brightness(1.5);
+  }
+}
+@keyframes fall-b {
+  from {
+    transform: perspective(160px) rotateX(70deg);
+    filter: brightness(1.5);
+  }
+}
+
+/* A phone: drop the bytes column (the hash still shows under the file) and grow the tiles. */
+@container board (max-width: 520px) {
+  .board-cols,
+  .board-rows li {
+    --tw: calc((100cqi - 44px) / 24);
+  }
+  [data-col="bytes"],
+  .board-cols .c-bytes {
+    display: none;
+  }
+  .bh-meta {
+    display: none;
+  }
+  .board-head {
+    justify-content: space-between;
+  }
+}
+
+@media (forced-colors: active) {
+  .ft {
+    forced-color-adjust: none;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
+  [data-kind="test"][data-state="stale"] [data-col="status"] .ft {
+    background: Highlight;
+    color: HighlightText;
+  }
+}
+
+@media (max-width: 480px) {
+  .bezel {
+    padding: 6px;
+  }
+  .board {
+    padding: 12px 10px;
+  }
+}

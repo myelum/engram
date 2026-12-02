@@ -1,47 +1,44 @@
-/* Kyoto Dusk's texture, woven linen (Styles studio, 8 px basket weave), on framing only. Static masks. */
+/*
+ * Herringbone twill, the Bauhaus Primary texture: opposing diagonals in 8 px columns, as a static
+ * mask on the board bezels and the footer rule only, never on anything a reader scans.
+ */
 
 :root {
-  --tex-linen: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8'%3E%3Cpath d='M0 .5H4M4 4.5H8' stroke='%23000' stroke-width='1'/%3E%3Cpath d='M4.5 0V4M.5 4V8' stroke='%23000' stroke-opacity='.55' stroke-width='1'/%3E%3C/svg%3E");
+  --tex-herringbone: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='8'%3E%3Cpath d='M0 8L8 0M0 4L4 0M4 8L8 4' stroke='%23000' stroke-width='1'/%3E%3Cpath d='M8 0L16 8M8 4L12 8M12 0L16 4' stroke='%23000' stroke-opacity='.6' stroke-width='1'/%3E%3C/svg%3E");
 }
 
-/* The hero plate: threads in the theme's ink over the dusk ramp, at the studio's subtle strength. */
+.plate {
+  position: relative;
+  isolation: isolate;
+}
 .plate::before {
   content: "";
   position: absolute;
   inset: 0;
   z-index: -1;
   border-radius: inherit;
-  pointer-events: none;
-  background-color: var(--tex-ink);
-  mask-image: var(--tex-linen);
-  -webkit-mask-image: var(--tex-linen);
+  background: #f4eee2;
   opacity: var(--tex-hero);
-}
-
-/* The footer rule: one thread of the same weave, at chrome strength. */
-footer {
-  position: relative;
-}
-footer::before {
-  content: "";
-  position: absolute;
-  inset: -1px 0 auto;
-  height: 8px;
+  mask: var(--tex-herringbone) repeat;
   pointer-events: none;
-  background-color: var(--tex-ink);
-  mask-image: var(--tex-linen);
-  -webkit-mask-image: var(--tex-linen);
-  opacity: var(--tex-chrome);
+}
+.foot::before {
+  content: "";
+  display: block;
+  block-size: 10px;
+  margin-block: -58px 48px;
+  background: var(--tex-ink);
+  opacity: calc(var(--tex-chrome) * 4);
+  mask: var(--tex-herringbone) repeat-x;
 }
 
-/* Flat, high-contrast fallback: no ramp and no weave. */
+/* More contrast or forced colours: flat surfaces, no mask. */
 @media (prefers-contrast: more), (forced-colors: active) {
   .plate {
     background: none;
-    border: 1px solid var(--line);
   }
   .plate::before,
-  footer::before {
+  .foot::before {
     display: none;
   }
 }

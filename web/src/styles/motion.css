@@ -1,6 +1,8 @@
-/* Play-on-first-view states, set by motion.ts. */
+/*
+ * Shared motion: one entrance for the headline, and the keyframes the sections borrow. The script
+ * sets data-motion just before a block is seen; without it, or with reduced motion, all is drawn.
+ */
 
-/* Motion: the script sets these states just before a block is seen; without it everything is drawn. */
 @keyframes grow {
   from {
     scale: 0 1;
@@ -11,36 +13,52 @@
     opacity: 0;
   }
 }
-@keyframes pop {
+@keyframes rise {
   from {
     opacity: 0;
-    scale: 0.2;
+    translate: 0 0.35em;
   }
 }
-.bars i,
-.shelf ol i::before {
-  transform-origin: left;
-}
-[data-motion="wait"] .bars i,
-.shelf[data-motion="wait"] ol i::before {
-  scale: 0 1;
-}
-[data-motion="wait"] .bars b,
-.shelf[data-motion="wait"] ol i::after,
-.shelf[data-motion="wait"] em {
-  opacity: 0;
-}
-[data-motion="go"] .bars i {
-  animation: grow 0.8s cubic-bezier(0.2, 0.7, 0.2, 1) calc(var(--i) * 0.14s) backwards;
-}
-[data-motion="go"] .bars b {
-  animation: fade 0.3s ease-out calc(var(--i) * 0.14s + 0.5s) backwards;
-}
-/* every bar runs at the same pace, so a note that lasts less drops out sooner */
-.shelf[data-motion="go"] ol i::before {
-  animation: grow calc(var(--t) * 2.4s) linear backwards;
-}
-.shelf[data-motion="go"] ol i::after,
-.shelf[data-motion="go"] em {
-  animation: fade 0.35s ease-out calc(var(--t) * 2.4s) backwards;
+
+@media (prefers-reduced-motion: no-preference) {
+  .hero h1 .w {
+    animation: rise 0.7s var(--ease) calc(0.08s + var(--i) * 0.07s) backwards;
+  }
+  .kicker,
+  .pitch-side {
+    animation: fade 0.8s ease 0.55s backwards;
+  }
+  .bezel {
+    animation: rise 0.8s var(--ease) 0.2s backwards;
+  }
+  .file {
+    animation: rise 0.8s var(--ease) 0.35s backwards;
+  }
+  [data-motion="wait"] .bars i {
+    scale: 0 1;
+  }
+  [data-motion="wait"] .bars b {
+    opacity: 0;
+  }
+  [data-motion="go"] .bars i {
+    animation: grow 0.8s var(--ease) calc(var(--i) * 0.14s) backwards;
+  }
+  [data-motion="go"] .bars b {
+    animation: fade 0.3s ease-out calc(var(--i) * 0.14s + 0.5s) backwards;
+  }
+  @supports (interpolate-size: allow-keywords) {
+    :root {
+      interpolate-size: allow-keywords;
+    }
+    details::details-content {
+      block-size: 0;
+      overflow: clip;
+      transition:
+        block-size 0.35s var(--ease),
+        content-visibility 0.35s allow-discrete;
+    }
+    details[open]::details-content {
+      block-size: auto;
+    }
+  }
 }

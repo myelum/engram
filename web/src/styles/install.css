@@ -1,0 +1,133 @@
+/* Install: four commands on a board-black plate, each with its own copy key, and what it works with. */
+
+.install {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  gap: 32px;
+  margin-block-start: 40px;
+}
+.install .plate {
+  padding: clamp(8px, 1.2vw, 14px);
+  border-radius: 10px;
+  background: var(--board-rim);
+}
+.cmds {
+  display: grid;
+  padding: 8px 0;
+  border-radius: 6px;
+  background: var(--board);
+  color: var(--tile-ink);
+  list-style: none;
+  counter-reset: step;
+}
+.cmds li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "n code copy" "n note copy";
+  align-items: center;
+  column-gap: 16px;
+  padding: 14px 18px;
+  counter-increment: step;
+}
+.cmds li + li {
+  border-block-start: 1px solid #26272d;
+}
+.cmds li::before {
+  content: counter(step);
+  grid-area: n;
+  display: grid;
+  place-items: center;
+  inline-size: 28px;
+  block-size: 34px;
+  border-radius: 2px;
+  background: linear-gradient(var(--tile) 50%, var(--tile-low) 50%);
+  color: var(--tile-hot);
+  font: 700 1rem / 1 var(--mono);
+}
+.cmds code {
+  grid-area: code;
+  font-size: 0.95rem;
+  overflow-wrap: anywhere;
+}
+.cmds code::before {
+  content: "$ " / "";
+  color: var(--tile-dim);
+}
+.cmds small {
+  grid-area: note;
+  color: var(--tile-dim);
+  font-size: 0.82rem;
+}
+.copy {
+  grid-area: copy;
+  min-inline-size: 72px;
+  min-block-size: 44px;
+  padding: 0 12px;
+  border: 1px solid #55565e;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--tile-ink);
+  font: 700 0.8rem / 1 var(--mono);
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition:
+    background-color 0.2s ease,
+    color 0.2s ease,
+    border-color 0.2s ease;
+}
+.copy:hover {
+  border-color: var(--tile-ink);
+}
+.copy[data-done] {
+  border-color: var(--tile-hot);
+  background: var(--tile-hot);
+  color: var(--tile-hot-ink);
+}
+.copy:focus-visible {
+  outline-color: var(--tile-hot);
+}
+
+.install .aside {
+  display: grid;
+  align-content: start;
+  gap: 14px;
+}
+.install .aside h3 {
+  font-size: 1.25rem;
+  font-weight: 800;
+  font-stretch: 80%;
+}
+.install .aside h3 + ul {
+  margin-block-end: 14px;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0;
+  list-style: none;
+}
+.install .chips li {
+  padding: 6px 12px;
+  border: 2px solid var(--text);
+  font-weight: 650;
+  font-size: 0.9rem;
+}
+.install .aside ul:not(.chips) {
+  display: grid;
+  gap: 8px;
+  padding-inline-start: 20px;
+  color: var(--soft);
+}
+
+@media (max-width: 860px) {
+  .install {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 480px) {
+  .cmds li {
+    padding: 12px;
+    column-gap: 12px;
+  }
+}

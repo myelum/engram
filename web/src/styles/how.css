@@ -1,0 +1,149 @@
+/*
+ * How it works, drawn as a railway line: four stops in Bauhaus shapes on one rail. When it comes
+ * into view the rail draws itself and the stops land in turn; the last stop is the hot one.
+ */
+
+.rail {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 28px;
+  margin-block-start: 48px;
+  padding: 0;
+  list-style: none;
+}
+.rail::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: 26px;
+  block-size: 4px;
+  background: var(--text);
+  transform-origin: left;
+}
+.rail li {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: 10px;
+}
+.stop {
+  position: relative;
+  display: grid;
+  place-items: center;
+  inline-size: 56px;
+  block-size: 56px;
+  background: var(--bg);
+}
+.stop svg {
+  inline-size: 48px;
+  block-size: 48px;
+  fill: var(--bg);
+  stroke: var(--text);
+  stroke-width: 4;
+  stroke-linejoin: miter;
+}
+.rail li:nth-child(1) .stop svg {
+  fill: var(--grad-1);
+}
+.rail li:nth-child(2) .stop svg {
+  fill: var(--grad-2);
+}
+.rail li:nth-child(3) .stop svg {
+  fill: var(--cobalt);
+}
+.rail li .stop.hot svg {
+  fill: var(--bg);
+  stroke: var(--red);
+}
+.num {
+  margin-block-start: 6px;
+  color: var(--muted);
+  font: 700 0.8rem / 1 var(--mono);
+  letter-spacing: 0.08em;
+}
+.rail h3 {
+  font-size: clamp(1.3rem, 2vw, 1.6rem);
+  font-weight: 800;
+  font-stretch: 78%;
+  line-height: 1.05;
+}
+.rail p {
+  color: var(--soft);
+  font-size: 0.97rem;
+}
+.rail code {
+  justify-self: start;
+  padding: 6px 10px;
+  background: var(--board);
+  color: var(--tile-ink);
+  font-size: 0.76rem;
+  overflow-wrap: anywhere;
+}
+.chip-flap {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 2px;
+  background: linear-gradient(#f2c230 50%, #e2b324 50%);
+  color: #15161a;
+  font: 700 0.78rem / 1.5 var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .rail[data-motion="wait"]::before {
+    scale: 0 1;
+  }
+  .rail[data-motion="wait"] li {
+    opacity: 0;
+  }
+  .rail[data-motion="go"]::before {
+    animation: grow 1.4s var(--ease) both;
+  }
+  .rail[data-motion="go"] li {
+    animation: land 0.6s var(--spring) calc(0.15s + var(--i) * 0.3s) both;
+  }
+}
+@keyframes land {
+  from {
+    opacity: 0;
+    translate: 0 18px;
+  }
+}
+
+@media (max-width: 860px) {
+  .rail {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 32px;
+    padding-inline-start: 76px;
+  }
+  .rail::before {
+    inset-block: 0;
+    inset-inline: 26px auto;
+    inline-size: 4px;
+    block-size: auto;
+    transform-origin: top;
+  }
+  .stop {
+    position: absolute;
+    inset-inline-start: -76px;
+    inset-block-start: -4px;
+  }
+  .num {
+    margin-block-start: 0;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .rail[data-motion="wait"]::before {
+      scale: 1 0;
+    }
+    .rail[data-motion="go"]::before {
+      animation-name: grow-down;
+    }
+  }
+}
+@keyframes grow-down {
+  from {
+    scale: 1 0;
+  }
+}

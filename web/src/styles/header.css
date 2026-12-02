@@ -1,0 +1,171 @@
+/* The sticky header: a flap-tile wordmark, the page links and the theme switch. */
+
+.top {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 10;
+  background: color-mix(in oklab, var(--bg) 88%, transparent);
+  backdrop-filter: blur(12px) saturate(1.2);
+  border-block-end: 1px solid var(--line);
+}
+.top-in {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  max-inline-size: var(--wrap);
+  min-block-size: 64px;
+  margin-inline: auto;
+  padding-inline: var(--pad);
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-inline-end: auto;
+  font: 800 1.35rem / 1 var(--display);
+  font-stretch: 80%;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+}
+
+/* One board tile as the logo: a mustard letter on a split flap. */
+.tile-logo {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  inline-size: 28px;
+  block-size: 34px;
+  border-radius: 3px;
+  background: linear-gradient(var(--tile) 50%, var(--tile-low) 50%);
+  color: var(--tile-hot);
+  font: 700 1.15rem / 1 var(--mono);
+}
+.tile-logo::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: calc(50% - 0.5px);
+  block-size: 1px;
+  background: var(--tile-split);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .brand:hover .tile-logo {
+    animation: fall-a 0.24s var(--ease);
+  }
+}
+
+.top nav {
+  display: flex;
+  gap: 4px;
+}
+.top nav a {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 44px;
+  padding-inline: 12px;
+  color: var(--soft);
+  font-weight: 600;
+  font-size: 0.95rem;
+  text-decoration: none;
+}
+.top nav a::after {
+  content: "";
+  position: absolute;
+  inset: auto 12px 8px;
+  block-size: 3px;
+  background: var(--accent);
+  scale: 0 1;
+  transform-origin: left;
+  transition: scale 0.3s var(--ease);
+}
+.top nav a:hover,
+.top nav a[aria-current] {
+  color: var(--text);
+}
+.top nav a:hover::after,
+.top nav a[aria-current]::after {
+  scale: 1 1;
+}
+
+.theme {
+  display: grid;
+  place-items: center;
+  inline-size: 44px;
+  block-size: 44px;
+  border: 2px solid var(--line);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 0.2s ease;
+}
+.theme:hover {
+  border-color: var(--text);
+}
+.theme svg {
+  grid-area: 1 / 1;
+  inline-size: 20px;
+  block-size: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition:
+    rotate 0.4s var(--spring),
+    opacity 0.2s ease;
+}
+/* Dark shows the sun (switch to light); light shows the moon. */
+.theme .i-moon {
+  opacity: 0;
+  rotate: -60deg;
+}
+:root[data-theme="light"] .theme .i-sun {
+  opacity: 0;
+  rotate: 60deg;
+}
+:root[data-theme="light"] .theme .i-moon {
+  opacity: 1;
+  rotate: 0deg;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .theme .i-sun {
+    opacity: 0;
+    rotate: 60deg;
+  }
+  :root:not([data-theme="dark"]) .theme .i-moon {
+    opacity: 1;
+    rotate: 0deg;
+  }
+}
+
+/* A mustard reading line under the header that fills as the page scrolls. */
+@supports (animation-timeline: scroll()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .top::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 -1px;
+      block-size: 3px;
+      background: var(--accent);
+      transform-origin: left;
+      animation: read linear both;
+      animation-timeline: scroll(root);
+    }
+  }
+}
+@keyframes read {
+  from {
+    scale: 0 1;
+  }
+}
+
+@media (max-width: 720px) {
+  .top nav a:not([href="#install"]) {
+    display: none;
+  }
+  .top-in {
+    gap: 8px;
+  }
+}
