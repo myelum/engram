@@ -1,0 +1,237 @@
+/* Memory you can check: three claims under Bauhaus shapes, then how long each note kind stays. */
+
+.trust {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+  margin-block-start: 40px;
+}
+.trust > div {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  padding: 22px;
+  border: 2px solid var(--text);
+  background: var(--panel);
+}
+.trust > div::before {
+  content: "";
+  inline-size: 34px;
+  block-size: 34px;
+  margin-block-end: 6px;
+}
+.trust > div:nth-child(1)::before {
+  border-radius: 50%;
+  background: var(--grad-1);
+}
+.trust > div:nth-child(2)::before {
+  background: var(--grad-2);
+}
+.trust > div:nth-child(3)::before {
+  background: var(--cobalt);
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+.trust h3 {
+  font-size: 1.3rem;
+  font-weight: 800;
+  font-stretch: 80%;
+  line-height: 1.1;
+}
+.trust p {
+  color: var(--soft);
+  font-size: 0.95rem;
+}
+.trust .fact {
+  margin-block-start: auto;
+  padding-block-start: 12px;
+  border-block-start: 1px dashed var(--line);
+  color: var(--text);
+  font: 700 0.8rem / 1.4 var(--mono);
+}
+
+/* The shelf: one bar a kind of note, on one time axis; a pinned note runs off the end. */
+.shelf {
+  --cols: minmax(0, 270px) minmax(0, 1fr) 96px;
+  margin-block-start: 48px;
+}
+.shelf figcaption {
+  display: grid;
+  gap: 4px;
+}
+.shelf figcaption h3 {
+  font-size: clamp(1.3rem, 2.2vw, 1.7rem);
+}
+.shelf ol {
+  padding: 0;
+  list-style: none;
+}
+.shelf ol li {
+  display: grid;
+  grid-template-columns: var(--cols);
+  column-gap: 18px;
+  align-items: center;
+  border-block-start: 1px solid var(--line);
+}
+.shelf ol p {
+  min-inline-size: 0;
+  padding-block: 10px;
+  line-height: 1.35;
+}
+.shelf p b {
+  display: block;
+  font-weight: 700;
+}
+.shelf p span {
+  display: block;
+  color: var(--muted);
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
+.shelf ol i {
+  position: relative;
+  align-self: stretch;
+  min-block-size: 24px;
+  background:
+    linear-gradient(var(--line), var(--line)) 33.8% 0 / 1px 100% no-repeat,
+    linear-gradient(var(--line), var(--line)) 67.6% 0 / 1px 100% no-repeat;
+}
+.shelf ol i::before,
+.shelf ol i::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 50%;
+}
+.shelf ol i::before {
+  inset-inline-start: 0;
+  inline-size: max(var(--d), 5px);
+  block-size: 16px;
+  margin-block-start: -8px;
+  background: var(--mark-us);
+  transform-origin: left;
+}
+.shelf ol i::after {
+  inset-inline: calc(max(var(--d), 5px) + 4px) 0;
+  block-size: 2px;
+  margin-block-start: -1px;
+  background: repeating-linear-gradient(90deg, var(--edge) 0 4px, transparent 4px 8px);
+}
+.shelf .forever i::before {
+  inline-size: 100%;
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, 0 100%);
+}
+.shelf .forever i::after {
+  content: none;
+}
+.shelf .legend {
+  margin-block: 12px 14px;
+}
+.shelf .legend i {
+  display: inline-block;
+  margin-inline-end: 8px;
+  vertical-align: middle;
+}
+.shelf .legend .k-in {
+  inline-size: 16px;
+  block-size: 10px;
+  background: var(--mark-us);
+}
+.shelf .legend .k-out {
+  inline-size: 22px;
+  block-size: 2px;
+  background: repeating-linear-gradient(90deg, var(--edge) 0 4px, transparent 4px 8px);
+}
+.shelf em {
+  font-style: normal;
+  font-weight: 700;
+  text-align: end;
+  white-space: nowrap;
+}
+.shelf .axis {
+  display: grid;
+  grid-template-columns: var(--cols);
+  column-gap: 18px;
+  border-block-start: 2px solid var(--text);
+}
+.shelf .axis span {
+  grid-column: 2;
+  position: relative;
+  block-size: 24px;
+}
+.shelf .axis b {
+  position: absolute;
+  inset-block-start: 5px;
+  translate: -50%;
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.shelf .axis b:first-child {
+  translate: 0;
+}
+.shelf > .fine {
+  margin-block-start: 10px;
+}
+.local {
+  margin-block-start: 40px;
+  padding: 22px 24px;
+  background: var(--text);
+  color: var(--bg);
+  font: 700 clamp(1.05rem, 1.8vw, 1.3rem) / 1.4 var(--display);
+  font-stretch: 90%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .shelf[data-motion="wait"] ol i::before {
+    scale: 0 1;
+  }
+  .shelf[data-motion="wait"] ol i::after,
+  .shelf[data-motion="wait"] em {
+    opacity: 0;
+  }
+  /* Every bar runs at the same pace, so a note that lasts less drops out sooner. */
+  .shelf[data-motion="go"] ol i::before {
+    animation: grow calc(var(--t) * 2.4s) linear backwards;
+  }
+  .shelf[data-motion="go"] ol i::after,
+  .shelf[data-motion="go"] em {
+    animation: fade 0.35s ease-out calc(var(--t) * 2.4s) backwards;
+  }
+}
+
+@media (max-width: 860px) {
+  .trust {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 640px) {
+  .shelf {
+    --cols: minmax(0, 1fr) 76px;
+  }
+  .shelf ol li {
+    grid-template-areas: "what when" "bar bar";
+    padding-block-end: 10px;
+  }
+  .shelf ol p {
+    grid-area: what;
+  }
+  .shelf ol i {
+    grid-area: bar;
+  }
+  .shelf em {
+    grid-area: when;
+  }
+  .shelf .axis {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .shelf .axis span {
+    grid-column: 1;
+  }
+}
+@media (forced-colors: active) {
+  .shelf ol i::before,
+  .shelf .legend .k-in {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}

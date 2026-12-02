@@ -1,326 +1,370 @@
-/* Hero: the pitch with its three numbers on the left, the live demo on a dusk plate on the right. */
+/*
+ * The first screen: a poster headline, then the board and the demo file side by side, so typing in
+ * the file flips the board in view. The measured figures sit under the board.
+ */
 
 .hero {
   display: grid;
-  grid-template-columns: minmax(0, 0.94fr) minmax(0, 1.06fr);
-  align-items: center;
-  gap: var(--space-8);
-  padding-block: var(--space-8) var(--space-9);
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  grid-template-areas:
+    "pitch pitch"
+    "board file"
+    "figs file"
+    "basis basis";
+  column-gap: clamp(20px, 3vw, 40px);
+  padding-block: clamp(36px, 6vw, 72px) 0;
+}
+.station,
+.measured {
+  display: contents;
 }
 .pitch {
-  min-width: 0;
+  grid-area: pitch;
+  margin-block-end: clamp(28px, 4vw, 48px);
+}
+.bezel {
+  grid-area: board;
+  align-self: start;
+}
+.file {
+  grid-area: file;
+}
+.figures {
+  grid-area: figs;
+}
+.basis {
+  grid-area: basis;
+}
+
+.kicker {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--soft);
+  font: 700 0.8rem / 1 var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.shapes {
+  display: inline-flex;
+  gap: 5px;
+}
+.shapes i {
+  inline-size: 14px;
+  block-size: 14px;
+}
+.sh-c {
+  border-radius: 50%;
+  background: var(--grad-1);
+}
+.sh-s {
+  background: var(--grad-2);
+}
+.sh-t {
+  background: var(--cobalt);
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+
+.hero h1 {
+  margin-block: 18px 26px;
+  font-size: clamp(3rem, 9.4vw, 8.4rem);
+  font-weight: 850;
+  font-stretch: 68%;
+  line-height: 0.88;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+.hero h1 .w {
+  display: inline-block;
+}
+.hero h1 .hl {
+  color: var(--accent);
+}
+.pitch-side {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 20px 40px;
 }
 .lede {
-  margin-top: var(--space-5);
-  max-width: 44ch;
-  font-size: var(--step-lead);
+  max-inline-size: 48ch;
+  color: var(--soft);
+  font-size: clamp(1.08rem, 1.5vw, 1.3rem);
   line-height: 1.5;
-  color: var(--soft);
-}
-
-/* Three medians, set large; the words under each say what was measured. */
-.figures {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--space-5);
-  margin: var(--space-7) 0 0;
-}
-.figures div {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--line);
-}
-.figures div:first-child {
-  border-top-color: var(--accent);
-}
-.figures dt {
-  order: 2;
-  margin-top: var(--space-2);
-  max-width: 22ch;
-  font-size: var(--step-caption);
-  line-height: 1.4;
-  color: var(--muted);
-}
-.figures dd {
-  order: 1;
-  margin: 0;
-  font: 300 clamp(2.25rem, 1.5rem + 2.6vw, 3.5rem) / 1 var(--display);
-  font-variant-numeric: lining-nums tabular-nums;
-  letter-spacing: -0.02em;
-}
-
-/* The basis of the numbers and what they hide, quiet but always shown (and printed). */
-.basis {
-  margin-top: var(--space-4);
-  max-width: 68ch;
-  font-size: var(--step-caption);
-  line-height: 1.55;
-  color: var(--muted);
-}
-.basis .note {
-  margin-top: var(--space-2);
-  padding-inline-start: var(--space-3);
-  border-inline-start: 2px solid var(--line);
-}
-.basis a {
-  color: var(--soft);
-  text-decoration-color: var(--edge);
-  text-underline-offset: 0.2em;
-  white-space: nowrap;
 }
 .actions {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-3);
-  margin-top: var(--space-6);
+  gap: 14px;
 }
 
-/* The plate: the palette's dusk ramp under woven linen. It frames the demo and never sits behind text. */
-.plate {
-  position: relative;
-  isolation: isolate;
-  min-width: 0;
-  padding: clamp(12px, 1.8vw, 26px);
-  border-radius: calc(var(--radius-l) + 8px);
-  background: linear-gradient(
-    172deg,
-    var(--grad-0) 0%,
-    var(--grad-1) 34%,
-    var(--grad-2) 66%,
-    var(--grad-3) 86%,
-    var(--grad-4) 100%
-  );
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--line) 60%, transparent);
+/* The demo file: a quiet editor card; only the changed line lights up. */
+.file {
+  display: grid;
+  align-content: start;
+  border: 2px solid var(--text);
+  background: var(--panel);
+  box-shadow: 8px 8px 0 var(--text);
 }
-
-/* The demo card: the file, the brief engram gives for it, and the check. */
-.demo {
-  position: relative;
-  overflow: hidden;
-  background: var(--bg-deep);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-l);
-  box-shadow: var(--shadow);
-}
-.card-head {
+.file-head {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   justify-content: space-between;
-  gap: var(--space-1) var(--space-4);
-  padding: 11px var(--space-4);
-  border-bottom: 1px solid var(--line);
-  font-size: var(--step-caption);
+  gap: 12px;
+  padding: 12px 16px;
+  border-block-end: 2px solid var(--text);
+  font-size: 0.85rem;
+}
+.file-head code {
+  font-weight: 700;
+}
+.file-head span {
   color: var(--muted);
-}
-.card-head code {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  color: var(--text);
-  font-size: 0.8125rem;
-}
-.card-head code::before {
-  content: "";
-  inline-size: 8px;
-  block-size: 8px;
-  border-radius: 50%;
-  background: var(--ok);
-}
-.demo:has([data-state="stale"]) .card-head code::before {
-  background: var(--warn);
 }
 .editor {
   position: relative;
+  display: grid;
+  font: 400 0.8rem / 1.7 var(--mono);
 }
 .editor pre,
 .editor textarea {
+  grid-area: 1 / 1;
   margin: 0;
-  padding: var(--space-4);
-  font: 400 0.8125rem / 1.7 var(--mono);
+  padding: 14px 16px;
+  border: 0;
+  font: inherit;
   white-space: pre-wrap;
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
+  overflow: hidden;
   tab-size: 4;
-  letter-spacing: 0;
-  font-variant-ligatures: none;
 }
 .editor pre {
-  color: var(--text);
+  color: var(--soft);
+  pointer-events: none;
 }
 .editor textarea {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
+  min-block-size: 15em;
   resize: none;
-  border: 0;
-  overflow: hidden;
   background: transparent;
   color: transparent;
   caret-color: var(--accent);
 }
 .editor textarea:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
-}
-.editor i {
-  font-style: normal;
+  outline-offset: -3px;
 }
 .editor .c {
   color: var(--muted);
+  font-style: italic;
 }
 .editor .k {
-  color: var(--syn-key);
+  color: var(--cobalt);
+  font-weight: 700;
 }
-.editor .t {
-  color: var(--heat-3);
-}
+.editor .t,
 .editor .n {
-  color: var(--ink-num);
+  color: var(--red);
 }
 .editor .s {
   color: var(--ok);
 }
 .editor mark {
-  background: color-mix(in oklab, var(--warn) 22%, transparent);
+  background: color-mix(in oklab, var(--accent) 30%, transparent);
   color: inherit;
-  border-radius: 3px;
-  box-shadow: 0 0 0 2px color-mix(in oklab, var(--warn) 22%, transparent);
+  box-shadow: -16px 0 0 color-mix(in oklab, var(--accent) 30%, transparent);
 }
 
 .says {
   display: grid;
-  gap: var(--space-1);
-  padding: var(--space-3) var(--space-4);
-  border-top: 1px solid var(--line);
-  background: color-mix(in oklab, var(--surface) 55%, var(--bg-deep));
-  font: 400 0.75rem / 1.5 var(--mono);
-  color: var(--muted);
-}
-.says > span {
-  color: var(--soft);
-}
-.says .cmt {
-  color: var(--muted);
-}
-.says code {
-  font-size: 0.78rem;
-  color: var(--says-ink, var(--text));
+  gap: 4px;
+  padding: 12px 16px;
+  border-block: 2px solid var(--text);
+  background: var(--board);
+  color: var(--tile-ink);
+  font: 400 0.78rem / 1.5 var(--mono);
   overflow-wrap: anywhere;
 }
-.says[data-state="stale"] {
-  --says-ink: var(--warn);
+.says .cmt {
+  color: var(--tile-dim);
+}
+.says code {
+  font-size: 1em;
+  color: var(--tile-ok);
 }
 
 .verdict {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  gap: var(--space-4) var(--space-4);
-  padding: var(--space-4) var(--space-4) var(--space-4);
-  border-top: 1px solid var(--line);
+  gap: 12px 16px;
+  align-items: center;
+  padding: 16px;
 }
 .v-title {
-  font: 400 1.375rem / 1.2 var(--display);
-  text-wrap: balance;
+  font: 800 1.2rem / 1.15 var(--display);
+  font-stretch: 85%;
 }
 .v-title::before {
-  content: "✓";
-  margin-right: 0.4em;
-  font: 600 1em var(--sans);
+  content: "✓ " / "";
   color: var(--ok);
 }
 .verdict[data-state="stale"] .v-title::before {
-  content: "↻";
-  color: var(--warn);
+  content: "↻ " / "";
+  color: var(--red);
 }
 .v-body {
-  margin-top: var(--space-1);
-  font-size: 0.875rem;
+  margin-block-start: 4px;
   color: var(--muted);
+  font-size: 0.9rem;
 }
 .verdict .btn {
-  min-height: 40px;
-  padding-inline: 14px;
-  font-size: 0.875rem;
+  min-block-size: 44px;
+  padding-inline: 16px;
+  box-shadow: 3px 3px 0 var(--text);
+  font-size: 0.92rem;
 }
-.compare {
-  grid-column: 1 / -1;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-4);
+.verdict[data-state="stale"] .btn {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
 }
-.compare figure {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 0;
-  font-size: 0.8125rem;
-  line-height: 1.35;
-  color: var(--muted);
-}
-.compare canvas {
-  width: 44px;
-  height: 44px;
-}
-.compare code {
-  display: block;
-  color: var(--now-ink, var(--text));
-  font-size: 0.8125rem;
-}
-.compare figure:first-child code {
-  --now-ink: var(--text);
-}
-.eq {
-  font: 300 1.75rem / 1 var(--display);
-  color: var(--ok);
-}
-.verdict[data-state="stale"] {
-  --now-ink: var(--warn);
-}
-.verdict[data-state="stale"] .eq {
-  color: var(--warn);
-}
+.hashes,
 .hash {
   grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-1) 10px;
-  padding-top: var(--space-3);
-  border-top: 1px dashed var(--line);
-  font-size: 0.75rem;
+  align-items: center;
+  gap: 6px 14px;
   color: var(--muted);
+  font-size: 0.8rem;
 }
-#hash {
-  color: var(--soft);
-  font-size: 0.75rem;
+.hashes code,
+.hash code {
+  color: var(--text);
+  font-weight: 700;
+}
+.eq {
+  font: 700 1.2rem / 1 var(--mono);
+  color: var(--ok);
+}
+.verdict[data-state="stale"] .eq {
+  color: var(--red);
+}
+.hash {
+  padding-block-start: 10px;
+  border-block-start: 1px dashed var(--line);
+}
+.hash code {
+  font-weight: 400;
   overflow-wrap: anywhere;
 }
 
-/* One orchestrated entrance: words first, then numbers, then the plate. Opacity and transform only. */
-@media (prefers-reduced-motion: no-preference) {
-  @keyframes enter {
-    from {
-      opacity: 0;
-      translate: 0 14px;
-    }
+.says[data-state="stale"] code {
+  color: var(--tile-hot);
+}
+
+/* The measured figures: three poster numerals, each under a Bauhaus shape. */
+.figures {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+  margin-block-start: clamp(28px, 3vw, 40px);
+}
+.figures div {
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-block-start: 16px;
+  border-block-start: 3px solid var(--text);
+}
+.figures div::before {
+  content: "";
+  order: 3;
+  inline-size: 22px;
+  block-size: 22px;
+}
+.fig-c::before {
+  border-radius: 50%;
+  background: var(--grad-1);
+}
+.fig-s::before {
+  background: var(--grad-2);
+}
+.fig-t::before {
+  background: var(--cobalt);
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+.figures dd {
+  margin: 0;
+  font: 850 clamp(3rem, 6.4vw, 5.6rem) / 0.9 var(--display);
+  font-stretch: 62%;
+  letter-spacing: -0.02em;
+}
+.figures dt {
+  max-inline-size: 22ch;
+  color: var(--soft);
+  font-size: 0.9rem;
+  line-height: 1.35;
+}
+
+.basis {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+  gap: 12px 40px;
+  margin-block-start: 32px;
+  padding-block-start: 18px;
+  border-block-start: 1px solid var(--line);
+  font-size: 0.92rem;
+}
+.basis p:first-child {
+  font-weight: 700;
+}
+.basis .note {
+  padding-inline-start: 16px;
+  border-inline-start: 4px solid var(--red);
+  color: var(--muted);
+}
+
+@media (max-width: 960px) {
+  .hero {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "pitch" "board" "file" "figs" "basis";
+    row-gap: 24px;
   }
-  .pitch > * {
-    animation: enter 0.7s var(--ease-out) backwards;
+  .pitch {
+    margin-block-end: 8px;
   }
-  .pitch > :nth-child(2) {
-    animation-delay: 0.08s;
+  .file {
+    box-shadow: 5px 5px 0 var(--text);
+    margin-inline-end: 5px;
   }
-  .pitch > :nth-child(3) {
-    animation-delay: 0.16s;
+  .basis {
+    grid-template-columns: minmax(0, 1fr);
+    margin-block-start: 8px;
   }
-  .pitch > :nth-child(n + 4) {
-    animation-delay: 0.24s;
+}
+@media (max-width: 560px) {
+  .figures {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
   }
-  .hero .plate {
-    animation: enter 0.9s var(--ease-out) 0.18s backwards;
+  .figures div {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 4px 16px;
+    padding-block: 14px;
+  }
+  .figures div::before {
+    display: none;
+  }
+  .figures dd {
+    grid-row: 1;
+    font-size: 3.4rem;
+  }
+  .verdict {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .verdict .btn {
+    justify-self: start;
   }
 }

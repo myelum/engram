@@ -218,7 +218,7 @@ const css = (name: string) => Bun.file(new URL(`./styles/${name}.css`, import.me
 const [tokens, texture] = await Promise.all([css("tokens"), css("texture")]);
 
 describe("the textured-gradient styles", () => {
-  it("defines the five-stop dusk ramp and the texture strengths in dark and light", () => {
+  it("defines the five-stop Bauhaus ramp and the texture strengths in dark and light", () => {
     for (const token of [
       "--grad-0",
       "--grad-4",
@@ -234,7 +234,7 @@ describe("the textured-gradient styles", () => {
   });
 
   it("draws static masks only, with no filter, animation or blend", () => {
-    expect(texture).toContain("--tex-linen");
+    expect(texture).toContain("--tex-herringbone");
     expect(texture).not.toMatch(/feTurbulence|@keyframes|animation|mix-blend-mode/);
   });
 

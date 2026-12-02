@@ -1,52 +1,54 @@
-/* Measurements: the model strip, the verdict and the comparison bars. No texture on any of it. */
-
-/* Tabs mark the selected one with a border, which forced-colours mode keeps; a fill would vanish. */
-.seg button[aria-selected="true"],
-.models [role="tab"][aria-selected="true"] {
-  position: relative;
-}
-.seg button[aria-selected="true"]::after,
-.models [role="tab"][aria-selected="true"]::after {
-  content: "";
-  position: absolute;
-  inset: auto 8px 0;
-  border-block-end: 3px solid var(--ink-us);
-  border-radius: 2px;
-}
+/* Measurements: the model strip, the picked model's verdict and its bars. No texture on any of it. */
 
 .glance {
-  margin-top: 30px;
+  margin-block-start: 44px;
 }
-.glance h3 {
-  font: 300 clamp(1.4rem, 2.4vw, 1.9rem) / 1.2 var(--display);
+.glance .fine {
+  max-inline-size: 80ch;
+  margin-block-start: 8px;
 }
 .models {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
-  gap: 10px;
-  margin-top: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  gap: 12px;
+  margin-block-start: 18px;
 }
 .models [role="tab"] {
+  position: relative;
   display: grid;
-  gap: 3px;
-  padding: 12px 12px 14px;
-  text-align: start;
-  font: inherit;
+  gap: 4px;
+  padding: 14px 14px 16px;
+  border: 2px solid var(--line);
+  background: var(--panel);
   color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--edge);
-  border-radius: 12px;
+  font: inherit;
+  text-align: start;
   cursor: pointer;
-}
-.models [role="tab"][aria-selected="true"] {
-  border-color: var(--ink-us);
+  transition:
+    border-color 0.2s ease,
+    translate 0.15s var(--ease),
+    box-shadow 0.15s var(--ease);
 }
 .models [role="tab"]:disabled {
-  opacity: 0.55;
+  opacity: 0.5;
   cursor: default;
 }
+.models [role="tab"]:hover:not(:disabled) {
+  border-color: var(--text);
+}
+.models [role="tab"][aria-selected="true"] {
+  border-color: var(--text);
+  box-shadow: 5px 5px 0 var(--accent);
+  translate: -2px -2px;
+}
+.models [role="tab"][aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 14px 6px;
+  border-block-end: 3px solid var(--ink-us);
+}
 .models .nm {
-  font-weight: 600;
+  font-weight: 750;
 }
 .models small {
   color: var(--muted);
@@ -54,19 +56,20 @@
 }
 .models b {
   color: var(--tone);
-  font: 600 1.35rem / 1.1 var(--sans);
-  font-variant-numeric: tabular-nums;
+  font: 850 1.7rem / 1 var(--display);
+  font-stretch: 70%;
 }
 .models .pass {
-  font-size: 0.78rem;
-  font-variant-numeric: tabular-nums;
+  color: var(--soft);
+  font-size: 0.8rem;
 }
 .models .pass[data-tone="better"]::before {
   content: "▲ " / "";
+  color: var(--ok);
 }
 .models .pass[data-tone="worse"] {
-  color: var(--warn);
-  font-weight: 600;
+  color: var(--danger);
+  font-weight: 700;
 }
 .models .pass[data-tone="worse"]::before {
   content: "▼ " / "";
@@ -75,17 +78,16 @@
 .swing {
   position: relative;
   block-size: 10px;
-  margin-block: 6px 4px;
-  border-radius: 2px;
-  background: color-mix(in oklab, var(--line) 55%, transparent);
+  margin-block: 6px 2px;
+  background: color-mix(in oklab, var(--line) 60%, transparent);
 }
 .swing::before {
   content: "";
   position: absolute;
-  inset-block: -3px;
+  inset-block: -4px;
   inset-inline-start: calc(50% - 1px);
   inline-size: 2px;
-  background: var(--edge);
+  background: var(--text);
 }
 .swing i {
   position: absolute;
@@ -95,33 +97,35 @@
   background: var(--tone);
 }
 .swing i[data-tone="better"] {
-  inset-inline-start: auto;
-  inset-inline-end: 50%;
+  inset-inline: auto 50%;
 }
 
-/* The picked model: one sentence, three numbers, then the bars. */
+/* The picked model: a headline sentence, three numbers, then the bars. */
 .focus {
-  margin-top: 30px;
   container: bench / inline-size;
+  margin-block-start: 36px;
+  padding: clamp(18px, 3vw, 32px);
+  border: 2px solid var(--text);
+  background: var(--panel);
 }
 .focus:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 6px;
-  border-radius: 6px;
+  outline-offset: 4px;
 }
 .pick h3 {
   color: var(--muted);
-  font: 500 0.88rem / 1.4 var(--sans);
+  font: 700 0.8rem / 1.4 var(--mono);
+  letter-spacing: 0.04em;
 }
 .takeaway {
-  max-width: 34ch;
-  margin-top: 8px;
-  font: 300 clamp(1.7rem, 3.4vw, 2.6rem) / 1.14 var(--display);
+  max-inline-size: 30ch;
+  margin-block-start: 10px;
+  font: 800 clamp(1.7rem, 3.4vw, 2.7rem) / 1.02 var(--display);
+  font-stretch: 72%;
   text-wrap: balance;
 }
 .handoff-note {
-  max-width: 62ch;
-  margin-top: 10px;
+  max-inline-size: 64ch;
+  margin-block-start: 12px;
   color: var(--soft);
   font-size: 0.95rem;
 }
@@ -132,11 +136,11 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 20px;
-  margin: 20px 0 0;
+  margin-block-start: 24px;
 }
 .facts div {
-  border-top: 3px solid var(--tone);
-  padding-top: 12px;
+  padding-block-start: 12px;
+  border-block-start: 4px solid var(--tone);
 }
 .facts dt {
   color: var(--muted);
@@ -147,12 +151,12 @@
 }
 .facts .big {
   color: var(--tone);
-  font: 300 clamp(2rem, 3.8vw, 2.9rem) / 1.15 var(--display);
+  font: 850 clamp(2.2rem, 4vw, 3.2rem) / 1 var(--display);
+  font-stretch: 65%;
 }
 .facts .note {
   color: var(--muted);
   font-size: 0.82rem;
-  font-variant-numeric: tabular-nums;
 }
 @container bench (max-width: 560px) {
   .facts {
@@ -175,12 +179,12 @@
   }
 }
 
-/* What each setup was, in one line. */
+/* What each setup was, in one line, each with its bar colour. */
 .legend {
   display: flex;
   flex-wrap: wrap;
   gap: 6px 22px;
-  margin: 24px 0 0;
+  margin-block-start: 24px;
   padding: 0;
   list-style: none;
   color: var(--muted);
@@ -191,7 +195,7 @@
 }
 .legend b {
   color: var(--text);
-  font-weight: 600;
+  font-weight: 700;
 }
 .legend li[data-arm]::before {
   content: "";
@@ -200,7 +204,6 @@
   block-size: 12px;
   margin-inline-end: 8px;
   vertical-align: -1px;
-  border-radius: 3px;
   background: var(--bar);
 }
 [data-arm="engram"] {
@@ -219,33 +222,34 @@
 /* The bars: one row a setup, one track a measure, the baseline's line through every track. */
 .bench-chart {
   container: chart / inline-size;
-  margin: 14px 0 0;
-  padding: 16px 16px 12px;
-  background: var(--bg-deep);
-  border: 1px solid var(--line);
-  border-radius: 12px;
+  margin-block-start: 16px;
 }
 .bench-chart .none {
   color: var(--muted);
 }
+.bench-chart figcaption {
+  margin-block-start: 12px;
+}
 .head,
 .row {
   display: grid;
-  grid-template-columns: minmax(150px, 190px) repeat(2, minmax(0, 1fr));
-  column-gap: 24px;
+  grid-template-columns: minmax(150px, 200px) repeat(2, minmax(0, 1fr));
+  column-gap: 28px;
 }
 .head {
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--line);
-  font-size: 0.82rem;
+  padding-block-end: 10px;
+  border-block-end: 2px solid var(--text);
   color: var(--muted);
+  font-size: 0.8rem;
 }
 .head b {
   display: block;
   color: var(--text);
-  font-size: 0.92rem;
+  font: 700 0.78rem / 1.4 var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
-.mark {
+.head .mark {
   display: inline-block;
   inline-size: 2px;
   block-size: 0.95em;
@@ -254,17 +258,16 @@
   background: var(--text);
 }
 .rows {
-  margin: 0;
   padding: 0;
   list-style: none;
 }
 .row {
   align-items: center;
-  padding-block: 14px;
-  border-bottom: 1px solid var(--line);
+  padding-block: 16px;
+  border-block-end: 1px solid var(--line);
 }
 .row:last-child {
-  border-bottom: 0;
+  border-block-end: 0;
 }
 .who {
   display: grid;
@@ -272,20 +275,17 @@
   gap: 6px;
 }
 .who .nm {
-  font-weight: 500;
+  font-weight: 650;
 }
 .row.us .nm {
   color: var(--ink-us);
-  font-weight: 600;
+  font-weight: 800;
 }
 .pill {
-  position: relative;
   padding: 2px 10px;
   border: 1px solid var(--edge);
-  border-radius: 99px;
   color: var(--soft);
   font-size: 0.78rem;
-  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .pill[data-tone="better"] {
@@ -294,10 +294,10 @@
 }
 /* Fewer passed than the baseline: filled, so it reads as a loss without its colour. */
 .pill[data-tone="worse"] {
-  border-color: var(--warn);
-  background: var(--warn);
+  border-color: var(--danger);
+  background: var(--danger);
   color: var(--bg);
-  font-weight: 600;
+  font-weight: 700;
 }
 .cell {
   position: relative;
@@ -306,7 +306,6 @@
   grid-template-areas: "cap cap cap" "track val badge" "limit limit limit";
   align-items: center;
   column-gap: 10px;
-  font-variant-numeric: tabular-nums;
 }
 .cap {
   grid-area: cap;
@@ -320,15 +319,13 @@
 .track {
   grid-area: track;
   position: relative;
-  block-size: 18px;
-  border: 1px solid var(--line);
-  border-radius: 2px;
-  background: color-mix(in oklab, var(--line) 40%, transparent);
+  block-size: 20px;
+  background: color-mix(in oklab, var(--line) 45%, transparent);
 }
 .track::after {
   content: "";
   position: absolute;
-  inset-block: -5px;
+  inset-block: -6px;
   inset-inline-start: calc(var(--ref) - 1px);
   inline-size: 2px;
   background: var(--text);
@@ -351,12 +348,16 @@
 .over {
   inset-inline-start: var(--start);
   inline-size: var(--end);
-  background: var(--warn);
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--danger) 0 4px,
+    color-mix(in oklab, var(--danger) 70%, var(--panel)) 4px 8px
+  );
 }
 .val {
   grid-area: val;
+  font-weight: 700;
   text-align: end;
-  font-weight: 600;
   white-space: nowrap;
 }
 .badge {
@@ -364,10 +365,9 @@
   justify-self: end;
   padding: 1px 7px;
   border: 1px solid currentColor;
-  border-radius: 6px;
   color: var(--tone);
   font-size: 0.78rem;
-  font-weight: 600;
+  font-weight: 700;
   white-space: nowrap;
 }
 .badge[data-tone="same"] {
@@ -376,8 +376,8 @@
 }
 .limit {
   grid-area: limit;
-  margin-top: 4px;
-  color: var(--warn);
+  margin-block-start: 4px;
+  color: var(--danger);
   font-size: 0.76rem;
 }
 @container chart (max-width: 719px) {
@@ -399,7 +399,7 @@
     block-size: auto;
     overflow: visible;
     clip-path: none;
-    margin-bottom: 4px;
+    margin-block-end: 4px;
     color: var(--muted);
     font-size: 0.78rem;
   }
@@ -407,12 +407,11 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .bar {
-    transition: scale 0.8s cubic-bezier(0.2, 0.7, 0.2, 1) calc(var(--i, 0) * 0.12s);
+    transition: scale 0.8s var(--ease) calc(var(--i, 0) * 0.12s);
   }
   .swing i {
-    transition: inline-size 0.5s ease;
+    transition: inline-size 0.5s var(--ease);
   }
-  /* A fresh row grows in; the chart stays empty until it is first seen. */
   @starting-style {
     .bar {
       scale: 0 1;
@@ -422,29 +421,13 @@
     scale: 0 1;
     transition: none;
   }
-  @supports (interpolate-size: allow-keywords) {
-    :root {
-      interpolate-size: allow-keywords;
-    }
-    details::details-content {
-      block-size: 0;
-      overflow: clip;
-      transition:
-        block-size 0.3s ease,
-        content-visibility 0.3s allow-discrete;
-    }
-    details[open]::details-content {
-      block-size: auto;
-    }
-  }
 }
 
-/* More contrast: heavier edges on the tracks and pills. */
 @media (prefers-contrast: more) {
   .track,
   .pill,
   .models [role="tab"] {
-    border-color: var(--text);
+    border: 1px solid var(--text);
   }
 }
 /* Forced colours drop backgrounds, so the bars take system colours and keep their meaning. */
@@ -453,7 +436,7 @@
   .over,
   .swing i,
   .track::after,
-  .mark,
+  .head .mark,
   .swing::before,
   .legend li[data-arm]::before {
     forced-color-adjust: none;

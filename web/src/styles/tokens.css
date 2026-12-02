@@ -1,169 +1,142 @@
 /*
- * Tokens from the Styles studio: palette "Kyoto Dusk" (atmospheric pack), font pairing
- * "Editorial Precision" and the studio's fluid type scale. Dark sits on :root; light under the
- * system preference and under data-theme="light". Components read only these names.
+ * Bauhaus Primary, from the Styles library: chalk cream, mustard sun, signal red, cobalt, ink.
+ * Dark is the default; light follows the system unless the reader picked a theme. The board
+ * stays dark in both, like a real station board, so it carries its own fixed tokens.
  */
 
 :root {
-  /* Kyoto Dusk, dark: canvas, panel, elevated, selected, borders, text, accent, status. */
-  --bg: #081126;
-  --bg-deep: #0d1b3b;
-  --surface: #152852;
-  --selected: #203a70;
-  --line: #29457d;
-  --edge: #6b86b0;
-  --text: #f2f5fa;
-  --soft: #c6d4e3;
-  --muted: #9cb0c8;
-  --accent: #f08a4b;
-  --on-accent: #0a1329;
-  --ok: #6ec89b;
-  --warn: #f0ba65;
-  --danger: #f47c7c;
-  --focus: #f08a4b;
-  --context: #6b86b0;
-  /* Seal and syntax inks, from the palette's ramp and text steps. */
-  --heat-0: #6b86b0;
-  --heat-1: #8294a8;
-  --heat-2: #c6d4e3;
-  --heat-3: #ebae7e;
-  --heat-4: #f08a4b;
-  --heat-5: #e66c27;
-  --ink-num: #ebae7e;
-  --ink-us: #f08a4b;
-  --syn-key: #9cb0c8;
-  /* Benchmark setups: engram, the release before, a written handoff, a fresh start. */
-  --mark-us: #f08a4b;
-  --mark-prev: #ebae7e;
-  --mark-ctx: #6b86b0;
-  /* The dusk ramp, top to bottom of the hero plate, and the linen thread ink. */
-  --grad-0: #0a1633;
-  --grad-1: #1e3d6e;
-  --grad-2: #8294a8;
-  --grad-3: #ebae7e;
-  --grad-4: #e66c27;
-  --tex-ink: #f2f5fa;
-  --tex-hero: 0.24;
-  --tex-chrome: 0.12;
-  --glass: rgb(8 17 38 / 0.8);
-  --shadow: 0 28px 64px -32px rgb(0 0 0 / 0.8);
-  --seal-mode: lighter;
-  --seal-alpha: 0.78;
   color-scheme: dark;
-
-  /* Editorial Precision: Newsreader display, Geist text, Geist Mono for code only. */
-  --display: "Newsreader Variable", Georgia, "Iowan Old Style", serif;
-  --sans: "Geist Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --mono: "Geist Mono Variable", ui-monospace, "Cascadia Mono", "SF Mono", Menlo, monospace;
-  /* Studio type scale; each max stays within 2.5x its min so 200% zoom works. */
-  --step-caption: clamp(0.8125rem, 0.78rem + 0.15vw, 0.875rem);
-  --step-body: clamp(1rem, 0.96rem + 0.2vw, 1.0625rem);
-  --step-lead: clamp(1.1875rem, 1.1rem + 0.45vw, 1.375rem);
-  --step-heading: clamp(1.5rem, 1.3rem + 1vw, 2rem);
-  --step-display: clamp(2.25rem, 1.6rem + 3vw, 4rem);
-  /* Spacing on a 4 px grid, three radii, one easing. */
-  --space-1: 4px;
-  --space-2: 8px;
-  --space-3: 12px;
-  --space-4: 16px;
-  --space-5: 24px;
-  --space-6: 32px;
-  --space-7: 48px;
-  --space-8: 64px;
-  --space-9: 96px;
-  --radius-s: 6px;
-  --radius-m: 10px;
-  --radius-l: 16px;
-  --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
-  --header-h: 60px;
-  --z-header: 10;
-  --z-skip: 20;
+  --bg: #141519;
+  --panel: #1c1d22;
+  --raised: #26272d;
+  --sel: #33343b;
+  --line: #3a3b42;
+  --edge: #85868f;
+  --text: #f4eee2;
+  --soft: #d4cec2;
+  --muted: #a9a59c;
+  --accent: #f2c230;
+  --on-accent: #15161a;
+  --ok: #6ccb8a;
+  --warn: #f2a65a;
+  --danger: #f5786a;
+  --focus: #f2c230;
+  --ink-us: #f2c230;
+  --mark-us: #f2c230;
+  --mark-prev: #7d9de0;
+  --mark-ctx: #85868f;
+  --cobalt: #7d9de0;
+  --red: #f5786a;
+  /* The five-stop ramp: Chalk Cream, Mustard Sun, Signal Red, Cobalt, Ink Black. */
+  --grad-0: #f2e8d5;
+  --grad-1: #e8b931;
+  --grad-2: #d7301f;
+  --grad-3: #1f4e9e;
+  --grad-4: #141414;
+  /* Herringbone twill: its ink and its strength on the bezel and the header rule. */
+  --tex-ink: #f4eee2;
+  --tex-hero: 0.12;
+  --tex-chrome: 0.07;
 }
+
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
-    --bg: #f2f4f8;
-    --bg-deep: #ffffff;
-    --surface: #e7ecf4;
-    --selected: #dae4f2;
-    --line: #c8d3e3;
-    --edge: #627694;
-    --text: #0a1633;
-    --soft: #29416b;
-    --muted: #4a5e7d;
-    --accent: #bd4b14;
-    --on-accent: #ffffff;
-    --ok: #1f6d48;
-    --warn: #8c5308;
-    --danger: #b52d2d;
-    --focus: #bd4b14;
-    --context: #627694;
-    --heat-0: #627694;
-    --heat-1: #1e3d6e;
-    --heat-2: #4a5e7d;
-    --heat-3: #8c5308;
-    --heat-4: #bd4b14;
-    --heat-5: #e66c27;
-    --ink-num: #bd4b14;
-    --ink-us: #bd4b14;
-    --syn-key: #1e3d6e;
-    --mark-us: #bd4b14;
-    --mark-prev: #e66c27;
-    --mark-ctx: #8294a8;
-    --grad-0: #dae4f2;
-    --grad-1: #c8d3e3;
-    --grad-2: #8294a8;
-    --grad-3: #ebae7e;
-    --grad-4: #e66c27;
-    --tex-ink: #0a1633;
-    --tex-hero: 0.2;
-    --tex-chrome: 0.08;
-    --glass: rgb(242 244 248 / 0.84);
-    --shadow: 0 28px 64px -34px rgb(10 22 51 / 0.5);
-    --seal-mode: source-over;
-    --seal-alpha: 0.72;
     color-scheme: light;
+    --bg: #f3ebdc;
+    --panel: #fbf6ec;
+    --raised: #eadfcb;
+    --sel: #e3d3b6;
+    --line: #d3c6ae;
+    --edge: #6e6758;
+    --text: #141414;
+    --soft: #35322c;
+    --muted: #55504a;
+    --accent: #b8241a;
+    --on-accent: #ffffff;
+    --ok: #1e6b3e;
+    --warn: #844f04;
+    --danger: #9e1b33;
+    --focus: #1f4e9e;
+    --ink-us: #b8241a;
+    --mark-us: #b8241a;
+    --mark-prev: #1f4e9e;
+    --mark-ctx: #9a917f;
+    --cobalt: #1f4e9e;
+    --red: #b8241a;
+    --grad-0: #f2e8d5;
+    --grad-1: #e8b931;
+    --grad-2: #d7301f;
+    --grad-3: #1f4e9e;
+    --grad-4: #141414;
+    --tex-ink: #141414;
+    --tex-hero: 0.1;
+    --tex-chrome: 0.06;
   }
 }
+
 :root[data-theme="light"] {
-  --bg: #f2f4f8;
-  --bg-deep: #ffffff;
-  --surface: #e7ecf4;
-  --selected: #dae4f2;
-  --line: #c8d3e3;
-  --edge: #627694;
-  --text: #0a1633;
-  --soft: #29416b;
-  --muted: #4a5e7d;
-  --accent: #bd4b14;
-  --on-accent: #ffffff;
-  --ok: #1f6d48;
-  --warn: #8c5308;
-  --danger: #b52d2d;
-  --focus: #bd4b14;
-  --context: #627694;
-  --heat-0: #627694;
-  --heat-1: #1e3d6e;
-  --heat-2: #4a5e7d;
-  --heat-3: #8c5308;
-  --heat-4: #bd4b14;
-  --heat-5: #e66c27;
-  --ink-num: #bd4b14;
-  --ink-us: #bd4b14;
-  --syn-key: #1e3d6e;
-  --mark-us: #bd4b14;
-  --mark-prev: #e66c27;
-  --mark-ctx: #8294a8;
-  --grad-0: #dae4f2;
-  --grad-1: #c8d3e3;
-  --grad-2: #8294a8;
-  --grad-3: #ebae7e;
-  --grad-4: #e66c27;
-  --tex-ink: #0a1633;
-  --tex-hero: 0.2;
-  --tex-chrome: 0.08;
-  --glass: rgb(242 244 248 / 0.84);
-  --shadow: 0 28px 64px -34px rgb(10 22 51 / 0.5);
-  --seal-mode: source-over;
-  --seal-alpha: 0.72;
   color-scheme: light;
+  --bg: #f3ebdc;
+  --panel: #fbf6ec;
+  --raised: #eadfcb;
+  --sel: #e3d3b6;
+  --line: #d3c6ae;
+  --edge: #6e6758;
+  --text: #141414;
+  --soft: #35322c;
+  --muted: #55504a;
+  --accent: #b8241a;
+  --on-accent: #ffffff;
+  --ok: #1e6b3e;
+  --warn: #844f04;
+  --danger: #9e1b33;
+  --focus: #1f4e9e;
+  --ink-us: #b8241a;
+  --mark-us: #b8241a;
+  --mark-prev: #1f4e9e;
+  --mark-ctx: #9a917f;
+  --cobalt: #1f4e9e;
+  --red: #b8241a;
+  --grad-0: #f2e8d5;
+  --grad-1: #e8b931;
+  --grad-2: #d7301f;
+  --grad-3: #1f4e9e;
+  --grad-4: #141414;
+  --tex-ink: #141414;
+  --tex-hero: 0.1;
+  --tex-chrome: 0.06;
+}
+
+/* The board: dark in both themes, mustard for what changed. */
+:root {
+  --board: #0c0d10;
+  --board-rim: #2c2d33;
+  --tile: #1d1e23;
+  --tile-low: #17181c;
+  --tile-ink: #f4eee2;
+  --tile-dim: #a9a59c;
+  --tile-split: #050506;
+  --tile-ok: #6ccb8a;
+  --tile-hot: #f2c230;
+  --tile-hot-ink: #15161a;
+  --tile-blue: #9db5ec;
+
+  --display: "Archivo Variable", "Archivo", ui-sans-serif, system-ui, sans-serif;
+  --sans: "Archivo Variable", "Archivo", ui-sans-serif, system-ui, sans-serif;
+  --mono: "Space Mono", ui-monospace, "Cascadia Mono", "SF Mono", Menlo, monospace;
+
+  --wrap: 1240px;
+  --pad: clamp(16px, 4vw, 40px);
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --spring: cubic-bezier(0.34, 1.45, 0.64, 1);
+}
+
+[data-tone="better"] {
+  --tone: var(--ok);
+}
+[data-tone="worse"] {
+  --tone: var(--danger);
+}
+[data-tone="same"] {
+  --tone: var(--muted);
 }

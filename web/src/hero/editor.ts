@@ -1,7 +1,6 @@
 /** The editable demo file: highlighting, the verdict it drives, and the one-time self demo. */
 
 import { byId, reducedMotion } from "../dom.ts";
-import { drawSmall } from "../seal/figure.ts";
 import { blobHash, CHANGED, INSERT, INSERT_AT, ORIGINAL, THEN_HASH } from "./demo-source.ts";
 
 const TOKEN =
@@ -51,7 +50,7 @@ function setText(id: string, text: string): void {
 }
 
 /** Writes the verdict for a hash: the test holds on the original bytes, else it needs a rerun. */
-function showVerdict(hash: string): void {
+function showVerdict(hash: string, onVerdict: Verdict): void {
   const ok = hash === THEN_HASH;
   const mode = ok ? "ok" : "stale";
   byId("verdict").dataset.state = mode;
@@ -73,7 +72,7 @@ function showVerdict(hash: string): void {
   setText("h-now", hash.slice(0, 8));
   setText("eq", ok ? "=" : "≠");
   byId("eq").setAttribute("aria-label", ok ? "matches" : "does not match");
-  drawSmall(byId<HTMLCanvasElement>("mini-now"), 44, hash, { broken: !ok });
+  onVerdict(hash, ok);
 }
 
 /** Redraws the highlight and the hash line from the textarea; returns the file's hash. */
@@ -126,8 +125,11 @@ export type Editor = {
   readonly demoAfter: (ms: number) => void;
 };
 
-/** Wires the demo textarea and its button. */
-export function createEditor(): Editor {
+/** Hears each settled verdict: the file hash and whether the test still holds on it. */
+export type Verdict = (hash: string, holds: boolean) => void;
+
+/** Wires the demo textarea and its button; `onVerdict` hears every settled verdict. */
+export function createEditor(onVerdict: Verdict): Editor {
   const area = byId<HTMLTextAreaElement>("code");
   let current = THEN_HASH;
   let touched = false;
@@ -136,7 +138,7 @@ export function createEditor(): Editor {
 
   const settle = (hash: string) => {
     current = hash;
-    showVerdict(hash);
+    showVerdict(hash, onVerdict);
   };
   const stop = () => {
     stopTyping();

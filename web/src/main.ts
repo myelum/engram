@@ -1,22 +1,27 @@
-/** The engram product page: wires the demo file, the benchmark panels, the page nav and the motion. */
+/** The engram product page: the departure board and its demo file, the benchmarks, nav and motion. */
 
-import "@fontsource-variable/newsreader/opsz.css";
-import "@fontsource-variable/geist/wght.css";
-import "@fontsource-variable/geist-mono/wght.css";
+import "@fontsource/space-mono/latin-400.css";
+import "@fontsource/space-mono/latin-700.css";
+import "@fontsource/space-mono/latin-ext-400.css";
+import "@fontsource/space-mono/latin-ext-700.css";
+import "./styles/fonts.css";
 import "./styles/tokens.css";
 import "./styles/base.css";
+import "./styles/header.css";
 import "./styles/hero.css";
-import "./styles/sections.css";
+import "./styles/board.css";
+import "./styles/how.css";
 import "./styles/results.css";
 import "./styles/compare.css";
 import "./styles/field.css";
-import "./styles/closing.css";
+import "./styles/trust.css";
+import "./styles/install.css";
+import "./styles/footer.css";
 import "./styles/motion.css";
-import "./styles/responsive.css";
 import "./styles/texture.css";
 
-import { byId, ease, easeOut } from "./dom.ts";
-import { CHANGED_HASH, THEN_HASH } from "./hero/demo-source.ts";
+import { createBoard } from "./board/brief-board.ts";
+import { byId, easeOut } from "./dom.ts";
 import { createEditor } from "./hero/editor.ts";
 import { RELEASES } from "./lib/content.ts";
 import { counter, onFirstView, tween } from "./motion.ts";
@@ -28,36 +33,12 @@ import {
   drawBench,
   playBenchOnView,
 } from "./results/panel.ts";
-import { drawReleaseDisc, drawSmall } from "./seal/figure.ts";
 import { initTheme } from "./theme.ts";
 
-const versions = RELEASES.map((r) => r.version);
-const editor = createEditor();
+const board = createBoard();
+const editor = createEditor(board.show);
 
-/** One of the "How it works" seals; `progress` engraves it part way. */
-function drawStepSeal(canvas: HTMLCanvasElement, progress = 1): void {
-  const now = canvas.dataset.seal === "now";
-  const size = canvas.closest(".pair") ? 56 : 112;
-  drawSmall(canvas, size, now ? CHANGED_HASH : THEN_HASH, {
-    broken: now,
-    sweep: progress * Number(canvas.dataset.sweep ?? 1),
-  });
-}
-
-const releaseDisc = byId<HTMLCanvasElement>("releases");
-
-/** Every canvas, drawn complete; used at load and when the theme changes. */
-function drawStatic(): void {
-  drawSmall(byId<HTMLCanvasElement>("mark"), 28, THEN_HASH);
-  drawSmall(byId<HTMLCanvasElement>("mini-then"), 44, THEN_HASH);
-  drawSmall(byId<HTMLCanvasElement>("mini-now"), 44, editor.hash(), {
-    broken: editor.hash() !== THEN_HASH,
-  });
-  for (const canvas of document.querySelectorAll<HTMLCanvasElement>("[data-seal]"))
-    drawStepSeal(canvas);
-  drawReleaseDisc(releaseDisc, versions);
-}
-
+/** Counts the headline and speed figures up from zero, once, as they come into view. */
 function countOnView(): void {
   for (const list of document.querySelectorAll(".figures, .speed")) {
     const counts = [...list.querySelectorAll("dd")].map(counter);
@@ -67,7 +48,7 @@ function countOnView(): void {
       },
       play: () => {
         for (const [i, count] of counts.entries()) {
-          tween(1200, (t) => count(easeOut(t)), i * 180);
+          tween(1300, (t) => count(easeOut(t)), 300 + i * 200);
         }
       },
       inset: "-8%",
@@ -75,28 +56,12 @@ function countOnView(): void {
   }
 }
 
-function engraveStepsOnView(): void {
-  const steps = [...document.querySelectorAll<HTMLElement>(".steps li")];
-  const across = steps.filter((li) => li.offsetTop === steps[0]?.offsetTop).length || 1;
-  steps.forEach((li, i) => {
-    const seals = [...li.querySelectorAll<HTMLCanvasElement>("[data-seal]")];
-    const sign = li.querySelector<HTMLElement>(".pair span");
-    const draw = (share: number) => {
-      for (const canvas of seals) drawStepSeal(canvas, share);
-      if (sign) sign.style.opacity = String(share);
-    };
-    onFirstView(li, {
-      wait: () => draw(0),
-      play: () => tween(1100, (t) => draw(ease(t)), (i % across) * 420),
-    });
-  });
-}
-
+/** Marks blocks that animate their own bars when first seen. */
 function playOnView(): void {
   countOnView();
-  engraveStepsOnView();
   playBenchOnView();
-  for (const block of document.querySelectorAll<HTMLElement>("#progress figure, .shelf")) {
+  const blocks = document.querySelectorAll<HTMLElement>("#progress figure, .shelf, .rail, .cf");
+  for (const block of blocks) {
     onFirstView(block, {
       wait: () => {
         block.dataset.motion = "wait";
@@ -107,11 +72,13 @@ function playOnView(): void {
       inset: "-18%",
     });
   }
-  onFirstView(releaseDisc, {
-    wait: () => drawReleaseDisc(releaseDisc, versions, 0),
-    play: () => tween(2100, (t) => drawReleaseDisc(releaseDisc, versions, t)),
-    inset: "0px",
-  });
+}
+
+/** The footer's release line: one tile a release, newest last. */
+function buildReleases(): void {
+  byId("releases").innerHTML = RELEASES.map(
+    ({ version, title }, i) => `<li style="--i:${i}"><b>${version}</b><span>${title}</span></li>`,
+  ).join("");
 }
 
 /** Copies a command, or selects it when the clipboard is closed, and says which happened. */
@@ -128,22 +95,24 @@ function bindCopyButtons(): void {
         window.getSelection()?.selectAllChildren(code);
         button.textContent = "Selected";
       }
+      button.dataset.done = "";
       status.textContent = `${button.textContent} ${code.textContent}`;
       window.setTimeout(() => {
         status.textContent = "";
         button.textContent = "Copy";
+        delete button.dataset.done;
       }, 1600);
     });
   }
 }
 
+buildReleases();
 buildReleaseBars();
 buildNotes();
 bindFilters();
 bindCopyButtons();
-initTheme(drawStatic);
-drawStatic();
+initTheme(() => {});
 drawBench();
 playOnView();
 trackSections();
-editor.demoAfter(4200);
+editor.demoAfter(5200);
