@@ -3,7 +3,7 @@
  * dot for a failed run, and the median as a labelled tick. Hover, or arrow keys, read a run.
  */
 
-import { onFirstView } from "../motion.ts";
+import { growOnView, settle } from "../motion.ts";
 import { fillTip, label, monoWidth, placeTip, svg, type Tip } from "./draw.ts";
 import { armName, modelName, NEWEST, suiteLabel } from "./labels.ts";
 import { arrivalDelay, jitter, logScale, logTicks, placeLabel } from "./scale.ts";
@@ -123,6 +123,7 @@ function drawRow(
 
 /** Draws the whole plot at `width` for the current task, then applies the model pick. */
 export function drawStrip(strip: Strip, width: number): void {
+  settle(strip.frame);
   const layout = layoutOf(width);
   const rows = rowsOf(strip.suite, "all");
   const domain = domainOf(strip.suite);
@@ -285,15 +286,5 @@ export function bindStrip(strip: Strip): void {
 
 /** Lets the runs fall into place, left to right, the first time the plot is seen. */
 export function arriveOnce(frame: HTMLElement): void {
-  onFirstView(frame, {
-    wait: () => {
-      frame.dataset.motion = "wait";
-    },
-    play: () => {
-      frame.dataset.motion = "go";
-      window.setTimeout(() => {
-        frame.dataset.motion = "done";
-      }, 1400);
-    },
-  });
+  growOnView(frame, 1400);
 }

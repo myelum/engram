@@ -1,7 +1,7 @@
 /** Wires the results and field sections: headline tiles, the three charts, their tables, field. */
 
 import { byId } from "../dom.ts";
-import { onFirstView } from "../motion.ts";
+import { growOnView } from "../motion.ts";
 import { bindTips, el, onWidth } from "./draw.ts";
 import { buildCoverage, buildLeases, claimed, snapshotLine } from "./field.ts";
 import { buildHeat, buildHeatKey } from "./heat.ts";
@@ -91,18 +91,6 @@ function initStrip(): void {
   arriveOnce(frame);
 }
 
-/** Grows the release bars from zero once, the first time they are seen. */
-function playReleases(frame: HTMLElement): void {
-  onFirstView(frame, {
-    wait: () => {
-      frame.dataset.motion = "wait";
-    },
-    play: () => {
-      frame.dataset.motion = "go";
-    },
-  });
-}
-
 /** Builds both sections. */
 export function initResults(): void {
   byId("rs-tiles").replaceChildren(
@@ -113,7 +101,7 @@ export function initResults(): void {
   onWidth(release, (width) => drawReleases(release, width));
   byId("release-table").replaceChildren(releaseTable());
   bindTips(release.closest("figure") ?? release);
-  playReleases(release);
+  growOnView(release, 2000);
   const heat = byId("heat-grid");
   buildHeat(heat);
   buildHeatKey(byId("heat-key"));

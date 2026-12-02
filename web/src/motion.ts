@@ -74,6 +74,31 @@ export function onFirstView(target: Element, { wait, play }: Play): () => void {
 }
 
 /**
+ * Plays a chart frame once, the first time it is seen: `data-motion` is "wait", then "go", then
+ * "done" after `ms`, when its animations have ended. Redrawing a chart after that, or showing it
+ * again after the table view, never replays them.
+ */
+export function growOnView(frame: HTMLElement, ms: number): void {
+  onFirstView(frame, {
+    wait: () => {
+      frame.dataset.motion = "wait";
+    },
+    play: () => {
+      frame.dataset.motion = "go";
+      window.setTimeout(() => settle(frame), ms);
+    },
+  });
+}
+
+/**
+ * Ends a frame's entrance when it is redrawn mid-play: the new marks are drawn in full rather
+ * than regrowing from empty. A waiting frame stays waiting, and a settled one is left alone.
+ */
+export function settle(frame: HTMLElement): void {
+  if (frame.dataset.motion === "go") frame.dataset.motion = "done";
+}
+
+/**
  * Before printing, finishes every block that is still waiting, so paper never gets empty bars.
  * The print stylesheet draws them in full as well; this keeps the two in step.
  */
