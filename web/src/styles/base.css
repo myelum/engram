@@ -319,6 +319,37 @@ td small {
   font: 700 0.85rem / 1.5 var(--mono);
 }
 
+/* A framed figure and its key, shared by the charts and the trust shelf. */
+.panel {
+  padding: 18px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.panel figcaption {
+  display: grid;
+  gap: 2px;
+  margin-block-end: 14px;
+}
+.panel figcaption h3 {
+  font-size: 1.1rem;
+  font-weight: 800;
+  font-stretch: 85%;
+}
+.panel figcaption span {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+  margin-block-start: 24px;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+
 @media (max-width: 760px) {
   .intro,
   .caveat {

@@ -12,7 +12,7 @@ import "./styles/hero.css";
 import "./styles/board.css";
 import "./styles/how.css";
 import "./styles/results.css";
-import "./styles/compare.css";
+import "./styles/heat.css";
 import "./styles/field.css";
 import "./styles/trust.css";
 import "./styles/install.css";
@@ -26,21 +26,15 @@ import { createEditor } from "./hero/editor.ts";
 import { RELEASES } from "./lib/content.ts";
 import { counter, onFirstView, tween } from "./motion.ts";
 import { trackSections } from "./nav.ts";
-import {
-  bindFilters,
-  buildNotes,
-  buildReleaseBars,
-  drawBench,
-  playBenchOnView,
-} from "./results/panel.ts";
+import { initResults } from "./results/section.ts";
 import { initTheme } from "./theme.ts";
 
 const board = createBoard();
 const editor = createEditor(board.show);
 
-/** Counts the headline and speed figures up from zero, once, as they come into view. */
+/** Counts the headline figures up from zero, once, as they come into view. */
 function countOnView(): void {
-  for (const list of document.querySelectorAll(".figures, .speed")) {
+  for (const list of document.querySelectorAll(".figures")) {
     const counts = [...list.querySelectorAll("dd")].map(counter);
     onFirstView(list, {
       wait: () => {
@@ -59,8 +53,7 @@ function countOnView(): void {
 /** Marks blocks that animate their own bars when first seen. */
 function playOnView(): void {
   countOnView();
-  playBenchOnView();
-  const blocks = document.querySelectorAll<HTMLElement>("#progress figure, .shelf, .rail, .cf");
+  const blocks = document.querySelectorAll<HTMLElement>(".shelf, .rail, .fd-grid");
   for (const block of blocks) {
     onFirstView(block, {
       wait: () => {
@@ -107,12 +100,9 @@ function bindCopyButtons(): void {
 }
 
 buildReleases();
-buildReleaseBars();
-buildNotes();
-bindFilters();
+initResults();
 bindCopyButtons();
 initTheme(() => {});
-drawBench();
 playOnView();
 trackSections();
 editor.demoAfter(5200);

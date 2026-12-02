@@ -32,9 +32,9 @@ to the new hash. That is the product in one gesture: memory that says when it st
 1. Hero: headline, lede and actions; the board and the demo file side by side; the three
    measured figures under the board; what the medians hide beside them, with no click.
 2. How it works: four stops on one rail.
-3. Results: task keys, every model on the task, the picked model's answer and bars, the table,
-   the earlier releases, speed, and every loss.
-4. In the field: four measured figures, the projection in a dashed cobalt frame, its limits.
+3. Results: three headline tiles, every run as a strip plot, release by release, the win/loss
+   grid with its biggest losses in one line, and the method and limits behind one click.
+4. In the field: briefing coverage per harness and how claims ended. No savings claim.
 5. Trust: three claims, the briefing shelf, the local-only line.
 6. Install: four commands on a board-black plate. The footer is the release line, 1.0 to 1.6.
 
@@ -43,19 +43,21 @@ to the new hash. That is the product in one gesture: memory that says when it st
 - Once at load: the headline rises word by word, the board flips in row by row, and after five
   seconds the demo types its change and the test row flips. A touched editor skips the demo.
 - The board clock flips once a minute. Bars and the rail draw once, the first time they are seen.
+- The strip plot's runs fall into place left to right once, within 0.4 s; the release bars grow
+  from zero once. Picking a model slides each median tick to that model's median.
 - A mustard reading line under the header follows the scroll (scroll-driven, where supported).
 - `prefers-reduced-motion`: everything is drawn at once and the demo waits for the reader.
 - No full-screen colour change is ever animated. A flap is one small tile.
 
 ## Data
 
-- The current round is `lib/round16-data.ts`, medians only, generated from the benchmark's
-  `runs.jsonl`: `bun scripts/bench-data.ts <runs.jsonl>`. No session data reaches the site.
-- The round before is `lib/release-benchmark-data.ts` (checked against the report by its test);
-  the earlier setup is `lib/benchmark-data.ts`. `lib/rounds.ts` joins the two rounds.
+- The results ship from `results/bench.generated.ts`, written by `bun scripts/results-data.ts
+  <dataset.json>` from the benchmark audit. Only numbers and model, task, setup and release labels
+  pass. Set `ENGRAM_BENCH_DATASET` to that file to test the module against it.
+- Only the 1.6 round is shown: engram 1.4.0, 1.5.0 and 1.6.0 on the same models, tasks and harness.
+  Trap runs and cells of one run (Hy4's hand-over) stay off the charts; the table names them.
 - Numbers written into `index.html` are checked against the data by `page.test.ts`; the briefing
-  times come from `lib/heat-model.ts`. The answers and most losses are written from the data
-  (`results/reading.ts`), so they cannot drift.
+  times come from `lib/heat-model.ts`. Tiles, captions and the loss line are written from the data.
 - Rounds never mix: each model is compared only with its own runs, in its own round.
 - A task's baseline is a fresh start; for Hand over it is the notes file the first agent leaves.
 - Medians include failed and timed-out runs. A round that is still running says how far it is.
@@ -64,12 +66,12 @@ to the new hash. That is the product in one gesture: memory that says when it st
 
 ## Charts
 
-- Everything under the task keys is about one model and one task. Models never share a chart.
-- Each model key carries its number: tokens read with engram against its own baseline.
-- Three answers come first, in plain words: tokens read, time taken, runs passed.
-- Bars share one track per measure; a line marks the baseline, and the part past it is hatched.
-- A median at the time limit says so. Every setup shows its runs and how many passed.
-- Every chart states its values as text, and a table holds all models of the task.
+- Plain TypeScript and inline SVG, sized from the frame's width. No chart library.
+- Setups keep one colour each: the baseline neutral, the written handoff cobalt, engram releases
+  one ordinal ramp, 1.6.0 strongest. Token change is diverging: cobalt fewer, red more, grey middle.
+  The chart tokens in `styles/tokens.css` pass the dataviz palette validator in both themes.
+- Failed runs are hollow, a one-run cell is hatched, a significant gap says p<.05: never colour alone.
+- Words always wear text tokens. Every chart has a table view and states its values as text.
 
 ## Code
 
@@ -79,11 +81,11 @@ to the new hash. That is the product in one gesture: memory that says when it st
 | `board/flap.ts` | Split-flap tiles: a row of tiles that flips forward through the drum |
 | `board/brief-board.ts` | The hero board: rows, the arrival cascade, the clock, the test row |
 | `hero/` | The demo editor, its verdict and its git blob hash |
-| `results/` | Filters, answers, bars, table and release bars |
+| `results/` | Tiles, strip plot, release bars, win/loss grid, tables and the field figures |
 | `nav.ts` | Marks the header link of the section under the reading line |
 | `motion.ts` | Play-once-on-view, tweening and scoped view transitions |
 | `styles/` | Fonts and tokens first, then one file per part, motion and texture last |
-| `scripts/bench-data.ts` | Reduces the benchmark's runs to the medians the page ships |
+| `scripts/results-data.ts` | Reduces the benchmark audit's dataset to the numbers the page ships |
 
 ## Floor
 
