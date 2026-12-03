@@ -1,5 +1,5 @@
 /**
- * Safe public read-only API contract types between the Bun Engram server and React showcase.
+ * Safe public read-only API contract types between the Bun Engram server and static showcase page.
  * Strictly aggregate telemetry + latest snapshot hash; never exposes raw host paths,
  * private ticket titles, commit messages, emails, or credentials.
  */
