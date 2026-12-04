@@ -110,10 +110,47 @@ pub fn encode_envelope_with_lf<T: Serialize>(
     Ok((json, EnvelopeMeasurement { tokens, bytes }))
 }
 
+/// Serializes like [`encode_envelope_with_lf`] but returns the encoded bytes only when they fit.
+///
+/// Ordinary `cl100k_base` tokens never outnumber UTF-8 bytes, so a packet whose JSON plus LF is
+/// no longer than both ceilings is admitted without running BPE. The byte cap is rejected first;
+/// otherwise the exact tokenizer decides and keeps this path equivalent to [`fits`].
+pub fn encode_envelope_if_fits<T: Serialize>(
+    value: &T,
+    budget: EffectiveBudget,
+) -> Result<Option<String>, serde_json::Error> {
+    let mut json = serde_json::to_string(value)?;
+    json.push('\n');
+    let bytes = json.len();
+    if bytes > budget.bytes {
+        return Ok(None);
+    }
+    if bytes <= budget.tokens {
+        return Ok(Some(json));
+    }
+    let meas = EnvelopeMeasurement {
+        tokens: count_tokens(&json),
+        bytes,
+    };
+    Ok(fits(meas, budget).then_some(json))
+}
+
 /// Checks whether a measurement fits within an effective budget.
 #[must_use]
 pub fn fits(measurement: EnvelopeMeasurement, budget: EffectiveBudget) -> bool {
     measurement.tokens <= budget.tokens && measurement.bytes <= budget.bytes
+}
+
+/// Lower-clamps a measured envelope to the wire floors for an actionable retry hint.
+///
+/// Larger true needs are preserved, so a request beyond the server maxima still reports its
+/// actual limitation instead of promising an impossible retry.
+#[must_use]
+pub fn retry_hint(measurement: EnvelopeMeasurement) -> EnvelopeMeasurement {
+    EnvelopeMeasurement {
+        tokens: measurement.tokens.max(MIN_BUDGET_TOKENS),
+        bytes: measurement.bytes.max(MIN_BUDGET_BYTES),
+    }
 }
 
 /// Exact write-time pin admission test (`ARCHITECTURE.md:144`).
@@ -288,6 +325,72 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn fits_only_serializer_matches_exact_measurement_at_the_boundary() {
+        let value = serde_json::json!({"v": 1, "ok": true, "data": {"text": "x".repeat(100)}});
+        let exact = encode_envelope_with_lf(&value).unwrap();
+        let bytes = exact.1.bytes;
+        let tokens = exact.1.tokens;
+        for budget in [
+            EffectiveBudget {
+                tokens: 1,
+                bytes: 1,
+            },
+            EffectiveBudget {
+                tokens,
+                bytes: bytes - 1,
+            },
+            EffectiveBudget {
+                tokens: tokens - 1,
+                bytes,
+            },
+            EffectiveBudget { tokens, bytes },
+            EffectiveBudget {
+                tokens: bytes,
+                bytes,
+            },
+            EffectiveBudget {
+                tokens: bytes + 1,
+                bytes: bytes + 1,
+            },
+        ] {
+            let got = encode_envelope_if_fits(&value, budget).unwrap();
+            assert_eq!(got.is_some(), fits(exact.1, budget), "{budget:?}");
+            if let Some(json) = got {
+                assert_eq!(json, exact.0, "{budget:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn retry_hint_clamps_floors_but_keeps_true_larger_needs() {
+        assert_eq!(
+            retry_hint(EnvelopeMeasurement {
+                tokens: 79,
+                bytes: 525
+            }),
+            EnvelopeMeasurement {
+                tokens: MIN_BUDGET_TOKENS,
+                bytes: 525
+            }
+        );
+        assert_eq!(
+            retry_hint(EnvelopeMeasurement {
+                tokens: 300,
+                bytes: 100
+            }),
+            EnvelopeMeasurement {
+                tokens: 300,
+                bytes: MIN_BUDGET_BYTES
+            }
+        );
+        let over = EnvelopeMeasurement {
+            tokens: MAX_BUDGET_TOKENS + 1,
+            bytes: MAX_BUDGET_BYTES + 1,
+        };
+        assert_eq!(retry_hint(over), over);
     }
 
     proptest! {

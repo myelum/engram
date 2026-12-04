@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::contract::{
     DirtyBriefData, DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ErrorDetails, MatchReason,
-    TaskBriefData, WIRE_VERSION, encode_envelope_with_lf, fits,
+    TaskBriefData, WIRE_VERSION, encode_envelope_with_lf, fits, retry_hint,
 };
 use crate::core::markdown::neutralise_active_markdown;
 
@@ -53,13 +53,14 @@ pub fn pack_task_brief(
             return Ok(encoded);
         }
         if !drop_next(&mut data) {
+            let needed = retry_hint(meas);
             return Err(DomainError::new(
                 ErrorCode::BudgetTooSmall,
                 "task brief payload exceeds budget",
             )
             .with_details(ErrorDetails {
-                needed_tokens: Some(meas.tokens),
-                needed_bytes: Some(meas.bytes),
+                needed_tokens: Some(needed.tokens),
+                needed_bytes: Some(needed.bytes),
                 ..ErrorDetails::default()
             }));
         }
@@ -117,13 +118,14 @@ pub fn pack_dirty_brief(
             return Ok(encoded);
         }
         if !drop_next_dirty(&mut data) {
+            let needed = retry_hint(meas);
             return Err(DomainError::new(
                 ErrorCode::BudgetTooSmall,
                 "dirty brief payload exceeds budget",
             )
             .with_details(ErrorDetails {
-                needed_tokens: Some(meas.tokens),
-                needed_bytes: Some(meas.bytes),
+                needed_tokens: Some(needed.tokens),
+                needed_bytes: Some(needed.bytes),
                 ..ErrorDetails::default()
             }));
         }
@@ -406,13 +408,15 @@ fn push_truncation(out: &mut String, omitted: &Value) {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "unit test fixtures")]
 mod tests {
+    use proptest::prelude::*;
     use serde_json::{Value, json};
 
     use super::{RelaxedReads, pack_dirty_brief, pack_task_brief, render_task_brief_markdown};
     use crate::contract::{
         BootHandoffHint, CommitFactItem, DirtyBriefData, DirtyFileItem, EffectiveBudget, ErrorCode,
-        GraphNeighbor, HandoffTier, MatchItem, MatchReason, MemoryKind, PredicateStatus, QuirkItem,
-        SymbolGraph, SymbolHit, TaskBriefData, TaskBriefOmitted, TaskBriefTest,
+        GraphNeighbor, HandoffTier, MIN_BUDGET_BYTES, MIN_BUDGET_TOKENS, MatchItem, MatchReason,
+        MemoryKind, PredicateStatus, QuirkItem, SymbolGraph, SymbolHit, TaskBriefData,
+        TaskBriefOmitted, TaskBriefTest,
     };
 
     const ROOMY: EffectiveBudget = EffectiveBudget {
@@ -702,5 +706,60 @@ mod tests {
         assert_eq!(floor.code, ErrorCode::BudgetTooSmall);
         let needed = floor.details.and_then(|d| d.needed_bytes).unwrap();
         assert_eq!(needed, budget.bytes + 1);
+    }
+
+    proptest! {
+        #[test]
+        fn proptest_task_brief_retry_hints_are_wire_legal(
+            symbols in 0usize..6,
+            memories in 0usize..6,
+            tokens in 1usize..400,
+            bytes in 1usize..1_600,
+        ) {
+            let budget = EffectiveBudget { tokens, bytes };
+            if let Err(err) = pack_task_brief(
+                brief(symbols, memories),
+                false,
+                RelaxedReads::default(),
+                budget,
+            ) {
+                prop_assert_eq!(err.code, ErrorCode::BudgetTooSmall);
+                let details = err.details.unwrap();
+                let (needed_tokens, needed_bytes) =
+                    (details.needed_tokens.unwrap(), details.needed_bytes.unwrap());
+                prop_assert!(needed_tokens >= MIN_BUDGET_TOKENS, "{details:?}");
+                prop_assert!(needed_bytes >= MIN_BUDGET_BYTES, "{details:?}");
+                let retry = pack_task_brief(
+                    brief(symbols, memories),
+                    false,
+                    RelaxedReads::default(),
+                    EffectiveBudget { tokens: needed_tokens, bytes: needed_bytes },
+                );
+                prop_assert!(retry.is_ok(), "retry failed: {retry:?}");
+            }
+        }
+
+        #[test]
+        fn proptest_dirty_brief_retry_hints_are_wire_legal(
+            files in 0usize..6,
+            tokens in 1usize..400,
+            bytes in 1usize..1_600,
+        ) {
+            let budget = EffectiveBudget { tokens, bytes };
+            if let Err(err) = pack_dirty_brief(dirty(files), false, budget) {
+                prop_assert_eq!(err.code, ErrorCode::BudgetTooSmall);
+                let details = err.details.unwrap();
+                let (needed_tokens, needed_bytes) =
+                    (details.needed_tokens.unwrap(), details.needed_bytes.unwrap());
+                prop_assert!(needed_tokens >= MIN_BUDGET_TOKENS, "{details:?}");
+                prop_assert!(needed_bytes >= MIN_BUDGET_BYTES, "{details:?}");
+                let retry = pack_dirty_brief(
+                    dirty(files),
+                    false,
+                    EffectiveBudget { tokens: needed_tokens, bytes: needed_bytes },
+                );
+                prop_assert!(retry.is_ok(), "retry failed: {retry:?}");
+            }
+        }
     }
 }

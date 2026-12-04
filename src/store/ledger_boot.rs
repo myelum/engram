@@ -21,7 +21,7 @@ use crate::store::ledger_read::{
     digest_filter, pack_paged_list, resolve_snapshot_tx, validate_cursor_if_present,
 };
 use crate::store::ledger_sets::{
-    IdSetKind, StoredMemoryRev, load_edge_set, load_id_set_map, load_memory_rev, load_ticket_rev,
+    IdSetKind, StoredMemoryRev, load_edge_set, load_id_set_map, load_memory_rev, load_ticket_revs,
 };
 use crate::store::link_graph::strong_components;
 use crate::store::settings_store::load_settings_tx;
@@ -51,10 +51,7 @@ impl LedgerStore {
         let (ticket_map, _) = load_id_set_map(&tx, IdSetKind::Ticket, &snap.ticket_set)?;
         let blocked = load_blocked_stories(&tx, &snap.ticket_set, &snap.edge_set)?;
 
-        let mut tickets = BTreeMap::new();
-        for (id, rev) in &ticket_map {
-            tickets.insert(id.clone(), load_ticket_rev(&tx, rev)?.record);
-        }
+        let tickets = load_ticket_revs(&tx, &ticket_map)?;
 
         let (scope, focus, ready_epic_filter) = resolve_boot_scope(args, &tickets)?;
         let ready_stories: Vec<BootReadyItem> = match &scope {
@@ -150,10 +147,7 @@ impl LedgerStore {
         let (ticket_map, _) = load_id_set_map(&tx, IdSetKind::Ticket, &snap.ticket_set)?;
         let (edges, _) = load_edge_set(&tx, &snap.edge_set)?;
         let blocked = load_blocked_stories(&tx, &snap.ticket_set, &snap.edge_set)?;
-        let mut tickets = BTreeMap::new();
-        for (id, rev) in &ticket_map {
-            tickets.insert(id.clone(), load_ticket_rev(&tx, rev)?.record);
-        }
+        let tickets = load_ticket_revs(&tx, &ticket_map)?;
 
         let ordered = select_ready_stories(&tickets, &blocked, args.epic.as_deref());
         let mut node_budget = MAX_EXPLANATION_NODES_PER_PAGE;

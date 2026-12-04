@@ -2,9 +2,9 @@
 
 import { describe, expect, it } from "bun:test";
 import type { MemoryKind } from "../server/types.ts";
-import { INDEXING_ROWS } from "./lib/benchmark-data.ts";
 import { REPO_URL } from "./lib/content.ts";
 import { computeHeatAtDay, HEAT_FLOOR } from "./lib/heat-model.ts";
+import { INDEXING_ROWS } from "./lib/indexing.ts";
 import { CELLS, FIELD } from "./results/bench.generated.ts";
 import { MODELS, NEWEST } from "./results/labels.ts";
 import { gapsLine, lossLine, totalOf } from "./results/stats.ts";

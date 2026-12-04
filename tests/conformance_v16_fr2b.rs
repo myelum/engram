@@ -9,6 +9,8 @@
     reason = "integration test helpers may panic on failure"
 )]
 
+mod support;
+
 use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -18,6 +20,7 @@ use engram::contract::{CursorPayload, decode_and_validate_request, decode_cursor
 use engram::store::ledger::LedgerStore;
 use engram::store::{build_project_paths, compute_project_key, compute_root_id};
 use serde_json::{Value, json};
+use support::run_json;
 use tempfile::TempDir;
 
 const T0: i64 = 1_795_700_000;
@@ -59,14 +62,6 @@ fn seeded(memories: &[(&str, &str, &str)]) -> (TempDir, AppDispatcher) {
     );
     assert_eq!(rc, 0, "{resp}");
     (tmp, app)
-}
-
-fn run_json(app: &mut AppDispatcher, req_val: Value) -> (Value, u8) {
-    let raw = serde_json::to_vec(&req_val).unwrap();
-    let req = decode_and_validate_request(&raw).unwrap();
-    let res = app.dispatch(req);
-    let parsed: Value = serde_json::from_str(&res.json_with_lf).unwrap();
-    (parsed, res.exit_code)
 }
 
 fn search_raw(app: &mut AppDispatcher, args: Value) -> String {

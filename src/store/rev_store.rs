@@ -1,19 +1,20 @@
-//! Immutable `memory_text`, `memory_rev` and `ticket_rev` rows: text interning, revision
-//! insertion and hydration by revision hash.
+//! Immutable `memory_text` and `memory_rev` rows: text interning plus memory revision
+//! insertion and hydration by revision hash. Ticket revisions live in the `ticket_rev` submodule.
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::contract::{
-    DomainError, ErrorCode, EvidenceRef, MemoryKind, OutcomeCounts, Predicate, StoryStatus,
-    TicketKind, VerificationStatus, validate_stored_evidence,
+    DomainError, ErrorCode, EvidenceRef, MemoryKind, OutcomeCounts, Predicate, VerificationStatus,
+    validate_stored_evidence,
 };
-use crate::core::ledger::{
-    MemoryRevPreimage, TicketRevPreimage, hash_memory_rev, hash_memory_text, hash_ticket_rev,
-};
+use crate::core::ledger::{MemoryRevPreimage, hash_memory_rev, hash_memory_text};
 use crate::core::tickets::TicketRecord;
 use crate::store::ledger_sets::blob_to_hash;
 use crate::store::map_sqlite_read_err;
+
+mod ticket_rev;
+pub use ticket_rev::{insert_ticket_rev, load_ticket_rev, load_ticket_revs};
 
 /// Full hydrated memory revision row read from `memory_rev` + `memory_text`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,42 +217,7 @@ pub fn insert_memory_rev(
     Ok(rev)
 }
 
-/// Inserts an immutable `ticket_rev` row (`INSERT OR IGNORE`) and returns its 32-byte rev hash.
-pub fn insert_ticket_rev(
-    tx: &Transaction<'_>,
-    rec: &TicketRecord,
-) -> Result<[u8; 32], DomainError> {
-    let rev = hash_ticket_rev(&TicketRevPreimage {
-        id: rec.id.clone(),
-        kind: rec.kind,
-        epic: rec.epic.clone(),
-        title: rec.title.clone(),
-        priority: rec.priority,
-        owner: rec.owner.clone(),
-        acceptance: rec.acceptance.clone(),
-        status: rec.status,
-    });
-    tx.execute(
-        "INSERT OR IGNORE INTO ticket_rev (
-            rev, logical_id, kind, epic, title, priority, owner, acceptance, status
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![
-            rev.as_slice(),
-            rec.id,
-            rec.kind.as_str(),
-            rec.epic,
-            rec.title,
-            rec.priority.map(i64::from),
-            rec.owner,
-            rec.acceptance,
-            rec.status.map(StoryStatus::as_str),
-        ],
-    )
-    .map_err(|_| DomainError::new(ErrorCode::IoError, "failed inserting ticket_rev"))?;
-    Ok(rev)
-}
-
-/// Loads one `StoredMemoryRev` by its 32-byte rev hash.
+/// Loads a `StoredMemoryRev` by its 32-byte rev hash.
 pub fn load_memory_rev(conn: &Connection, rev: &[u8; 32]) -> Result<StoredMemoryRev, DomainError> {
     conn.query_row(
         "SELECT m.rev, m.logical_id, m.kind, m.text_id, t.text_hash, t.text, m.story, m.archived,
@@ -356,55 +322,4 @@ fn decode_memory_rev_row(r: &Row<'_>) -> rusqlite::Result<Result<StoredMemoryRev
             predicate: pred_raw.as_deref().map(decode_predicate).transpose()?,
         })
     })())
-}
-
-/// Loads one `StoredTicketRev` by its 32-byte rev hash.
-pub fn load_ticket_rev(conn: &Connection, rev: &[u8; 32]) -> Result<StoredTicketRev, DomainError> {
-    conn.query_row(
-        "SELECT rev, logical_id, kind, epic, title, priority, owner, acceptance, status
-         FROM ticket_rev WHERE rev = ?1",
-        params![rev.as_slice()],
-        |r| {
-            Ok((
-                r.get::<_, Vec<u8>>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, Option<String>>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, Option<i64>>(5)?,
-                r.get::<_, Option<String>>(6)?,
-                r.get::<_, Option<String>>(7)?,
-                r.get::<_, Option<String>>(8)?,
-            ))
-        },
-    )
-    .map_err(|e| map_sqlite_read_err(&e, "missing ticket_rev row"))
-    .and_then(|row| {
-        let rev_h = blob_to_hash(&row.0)?;
-        let kind = TicketKind::parse_str(&row.2)?;
-        let status = row.8.as_deref().map(StoryStatus::parse_str).transpose()?;
-        let priority = match row.5 {
-            None => None,
-            Some(p) if (0..=3).contains(&p) => u8::try_from(p).ok(),
-            Some(_) => {
-                return Err(DomainError::new(
-                    ErrorCode::Corrupt,
-                    "ticket_rev priority out of valid 0..=3 range",
-                ));
-            }
-        };
-        Ok(StoredTicketRev {
-            rev: rev_h,
-            record: TicketRecord {
-                id: row.1,
-                kind,
-                epic: row.3,
-                title: row.4,
-                priority,
-                owner: row.6,
-                acceptance: row.7,
-                status,
-            },
-        })
-    })
 }

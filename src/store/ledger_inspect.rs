@@ -8,7 +8,7 @@ use crate::contract::{
     CursorPayload, DiffArgs, DiffData, DiffItem, DomainError, EffectiveBudget, EnvelopeOk,
     ErrorCode, ErrorDetails, EvidenceProbe, EvidenceRef, HistoryArgs, HistoryData, HistoryItem,
     InspectArgs, InspectData, InspectKind, Predicate, PredicateStatus, WIRE_VERSION,
-    encode_envelope_with_lf, fits, format_utc_timestamp, validate_limit,
+    encode_envelope_with_lf, fits, format_utc_timestamp, retry_hint, validate_limit,
 };
 use crate::store::inspect_items::{inspect_memory_item, inspect_ticket_item};
 use crate::store::ledger::{LedgerStore, SnapshotHeader, load_head_snapshot_tx};
@@ -173,13 +173,14 @@ impl LedgerStore {
         let (encoded, meas) = encode_envelope_with_lf(&env)
             .map_err(|_| DomainError::new(ErrorCode::InternalError, "inspect encode failed"))?;
         if !fits(meas, budget) {
+            let needed = retry_hint(meas);
             return Err(DomainError::new(
                 ErrorCode::BudgetTooSmall,
                 "inspect payload exceeds budget",
             )
             .with_details(ErrorDetails {
-                needed_tokens: Some(meas.tokens),
-                needed_bytes: Some(meas.bytes),
+                needed_tokens: Some(needed.tokens),
+                needed_bytes: Some(needed.bytes),
                 ..ErrorDetails::default()
             }));
         }

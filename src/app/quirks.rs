@@ -5,7 +5,7 @@ use crate::app::AppDispatcher;
 use crate::contract::{
     DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ErrorDetails, QuirkAddArgs, QuirkItem,
     QuirkListArgs, QuirkListData, QuirkRemoveArgs, WIRE_VERSION, encode_envelope_with_lf, fits,
-    format_utc_timestamp,
+    format_utc_timestamp, retry_hint,
 };
 use crate::store::ledger::preflight_envelope;
 use crate::store::quirks::{delete_quirk, insert_quirk, load_quirks, update_quirks};
@@ -83,13 +83,14 @@ fn pack_quirk_list(
         }
         items = env.data.items;
         if shown <= 1 {
+            let needed = retry_hint(meas);
             return Err(DomainError::new(
                 ErrorCode::BudgetTooSmall,
                 "quirk_list envelope exceeds budget",
             )
             .with_details(ErrorDetails {
-                needed_tokens: Some(meas.tokens),
-                needed_bytes: Some(meas.bytes),
+                needed_tokens: Some(needed.tokens),
+                needed_bytes: Some(needed.bytes),
                 ..ErrorDetails::default()
             }));
         }

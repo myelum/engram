@@ -7,6 +7,8 @@
     reason = "integration test helpers may panic on failure"
 )]
 
+mod support;
+
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -15,12 +17,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use engram::app::{AppDispatcher, Capabilities, Clock};
-use engram::contract::{ErrorCode, decode_and_validate_request, format_utc_timestamp};
+use engram::contract::{ErrorCode, format_utc_timestamp};
 use engram::store::ledger::LedgerStore;
 use engram::store::{ProjectPaths, build_project_paths, compute_project_key, compute_root_id};
 use engram::transport::mcp_schemas::resolve_enabled_tool_op;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
+use support::run_json;
 use tempfile::TempDir;
 
 const T0: i64 = 1_795_700_000;
@@ -51,14 +54,6 @@ fn setup() -> (TempDir, ProjectPaths, Arc<TestClock>) {
 
 fn open_app(paths: &ProjectPaths, caps: Capabilities, clock: &Arc<TestClock>) -> AppDispatcher {
     AppDispatcher::open(paths.clone(), caps, clock.clone()).unwrap()
-}
-
-fn run_json(app: &mut AppDispatcher, req_val: Value) -> (Value, u8) {
-    let raw = serde_json::to_vec(&req_val).unwrap();
-    let req = decode_and_validate_request(&raw).unwrap();
-    let res = app.dispatch(req);
-    let parsed: Value = serde_json::from_str(&res.json_with_lf).unwrap();
-    (parsed, res.exit_code)
 }
 
 fn settings_set_req(request_id: &str, key: &str, value: &str) -> Value {

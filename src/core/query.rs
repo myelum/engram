@@ -50,7 +50,8 @@ fn split_terms(q: &str) -> (Vec<String>, bool) {
             dropped = true;
             continue;
         }
-        let parts = split_identifier(&term);
+        // Split the caller's spelling before lowercasing: case boundaries vanish otherwise.
+        let parts = split_identifier(raw);
         for t in std::iter::once(term).chain(parts) {
             if seen.insert(t.clone()) {
                 out.push(t);
@@ -92,6 +93,14 @@ mod tests {
     }
 
     #[test]
+    fn splits_the_original_spelling_before_lowercasing() {
+        assert_eq!(terms("loadCache"), ["loadcache", "load", "cache"]);
+        assert_eq!(terms("ReadCache"), ["readcache", "read", "cache"]);
+        assert_eq!(terms("readCACHE"), ["readcache", "read", "cache"]);
+        assert_eq!(terms("HTTPServer"), ["httpserver", "http", "server"]);
+    }
+
+    #[test]
     fn ors_distinct_words_when_nothing_is_dropped_or_split() {
         assert_eq!(terms("move tab"), ["move", "tab"]);
         assert_eq!(terms("Sheet  loader"), ["sheet", "loader"]);
@@ -102,7 +111,6 @@ mod tests {
     #[test]
     fn none_when_the_retry_would_repeat_the_literal_query() {
         assert!(relaxed_terms("loader").is_none());
-        assert!(relaxed_terms("HTTPServer").is_none());
         assert!(relaxed_terms("tab Tab").is_none());
         assert!(relaxed_terms("->").is_none());
     }

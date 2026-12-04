@@ -6,14 +6,8 @@ use crate::contract::json::{
     CanonicalValue, StrictJsonError, canonical_to_serde_value, parse_strict_json,
 };
 use crate::contract::requests::{
-    ActivityArgs, BootArgs, BriefArgs, ClaimArgs, ClaimsArgs, CommitArgs, DecayArgs, DiffArgs,
-    HandoffArgs, HandoffSaveArgs, HeartbeatArgs, HistoryArgs, IndexArgs, InspectArgs,
-    MemorySearchArgs, OperationV1, OutlineArgs, ReadyArgs, RecallArgs, ReleaseArgs, RequestBudget,
-    RequestV1, ResumeArgs, RollbackArgs,
-};
-use crate::contract::requests_v16::{
-    CaptureArgs, HandoffResolveArgs, ImpactArgs, MatchArgs, PruneClaimsArgs, QuirkAddArgs,
-    QuirkListArgs, QuirkRemoveArgs, ReviewArgs, SettingsArgs, SettingsSetArgs,
+    BootArgs, BriefArgs, DecayArgs, IndexArgs, InspectArgs, MemorySearchArgs, OperationV1,
+    OutlineArgs, ReadyArgs, RecallArgs, RequestBudget, RequestV1, ResumeArgs,
 };
 use crate::contract::types::{
     DEFAULT_OUTLINE_LIMIT, DomainError, ErrorCode, WIRE_VERSION, limits, parse_utc_timestamp,
@@ -156,99 +150,16 @@ fn decode_operation(op_name: &str, args_val: CanonicalValue) -> Result<Operation
         validate_commit_nested_shapes(map)?;
     }
     let sv = canonical_to_serde_value(&args_val);
-    match op_name {
-        "boot" => Ok(OperationV1::Boot(parse_args::<BootArgs>(sv, "boot")?)),
-        "memory_search" => Ok(OperationV1::MemorySearch(parse_args::<MemorySearchArgs>(
-            sv,
-            "memory_search",
-        )?)),
-        "decay" => Ok(OperationV1::Decay(parse_args::<DecayArgs>(sv, "decay")?)),
-        "ready" => Ok(OperationV1::Ready(parse_args::<ReadyArgs>(sv, "ready")?)),
-        "recall" => Ok(OperationV1::Recall(parse_args::<RecallArgs>(sv, "recall")?)),
-        "outline" => Ok(OperationV1::Outline(parse_args::<OutlineArgs>(
-            sv, "outline",
-        )?)),
-        "index" => Ok(OperationV1::Index(parse_args::<IndexArgs>(sv, "index")?)),
-        "commit" => Ok(OperationV1::Commit(parse_args::<CommitArgs>(sv, "commit")?)),
-        "rollback" => Ok(OperationV1::Rollback(parse_args::<RollbackArgs>(
-            sv, "rollback",
-        )?)),
-        "history" => Ok(OperationV1::History(parse_args::<HistoryArgs>(
-            sv, "history",
-        )?)),
-        "diff" => Ok(OperationV1::Diff(parse_args::<DiffArgs>(sv, "diff")?)),
-        "claim" => Ok(OperationV1::Claim(parse_args::<ClaimArgs>(sv, "claim")?)),
-        "heartbeat" => Ok(OperationV1::Heartbeat(parse_args::<HeartbeatArgs>(
-            sv,
-            "heartbeat",
-        )?)),
-        "release" => Ok(OperationV1::Release(parse_args::<ReleaseArgs>(
-            sv, "release",
-        )?)),
-        "claims" => Ok(OperationV1::Claims(parse_args::<ClaimsArgs>(sv, "claims")?)),
-        "activity" => Ok(OperationV1::Activity(parse_args::<ActivityArgs>(
-            sv, "activity",
-        )?)),
-        "inspect" => Ok(OperationV1::Inspect(
+    if op_name == "inspect" {
+        return Ok(OperationV1::Inspect(
             serde_json::from_value::<InspectArgs>(sv).map_err(|e| {
                 let msg = crate::contract::types::inspect_deserialize_error(&e.to_string())
                     .unwrap_or("invalid or unknown fields in inspect args");
                 DomainError::new(ErrorCode::InvalidInput, msg)
             })?,
-        )),
-        "handoff" => Ok(OperationV1::Handoff(parse_args::<HandoffArgs>(
-            sv, "handoff",
-        )?)),
-        "handoff_save" => Ok(OperationV1::HandoffSave(Box::new(parse_args::<
-            HandoffSaveArgs,
-        >(
-            sv, "handoff_save"
-        )?))),
-        "resume" => Ok(OperationV1::Resume(parse_args::<ResumeArgs>(sv, "resume")?)),
-        "brief" => Ok(OperationV1::Brief(parse_args::<BriefArgs>(sv, "brief")?)),
-        _ => decode_v16_operation(op_name, sv),
+        ));
     }
-}
-
-fn decode_v16_operation(op_name: &str, sv: serde_json::Value) -> Result<OperationV1, DomainError> {
-    match op_name {
-        "settings" => Ok(OperationV1::Settings(parse_args::<SettingsArgs>(
-            sv, "settings",
-        )?)),
-        "settings_set" => Ok(OperationV1::SettingsSet(parse_args::<SettingsSetArgs>(
-            sv,
-            "settings_set",
-        )?)),
-        "review" => Ok(OperationV1::Review(parse_args::<ReviewArgs>(sv, "review")?)),
-        "handoff_resolve" => Ok(OperationV1::HandoffResolve(
-            parse_args::<HandoffResolveArgs>(sv, "handoff_resolve")?,
-        )),
-        "match" => Ok(OperationV1::Match(parse_args::<MatchArgs>(sv, "match")?)),
-        "impact" => Ok(OperationV1::Impact(parse_args::<ImpactArgs>(sv, "impact")?)),
-        "capture" => Ok(OperationV1::Capture(parse_args::<CaptureArgs>(
-            sv, "capture",
-        )?)),
-        "quirk_list" => Ok(OperationV1::QuirkList(parse_args::<QuirkListArgs>(
-            sv,
-            "quirk_list",
-        )?)),
-        "quirk_add" => Ok(OperationV1::QuirkAdd(parse_args::<QuirkAddArgs>(
-            sv,
-            "quirk_add",
-        )?)),
-        "quirk_remove" => Ok(OperationV1::QuirkRemove(parse_args::<QuirkRemoveArgs>(
-            sv,
-            "quirk_remove",
-        )?)),
-        "prune_claims" => Ok(OperationV1::PruneClaims(parse_args::<PruneClaimsArgs>(
-            sv,
-            "prune_claims",
-        )?)),
-        _ => Err(DomainError::new(
-            ErrorCode::InvalidInput,
-            "unknown operation name",
-        )),
-    }
+    OperationV1::decode_named(op_name, sv)
 }
 
 fn validate_commit_nested_shapes(
@@ -279,18 +190,6 @@ fn validate_commit_nested_shapes(
         }
     }
     Ok(())
-}
-
-fn parse_args<T: serde::de::DeserializeOwned>(
-    sv: serde_json::Value,
-    op_name: &str,
-) -> Result<T, DomainError> {
-    serde_json::from_value(sv).map_err(|_| {
-        DomainError::new(
-            ErrorCode::InvalidInput,
-            format!("invalid or unknown fields in {op_name} args"),
-        )
-    })
 }
 
 fn map_json_err(err: StrictJsonError) -> DomainError {

@@ -6,7 +6,7 @@ use crate::contract::{
     BootData, BootFocus, BootHandoffHint, BootHotItem, BootReadyItem, DomainError, EffectiveBudget,
     EnvelopeMeasurement, EnvelopeOk, ErrorCode, ErrorDetails, HandoffTier, MIN_BUDGET_BYTES,
     MIN_BUDGET_TOKENS, MemoryKind, OutcomeCounts, VerificationStatus, WIRE_VERSION, count_tokens,
-    encode_envelope_with_lf, fits, format_utc_timestamp,
+    encode_envelope_if_fits, encode_envelope_with_lf, format_utc_timestamp,
 };
 use crate::core::boot_rank::partition_and_rank;
 
@@ -500,13 +500,8 @@ fn try_fit_boot(
         data,
         truncated,
     };
-    let (encoded, meas) = encode_envelope_with_lf(&env)
-        .map_err(|_| DomainError::new(ErrorCode::InternalError, "boot serialization failed"))?;
-    if fits(meas, budget) {
-        Ok(Some(encoded))
-    } else {
-        Ok(None)
-    }
+    encode_envelope_if_fits(&env, budget)
+        .map_err(|_| DomainError::new(ErrorCode::InternalError, "boot serialization failed"))
 }
 
 #[cfg(test)]

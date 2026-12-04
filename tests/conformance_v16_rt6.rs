@@ -269,15 +269,139 @@ fn v16_story_brief_md_never_hides_a_budget_cut() {
     assert!(!cut.stdout.contains("INV-BIG"), "{cut:?}");
     assert!(cut.stderr.contains("engram[truncated]"), "{cut:?}");
 
-    // The envelope drops its Markdown for room: `md` fails instead of printing nothing.
-    let full = p.ok(&["brief", "--story", "S-1", "--markdown"]);
-    let room = (full.stdout.len() - 1).to_string();
+    // The envelope drops its Markdown for room: `md` renders the accepted JSON page instead of
+    // retrying at a larger budget. It names the dropped Markdown and keeps the page's rule.
+    let full = p.ok(&["brief", "--story", "S-1", "--format", "md"]);
+    let wire = p.ok(&["brief", "--story", "S-1", "--markdown"]);
+    let room = (wire.stdout.len() - 1).to_string();
     let args = ["brief", "--story", "S-1", "--budget-bytes", &room];
     let legacy = p.ok(&[&args[..], &["--markdown"]].concat()).json();
     assert!(legacy["data"].get("markdown").is_none(), "{legacy}");
-    let tight = p.cli(&[&args[..], &["--format", "md"]].concat());
-    assert_ne!(tight.code, Some(0), "{tight:?}");
-    assert!(tight.error("budget_too_small").contains("--budget"));
+    let tight = p.ok(&[&args[..], &["--format", "md"]].concat());
+    assert!(tight.stdout.starts_with("# Brief: S-1"), "{tight:?}");
+    assert!(tight.stdout.contains("INV-BIG"), "{tight:?}");
+    assert!(!tight.stdout.contains("## Omitted"), "{tight:?}");
+    assert!(
+        !tight.stdout.contains("Markdown notes were left out"),
+        "{tight:?}"
+    );
+    assert!(!tight.stdout.contains("rows were left out"), "{tight:?}");
+    // The dropped preformatted Markdown is reconstructed exactly from the accepted page.
+    assert_eq!(tight.stdout, full.stdout, "{tight:?}");
+    assert!(tight.stderr.contains("engram[truncated]"), "{tight:?}");
+}
+
+#[allow(clippy::too_many_lines, reason = "one scenario spans the budget floor")]
+#[test]
+fn v17_brief_md_renders_only_the_accepted_page() {
+    let sentinel = format!("WIDE-MEMORY-SENTINEL {}", "m".repeat(3_900));
+    let p = Project::seeded(&[
+        json!({
+            "type": "ticket.put", "id": "S-1", "kind": "story", "epic": "E1",
+            "title": "Resize the widget", "status": "todo", "priority": 1,
+            "acceptance": "a".repeat(2_500)
+        }),
+        json!({"type": "memory.put", "id": "WIDE", "kind": "finding",
+               "story": "S-1", "text": sentinel}),
+    ]);
+    let full = p.ok(&["brief", "--story", "S-1", "--format", "md"]);
+    assert!(full.stdout.starts_with("# Brief: S-1"), "{full:?}");
+    let carried = p.ok(&["brief", "--story", "S-1", "--markdown"]).json();
+    assert_eq!(carried["data"]["markdown"].as_str().unwrap(), full.stdout);
+    assert!(
+        carried["data"]["memories"]
+            .to_string()
+            .contains("WIDE-MEMORY-SENTINEL"),
+        "{carried}"
+    );
+
+    // The accepted JSON page fits this budget while its carried Markdown does not. The narrow
+    // page cannot hold the wide optional memory, so its sentinel is not observable there.
+    let tight = [
+        "brief",
+        "--story",
+        "S-1",
+        "--budget",
+        "4000",
+        "--budget-bytes",
+        "9000",
+    ];
+    let json = p.ok(&[&tight[..], &["--markdown"]].concat()).json();
+    assert!(json["data"].get("markdown").is_none(), "{json}");
+    assert!(!json.to_string().contains("WIDE-MEMORY-SENTINEL"), "{json}");
+    assert_eq!(json["data"]["omitted"]["memoryIds"], json!(["WIDE"]));
+
+    // `md` prints a view of exactly this page: the omitted ID, never the wide sentinel, and no
+    // second dispatch at a larger budget. The accepted acceptance text is still shown.
+    let md = p.ok(&[&tight[..], &["--format", "md"]].concat());
+    assert!(md.stdout.starts_with("# Brief: S-1"), "{md:?}");
+    assert!(md.stdout.contains("Acceptance: aaa"), "{md:?}");
+    assert!(md.stdout.contains("memories left out: WIDE"), "{md:?}");
+    assert!(!md.stdout.contains("WIDE-MEMORY-SENTINEL"), "{md:?}");
+    assert_ne!(md.stdout, full.stdout, "{md:?}");
+
+    // The minimum pair fails and offers its exact JSON-floor pair; `md` does not silently raise
+    // the budget, and succeeds at the offered pair by rendering that page.
+    let floor_args = [
+        "--budget",
+        "128",
+        "--budget-bytes",
+        "512",
+        "brief",
+        "--story",
+        "S-1",
+        "--format",
+        "md",
+    ];
+    let floor = p.cli(&floor_args);
+    assert_eq!(floor.code, Some(2), "{floor:?}");
+    floor.error("budget_too_small");
+    let details = &floor.json()["error"]["details"];
+    let tokens = details["neededTokens"].as_u64().unwrap().to_string();
+    let bytes = details["neededBytes"].as_u64().unwrap().to_string();
+    let offered = p.ok(&[
+        "--budget",
+        &tokens,
+        "--budget-bytes",
+        &bytes,
+        "brief",
+        "--story",
+        "S-1",
+        "--format",
+        "md",
+    ]);
+    assert!(offered.stdout.starts_with("# Brief: S-1"), "{offered:?}");
+    assert!(offered.stdout.contains("Acceptance: aaa"), "{offered:?}");
+    assert!(
+        offered.stdout.contains("memories left out: WIDE"),
+        "{offered:?}"
+    );
+    assert!(
+        !offered.stdout.contains("Markdown notes were left out"),
+        "{offered:?}"
+    );
+    assert!(
+        !offered.stdout.contains("WIDE-MEMORY-SENTINEL"),
+        "{offered:?}"
+    );
+}
+
+#[test]
+fn v17_task_brief_md_does_not_retry_a_floor_page() {
+    let p = Project::seeded(&[]);
+    let task = p.read(&["brief", TASK, "--format", "md"]);
+    let task_floor = p.cli(&[
+        "--budget",
+        "128",
+        "--budget-bytes",
+        "512",
+        "brief",
+        TASK,
+        "--format",
+        "md",
+    ]);
+    assert!(task_floor.code != Some(0) || task_floor.stdout.starts_with("# Brief:"));
+    assert!(task.stdout.starts_with("# Brief:"));
 }
 
 #[test]
@@ -341,21 +465,27 @@ fn v16_brief_md_logs_the_envelope_facts() {
     assert_eq!(line["results"], 1, "{line}");
     assert_eq!(line["bytes"], md.stdout.len(), "{line}");
 
-    // Printed errors are logged as errors, also when only the Markdown did not fit.
+    // Printed errors are logged as errors.
+    let (run, line) = p.logged(&["brief", "--story", "NOPE", "--format", "md"]);
+    assert_eq!(line["ok"], false, "{line}");
+    assert_eq!(line["code"], "not_found", "{line}");
+    assert_eq!(line["bytes"], run.stdout.len(), "{line}");
+
+    // A tight page renders its accepted view and logs the bytes that were really printed.
     let full = p.ok(&["brief", "--story", "S-1", "--markdown"]);
     let room = (full.stdout.len() - 1).to_string();
-    for (args, code) in [
-        (&["brief", "--story", "NOPE"][..], "not_found"),
-        (
-            &["brief", "--story", "S-1", "--budget-bytes", &room],
-            "budget_too_small",
-        ),
-    ] {
-        let (run, line) = p.logged(&[args, &["--format", "md"]].concat());
-        assert_eq!(line["ok"], false, "{line}");
-        assert_eq!(line["code"], code, "{line}");
-        assert_eq!(line["bytes"], run.stdout.len(), "{line}");
-    }
+    let (run, line) = p.logged(&[
+        "brief",
+        "--story",
+        "S-1",
+        "--budget-bytes",
+        &room,
+        "--format",
+        "md",
+    ]);
+    assert_eq!(line["ok"], true, "{line}");
+    assert_eq!(line["bytes"], run.stdout.len(), "{line}");
+    assert!(run.stdout.starts_with("# Brief: S-1"), "{run:?}");
 }
 
 #[test]

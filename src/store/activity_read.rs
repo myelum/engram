@@ -6,7 +6,7 @@ use crate::contract::{
     ActivityArgs, ActivityData, ActivityEventItem, ClaimListItem, ClaimsArgs, ClaimsData,
     CursorPayload, DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ErrorDetails, LeaseMode,
     WIRE_VERSION, decode_cursor, encode_envelope_with_lf, fits, format_utc_timestamp,
-    parse_nonneg_decimal_id, validate_limit,
+    parse_nonneg_decimal_id, retry_hint, validate_limit,
 };
 use crate::core::activity::{ClaimActivityCounts, LiveClaimRow, compute_claim_state};
 use crate::store::ledger::{LedgerStore, load_current_epoch_tx};
@@ -148,13 +148,14 @@ impl LedgerStore {
         };
         let (_, meas) = encode_envelope_with_lf(&single_env)
             .map_err(|_| DomainError::new(ErrorCode::InternalError, "activity encode failed"))?;
+        let needed = retry_hint(meas);
         Err(DomainError::new(
             ErrorCode::BudgetTooSmall,
             "next activity event exceeds budget",
         )
         .with_details(ErrorDetails {
-            needed_tokens: Some(meas.tokens),
-            needed_bytes: Some(meas.bytes),
+            needed_tokens: Some(needed.tokens),
+            needed_bytes: Some(needed.bytes),
             ..ErrorDetails::default()
         }))
     }
