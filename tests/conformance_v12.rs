@@ -271,7 +271,10 @@ fn v12_outline_over_16kib_payload_and_mcp_escaped_outer_frame() {
         &mut stdout,
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"v12-test","version":"1"}}}),
     );
-    assert_eq!(init_r["result"]["serverInfo"]["version"], "1.6.2");
+    assert_eq!(
+        init_r["result"]["serverInfo"]["version"],
+        env!("CARGO_PKG_VERSION")
+    );
     stdin
         .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
         .unwrap();

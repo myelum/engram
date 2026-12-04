@@ -92,8 +92,7 @@ to the new hash. That is the product in one gesture: memory that says when it st
 ## Floor
 
 - 320 px to 1920 px, both themes, keyboard only, 200 % zoom, forced colours.
-- No canvas and no WebGL on the page. `charts/plot-model.ts`, `stage/` and parts of `lib/` are
-  older code that `index.html` no longer loads; only tests still import them.
+- No canvas and no WebGL on the page.
 - CSP is `script-src 'self'`: no inline scripts, no CDN. Fonts are bundled.
 
 ## Deploy warning

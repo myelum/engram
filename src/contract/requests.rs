@@ -68,45 +68,6 @@ pub enum OperationV1 {
 }
 
 impl OperationV1 {
-    /// Canonical wire name of the operation.
-    #[must_use]
-    pub const fn op_name(&self) -> &'static str {
-        match self {
-            Self::Boot(_) => "boot",
-            Self::MemorySearch(_) => "memory_search",
-            Self::Decay(_) => "decay",
-            Self::Ready(_) => "ready",
-            Self::Recall(_) => "recall",
-            Self::Outline(_) => "outline",
-            Self::Index(_) => "index",
-            Self::Commit(_) => "commit",
-            Self::Rollback(_) => "rollback",
-            Self::History(_) => "history",
-            Self::Diff(_) => "diff",
-            Self::Claim(_) => "claim",
-            Self::Heartbeat(_) => "heartbeat",
-            Self::Release(_) => "release",
-            Self::Claims(_) => "claims",
-            Self::Activity(_) => "activity",
-            Self::Inspect(_) => "inspect",
-            Self::Handoff(_) => "handoff",
-            Self::HandoffSave(_) => "handoff_save",
-            Self::Resume(_) => "resume",
-            Self::Brief(_) => "brief",
-            Self::Settings(_) => "settings",
-            Self::SettingsSet(_) => "settings_set",
-            Self::Review(_) => "review",
-            Self::HandoffResolve(_) => "handoff_resolve",
-            Self::Match(_) => "match",
-            Self::Impact(_) => "impact",
-            Self::Capture(_) => "capture",
-            Self::QuirkList(_) => "quirk_list",
-            Self::QuirkAdd(_) => "quirk_add",
-            Self::QuirkRemove(_) => "quirk_remove",
-            Self::PruneClaims(_) => "prune_claims",
-        }
-    }
-
     /// Selects the default budget profile for this operation class.
     #[must_use]
     pub const fn budget_profile(&self) -> BudgetProfile {

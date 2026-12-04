@@ -79,7 +79,10 @@ fn online_backup_ledger_at_version(
         })?;
         verify_ledger_at_version(&verify_conn, expected_user_version)?;
         drop(verify_conn);
-        let f = fs::File::open(&tmp_file)
+        // Windows FlushFileBuffers requires a write handle; no truncate, so content is unchanged.
+        let f = fs::OpenOptions::new()
+            .write(true)
+            .open(&tmp_file)
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening backup for fsync"))?;
         f.sync_all()
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed fsyncing backup"))?;

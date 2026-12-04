@@ -9,6 +9,8 @@
     reason = "integration test helpers may panic on failure"
 )]
 
+mod support;
+
 use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -18,6 +20,7 @@ use engram::contract::decode_and_validate_request;
 use engram::store::ledger::LedgerStore;
 use engram::store::{build_project_paths, compute_project_key, compute_root_id};
 use serde_json::{Value, json};
+use support::run_json;
 use tempfile::TempDir;
 
 struct TestClock(AtomicI64);
@@ -60,14 +63,6 @@ fn setup(t0: i64) -> (TempDir, AppDispatcher, Arc<TestClock>, String) {
     let v: Value = serde_json::from_str(&res.json_with_lf).unwrap();
     let head = v["data"]["snapshot"].as_str().unwrap().to_owned();
     (tmp, app, clock, head)
-}
-
-fn run_json(app: &mut AppDispatcher, req_val: Value) -> (Value, u8) {
-    let raw = serde_json::to_vec(&req_val).unwrap();
-    let req = decode_and_validate_request(&raw).unwrap();
-    let res = app.dispatch(req);
-    let parsed: Value = serde_json::from_str(&res.json_with_lf).unwrap();
-    (parsed, res.exit_code)
 }
 
 #[test]

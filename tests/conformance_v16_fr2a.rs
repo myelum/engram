@@ -8,6 +8,8 @@
     reason = "integration test helpers may panic on failure"
 )]
 
+mod support;
+
 use std::fs;
 use std::fs::File;
 use std::path::Path;
@@ -20,6 +22,7 @@ use engram::source::git::{BlobHashAlg, hash_working_blob};
 use engram::store::ledger::LedgerStore;
 use engram::store::{build_project_paths, compute_project_key, compute_root_id};
 use serde_json::{Value, json};
+use support::run_json;
 use tempfile::TempDir;
 
 struct TestClock(AtomicI64);
@@ -65,14 +68,6 @@ fn setup_indexed(files: &[(&str, &str)]) -> (TempDir, AppDispatcher) {
     (tmp, app)
 }
 
-fn run_json(app: &mut AppDispatcher, req_val: Value) -> (Value, u8) {
-    let raw = serde_json::to_vec(&req_val).unwrap();
-    let req = decode_and_validate_request(&raw).unwrap();
-    let res = app.dispatch(req);
-    let parsed: Value = serde_json::from_str(&res.json_with_lf).unwrap();
-    (parsed, res.exit_code)
-}
-
 fn recall_raw(app: &mut AppDispatcher, query: &str) -> String {
     let req_val = json!({ "v": 1, "op": "recall", "args": { "query": query, "limit": 20 } });
     let raw = serde_json::to_vec(&req_val).unwrap();
@@ -96,6 +91,55 @@ fn names(data: &Value) -> Vec<String> {
         .iter()
         .map(|it| it["name"].as_str().unwrap().to_owned())
         .collect()
+}
+
+fn cli_recall(tmp: &Path, query: &str) -> Value {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_engram"))
+        .env("ENGRAM_DATA_DIR", tmp.join("data"))
+        .arg("--root")
+        .arg(tmp.join("src-repo"))
+        .args(["--read-only", "recall", query])
+        .output()
+        .expect("engram spawn");
+    assert!(
+        out.status.success(),
+        "cli recall {query:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("valid recall JSON")
+}
+
+#[test]
+fn v16_recall_relaxed_retry_splits_the_original_spelling_via_cli() {
+    let (tmp, app) = setup_indexed(&[("src/cache.rs", "pub fn read_cache() {}\n")]);
+    drop(app);
+
+    // The exact spelling stays a literal page.
+    let exact = cli_recall(tmp.path(), "read_cache");
+    assert_eq!(names(&exact["data"]), ["read_cache"], "{exact}");
+    assert!(
+        exact["data"].get("relaxed").is_none(),
+        "literal hit must not relax: {exact}"
+    );
+
+    // Case variants split the original spelling, normalized afterwards; `loadCache` shares cache.
+    for (query, relaxed_query) in [
+        ("readCache", "readcache read cache"),
+        ("ReadCache", "readcache read cache"),
+        ("readCACHE", "readcache read cache"),
+        ("loadCache", "loadcache load cache"),
+    ] {
+        let resp = cli_recall(tmp.path(), query);
+        let data = &resp["data"];
+        assert_eq!(data["relaxed"], json!(true), "{query}: {resp}");
+        assert_eq!(
+            data["relaxedQuery"],
+            json!(relaxed_query),
+            "{query}: {resp}"
+        );
+        assert_eq!(names(data), ["read_cache"], "{query}: {resp}");
+        assert!(data["nextCursor"].is_null(), "{query}: {resp}");
+    }
 }
 
 #[test]

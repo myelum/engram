@@ -1,5 +1,7 @@
 //! v1.6 FX7 conformance: a root that secret screening rejects never reaches the command log.
 
+#![cfg(test)]
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;

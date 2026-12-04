@@ -8,9 +8,11 @@ use clap::error::ErrorKind;
 use serde_json::Value;
 
 use crate::contract::{
-    DomainError, ErrorCode, OperationV1, RequestBudget, RequestV1, WIRE_VERSION,
-    decode_and_validate_request, resolve_budget, validate_request,
+    BriefData, DomainError, ErrorCode, MAX_BUDGET_BYTES, MAX_BUDGET_TOKENS, OperationV1,
+    RequestBudget, RequestV1, WIRE_VERSION, decode_and_validate_request, resolve_budget,
+    validate_request,
 };
+use crate::core::brief::{render_brief_markdown, render_brief_omitted_notice};
 use crate::core::task_brief::{render_dirty_brief_markdown, render_task_brief_markdown};
 use crate::transport::cli_admin::{admin_help, is_bare, rewrite_argv};
 use crate::transport::cli_admin_ops::{AdminCtx, cmd_admin_ops};
@@ -258,8 +260,12 @@ fn run_v1_request_command(
     if outline && !res.ok {
         res.json_with_lf = cli_hints::outline_path_hint(res.json_with_lf, budget);
     }
-    if markdown_only && res.ok {
-        return print_brief_markdown(&res.json_with_lf);
+    if markdown_only {
+        // Print only the view of the page this one dispatch accepted. A page that dropped its
+        // carried Markdown is rendered here from its own fields; an error is never retried.
+        if res.ok {
+            return print_brief_markdown(&res.json_with_lf);
+        }
     }
     if write_stdout(&res.json_with_lf).is_err() {
         return ExitCode::from(ErrorCode::IoError.exit_code());
@@ -268,8 +274,8 @@ fn run_v1_request_command(
 }
 
 /// `brief --format md`: prints only the Markdown of a successful answer. A story brief carries it
-/// in `data.markdown`; a task brief and a dirty-tree brief are rendered here. A story brief trimmed
-/// to the budget says so on stderr, because its Markdown does not.
+/// in `data.markdown`; when the packer dropped that field, the accepted page is rendered compactly
+/// from its own fields. A task brief and a dirty-tree brief are rendered here from their page.
 fn print_brief_markdown(envelope: &str) -> ExitCode {
     let Ok(page) = serde_json::from_str::<Value>(envelope) else {
         return emit_domain_error(&DomainError::new(
@@ -287,11 +293,26 @@ fn print_brief_markdown(envelope: &str) -> ExitCode {
     let markdown = match (render, page["data"]["markdown"].as_str()) {
         (Some(render), _) => render(&page),
         (None, Some(carried)) => carried.to_owned(),
-        // The packer drops the Markdown, last, when the envelope has no room for it.
+        (None, None) if page["data"]["story"].is_object() => {
+            let Ok(data) = serde_json::from_value::<BriefData>(page["data"].clone()) else {
+                return emit_domain_error(&DomainError::new(
+                    ErrorCode::InternalError,
+                    "brief page decode failed",
+                ));
+            };
+            let mut markdown = render_brief_markdown(&data);
+            if page["truncated"] == true {
+                markdown.push_str(&render_brief_omitted_notice(&data));
+            }
+            markdown
+        }
+        // No known view can be derived from this successful page.
         (None, None) => {
             return emit_domain_error(&DomainError::new(
                 ErrorCode::BudgetTooSmall,
-                "brief Markdown does not fit; raise --budget and --budget-bytes",
+                format!(
+                    "brief Markdown does not fit within the maximum budget ({MAX_BUDGET_TOKENS} tokens / {MAX_BUDGET_BYTES} bytes)"
+                ),
             ));
         }
     };

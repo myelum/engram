@@ -8,17 +8,20 @@
     reason = "integration test helpers may panic on failure"
 )]
 
+mod support;
+
 use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use engram::app::{AppDispatcher, Capabilities, Clock};
-use engram::contract::{ErrorCode, decode_and_validate_request};
+use engram::contract::ErrorCode;
 use engram::source::git::{BlobHashAlg, hash_working_blob};
 use engram::source::span::span_hash;
 use engram::store::ledger::LedgerStore;
 use engram::store::{build_project_paths, compute_project_key, compute_root_id};
 use serde_json::{Value, json};
+use support::run_json;
 use tempfile::TempDir;
 
 struct TestClock(AtomicI64);
@@ -46,14 +49,6 @@ fn setup(files: &[(&str, &str)], caps: Capabilities) -> (TempDir, AppDispatcher)
     let clock = Arc::new(TestClock(AtomicI64::new(1_795_700_000)));
     let app = AppDispatcher::open(paths, caps, clock).unwrap();
     (tmp, app)
-}
-
-fn run_json(app: &mut AppDispatcher, req_val: Value) -> (Value, u8) {
-    let raw = serde_json::to_vec(&req_val).unwrap();
-    let req = decode_and_validate_request(&raw).unwrap();
-    let res = app.dispatch(req);
-    let parsed: Value = serde_json::from_str(&res.json_with_lf).unwrap();
-    (parsed, res.exit_code)
 }
 
 fn put_with_evidence(app: &mut AppDispatcher, id: &str, request_id: &str, evidence: Value) {

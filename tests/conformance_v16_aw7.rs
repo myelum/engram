@@ -327,7 +327,22 @@ fn v16_review_over_budget_is_budget_too_small() {
         changes.push(d);
     }
     proj.commit(&mut app, &changes);
-    let req = json!({"v": 1, "op": "review", "args": {}, "budget": {"tokens": 128}});
+    let req = json!({"v": 1, "op": "review", "args": {}, "budget": {"tokens": 128, "bytes": 512}});
     let resp = dispatch(&mut app, &req);
     assert_eq!(resp["error"]["code"], "budget_too_small", "{resp}");
+    let details = &resp["error"]["details"];
+    let tokens = details["neededTokens"].as_u64().unwrap() as usize;
+    let bytes = details["neededBytes"].as_u64().unwrap() as usize;
+    assert!(tokens >= 128, "{resp}");
+    assert!(bytes >= 512, "{resp}");
+    let retry = json!({"v": 1, "op": "review", "args": {},
+        "budget": {"tokens": tokens, "bytes": bytes}});
+    let ok = dispatch(&mut app, &retry);
+    assert_eq!(ok["ok"], true, "exact retry failed: {ok}");
+    let raw = serde_json::to_vec(&ok).unwrap();
+    assert!(
+        engram::contract::count_tokens(&String::from_utf8_lossy(&raw)) <= tokens,
+        "{ok}"
+    );
+    assert!(raw.len() < bytes, "{ok}");
 }

@@ -2,7 +2,7 @@
 
 use crate::contract::{
     DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ErrorDetails, MatchData, MatchItem,
-    MatchReason, PredicateStatus, WIRE_VERSION, encode_envelope_with_lf, fits,
+    MatchReason, PredicateStatus, WIRE_VERSION, encode_envelope_with_lf, fits, retry_hint,
 };
 use crate::core::boot::truncate_utf8_bytes;
 
@@ -92,13 +92,14 @@ pub fn pack_match_envelope(
             continue;
         }
         if data.items.len() <= 1 {
+            let needed = retry_hint(meas);
             return Err(DomainError::new(
                 ErrorCode::BudgetTooSmall,
                 "match payload exceeds budget",
             )
             .with_details(ErrorDetails {
-                needed_tokens: Some(meas.tokens),
-                needed_bytes: Some(meas.bytes),
+                needed_tokens: Some(needed.tokens),
+                needed_bytes: Some(needed.bytes),
                 ..ErrorDetails::default()
             }));
         }

@@ -178,7 +178,7 @@ pub struct DecayData {
 }
 
 /// Neighbor summary inside `ready` or `inspect(view:"story")`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TicketNeighbor {
     pub id: String,
     pub status: StoryStatus,
@@ -464,7 +464,7 @@ pub struct DiffData {
 }
 
 /// Live evidence check result on `inspect(verifyEvidence:true)`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EvidenceFreshness {
     Matching,

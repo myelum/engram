@@ -16,6 +16,8 @@
     reason = "end-to-end conformance tests"
 )]
 
+mod support;
+
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -28,6 +30,7 @@ use engram::store::ledger::LedgerStore;
 use engram::store::{build_project_paths, compute_project_key, compute_root_id};
 use engram::transport::mcp_schemas::enabled_tool_specs;
 use serde_json::{Value, json};
+use support::run_json;
 use tempfile::TempDir;
 
 struct TestClock(AtomicI64);
@@ -151,16 +154,6 @@ fn setup_dispatcher(t0: i64) -> (TempDir, AppDispatcher, Arc<TestClock>, String)
     assert_eq!(rc, 0, "{seed}");
     let head = seed["data"]["snapshot"].as_str().unwrap().to_owned();
     (tmp, app, clock, head)
-}
-
-fn run_json(app: &mut AppDispatcher, req_val: Value) -> (Value, u8) {
-    let raw = serde_json::to_vec(&req_val).unwrap();
-    let req = decode_and_validate_request(&raw).unwrap();
-    let res = app.dispatch(req);
-    (
-        serde_json::from_str(&res.json_with_lf).unwrap(),
-        res.exit_code,
-    )
 }
 
 #[test]
@@ -532,13 +525,12 @@ fn v162_l2_auto_index_dir_prefix_and_status_readiness() {
 }
 
 #[test]
-fn v162_binary_version_is_1_6_2() {
+fn binary_reports_package_version() {
     let p = Project::new_git();
     let ver = p.run(&["--version"]);
     assert_eq!(ver.code, Some(0), "{ver:?}");
-    assert!(
-        ver.stdout.contains("1.6.2"),
-        "expected version 1.6.2, got: {:?}",
-        ver.stdout
+    assert_eq!(
+        ver.stdout.trim_end(),
+        concat!("engram ", env!("CARGO_PKG_VERSION"))
     );
 }

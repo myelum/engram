@@ -8,6 +8,8 @@
     reason = "integration test helpers may panic on failure"
 )]
 
+mod support;
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -20,7 +22,8 @@ use engram::source::git::inspect_git_worktree;
 use engram::store::ledger::LedgerStore;
 use engram::store::migrations::run_operator_restore;
 use engram::store::{build_project_paths, compute_project_key, compute_root_id};
-use serde_json::{Value, json};
+use serde_json::json;
+use support::run_json;
 use tempfile::TempDir;
 
 struct TestClock(AtomicI64);
@@ -44,14 +47,6 @@ fn setup_repo(
     let clock = Arc::new(TestClock(AtomicI64::new(t0)));
     let app = AppDispatcher::open(paths, Capabilities::full(), clock.clone()).unwrap();
     (app, clock, head)
-}
-
-fn run_json(app: &mut AppDispatcher, req_val: Value) -> (Value, u8) {
-    let raw = serde_json::to_vec(&req_val).unwrap();
-    let req = decode_and_validate_request(&raw).unwrap();
-    let res = app.dispatch(req);
-    let parsed: Value = serde_json::from_str(&res.json_with_lf).unwrap();
-    (parsed, res.exit_code)
 }
 
 #[test]

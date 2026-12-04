@@ -2,8 +2,8 @@
 
 use crate::app::AppDispatcher;
 use crate::contract::{
-    DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ReviewArgs, WIRE_VERSION,
-    encode_envelope_with_lf, fits,
+    DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ErrorDetails, ReviewArgs, WIRE_VERSION,
+    encode_envelope_with_lf, fits, retry_hint,
 };
 
 impl AppDispatcher {
@@ -35,10 +35,16 @@ impl AppDispatcher {
         let (encoded, meas) = encode_envelope_with_lf(&env)
             .map_err(|_| DomainError::new(ErrorCode::InternalError, "review encode failed"))?;
         if !fits(meas, budget) {
+            let needed = retry_hint(meas);
             return Err(DomainError::new(
                 ErrorCode::BudgetTooSmall,
                 "review envelope exceeds budget",
-            ));
+            )
+            .with_details(ErrorDetails {
+                needed_tokens: Some(needed.tokens),
+                needed_bytes: Some(needed.bytes),
+                ..ErrorDetails::default()
+            }));
         }
         Ok(encoded)
     }

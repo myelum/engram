@@ -223,13 +223,17 @@ fn clear_staged_sidecars(staged: &Path) -> Result<(), DomainError> {
 }
 
 /// Fsyncs the staged DB file contents before it is linked under the published name.
+/// Windows FlushFileBuffers requires a write handle, so open for write without truncating.
 fn sync_staged_file(staged: &Path) -> Result<(), DomainError> {
-    let f = fs::File::open(staged).map_err(|_| {
-        DomainError::new(
-            ErrorCode::IoError,
-            "failed opening staged genesis DB for sync",
-        )
-    })?;
+    let f = fs::OpenOptions::new()
+        .write(true)
+        .open(staged)
+        .map_err(|_| {
+            DomainError::new(
+                ErrorCode::IoError,
+                "failed opening staged genesis DB for sync",
+            )
+        })?;
     f.sync_all()
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed fsyncing staged genesis DB"))
 }

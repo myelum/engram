@@ -5,8 +5,9 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::contract::{
-    CommitArgs, CommitData, DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ErrorDetails,
-    ReleaseClaimSpec, RollbackArgs, RollbackData, WIRE_VERSION, encode_envelope_with_lf, fits,
+    CommitArgs, CommitData, DomainError, EffectiveBudget, EnvelopeMeasurement, EnvelopeOk,
+    ErrorCode, ErrorDetails, ReleaseClaimSpec, RollbackArgs, RollbackData, WIRE_VERSION,
+    encode_envelope_with_lf, fits, retry_hint,
 };
 use crate::core::activity::validate_fenced_release;
 use crate::core::ledger::{SnapshotPreimage, hash_changes, hash_snapshot};
@@ -442,11 +443,12 @@ pub fn preflight_envelope<T: serde::Serialize>(
     let (encoded, meas) = encode_envelope_with_lf(&env)
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "receipt encoding failed"))?;
     if !fits(meas, budget) {
+        let needed = retry_hint(meas);
         return Err(
             DomainError::new(ErrorCode::BudgetTooSmall, "mutation receipt exceeds budget")
                 .with_details(ErrorDetails {
-                    needed_tokens: Some(meas.tokens),
-                    needed_bytes: Some(meas.bytes),
+                    needed_tokens: Some(needed.tokens),
+                    needed_bytes: Some(needed.bytes),
                     ..ErrorDetails::default()
                 }),
         );
@@ -459,11 +461,12 @@ pub fn verify_receipt_fits(receipt: &str, budget: EffectiveBudget) -> Result<Str
     let tokens = crate::contract::count_tokens(receipt);
     let bytes = receipt.len();
     if tokens > budget.tokens || bytes > budget.bytes {
+        let needed = retry_hint(EnvelopeMeasurement { tokens, bytes });
         return Err(
             DomainError::new(ErrorCode::BudgetTooSmall, "replayed receipt exceeds budget")
                 .with_details(ErrorDetails {
-                    needed_tokens: Some(tokens),
-                    needed_bytes: Some(bytes),
+                    needed_tokens: Some(needed.tokens),
+                    needed_bytes: Some(needed.bytes),
                     ..ErrorDetails::default()
                 }),
         );

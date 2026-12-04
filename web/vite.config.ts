@@ -15,15 +15,5 @@ export default defineConfig({
     outDir: "dist",
     sourcemap: false,
     assetsInlineLimit: 0,
-    rollupOptions: {
-      output: {
-        manualChunks(id) {
-          if (id.includes("node_modules/three")) {
-            return "vendor-three";
-          }
-          return undefined;
-        },
-      },
-    },
   },
 });

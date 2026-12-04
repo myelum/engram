@@ -7,7 +7,7 @@ use crate::contract::{
     BootHotItem, DependencyChange, DomainError, DriftStatus, EffectiveBudget, EnvelopeOk,
     ErrorCode, ErrorDetails, EvidenceFreshness, HandoffCheck, ResumeBaseline, ResumeCheckStatus,
     ResumeData, ResumeFileStatus, ResumeMemoryItem, ResumeOmitted, ResumeStory, WIRE_VERSION,
-    encode_envelope_with_lf, fits,
+    encode_envelope_with_lf, fits, retry_hint,
 };
 
 /// Truncation ceiling in UTF-8 bytes when full `baseline.notes` cannot fit in the resume packet.
@@ -182,6 +182,9 @@ fn classify_file_freshness(
 /// 3. applicable constraints (pinned invariants)
 /// 4. story-linked memories (recording omitted IDs explicitly)
 pub fn pack_resume(input: ResumePackInput, budget: EffectiveBudget) -> Result<String, DomainError> {
+    let constraint_ids: Vec<String> = input.constraints.iter().map(|c| c.id.clone()).collect();
+    let memory_ids: Vec<String> = input.memories.iter().map(|m| m.id.clone()).collect();
+    let notes_truncated = input.baseline.as_ref().is_some_and(|b| b.notes.is_some());
     let mut data = ResumeData {
         head: input.head,
         at: input.at,
@@ -198,16 +201,21 @@ pub fn pack_resume(input: ResumePackInput, budget: EffectiveBudget) -> Result<St
     let mut truncated = false;
 
     // 1. Verify mandatory core (story + drift + checks) fits.
-    if let Err(needed) = try_encode(&data, true, budget) {
-        return Err(DomainError::new(
-            ErrorCode::BudgetTooSmall,
-            "resume budget too small for story and verification state",
-        )
-        .with_details(ErrorDetails {
-            needed_tokens: Some(needed.tokens),
-            needed_bytes: Some(needed.bytes),
-            ..ErrorDetails::default()
-        }));
+    if try_encode(&data, true, budget).is_err() {
+        // A retry must also carry every ID the final packet would omit, not just the core.
+        return match encode_omission_floor(
+            &mut data,
+            &constraint_ids,
+            &memory_ids,
+            notes_truncated,
+            budget,
+        ) {
+            Ok(encoded) => Ok(encoded),
+            Err(needed) => Err(budget_error(
+                "resume budget too small for story and verification state",
+                needed,
+            )),
+        };
     }
 
     // 2. Pack handoff baseline with graceful notes degradation.
@@ -237,20 +245,25 @@ pub fn pack_resume(input: ResumePackInput, budget: EffectiveBudget) -> Result<St
         }
     }
 
-    // Re-verify omitted inventory fits; trim trailing omitted IDs only if extreme budget pressure.
-    while try_encode(&data, truncated, budget).is_err() {
-        if data.memories.pop().is_some() {
-            truncated = true;
-            continue;
-        }
-        if data.constraints.pop().is_some() {
-            truncated = true;
-            continue;
-        }
-        break;
+    if let Ok(encoded) = try_encode(&data, truncated, budget) {
+        return Ok(encoded);
     }
-
-    encode_final(&data, truncated, budget)
+    // Inventory recorded after the last optional item can itself push the packet over. Offer a
+    // budget that admits the complete omission inventory, and return that reduced packet directly
+    // when it already fits so the caller does not have to make a redundant retry.
+    match encode_omission_floor(
+        &mut data,
+        &constraint_ids,
+        &memory_ids,
+        notes_truncated,
+        budget,
+    ) {
+        Ok(encoded) => Ok(encoded),
+        Err(needed) => Err(budget_error(
+            "resume response exceeds requested budget",
+            needed,
+        )),
+    }
 }
 
 fn pack_baseline(
@@ -324,28 +337,135 @@ fn try_encode(
     }
 }
 
-fn encode_final(
-    data: &ResumeData,
-    truncated: bool,
+/// Measures and encodes the reduced packet every optional baseline, constraint and memory omitted.
+/// Its measurement is the smallest budget that can report the complete omission inventory.
+fn encode_omission_floor(
+    data: &mut ResumeData,
+    constraint_ids: &[String],
+    memory_ids: &[String],
+    notes_truncated: bool,
     budget: EffectiveBudget,
-) -> Result<String, DomainError> {
-    try_encode(data, truncated, budget).map_err(|needed| {
-        DomainError::new(
-            ErrorCode::BudgetTooSmall,
-            "resume response exceeds requested budget",
-        )
-        .with_details(ErrorDetails {
-            needed_tokens: Some(needed.tokens),
-            needed_bytes: Some(needed.bytes),
-            ..ErrorDetails::default()
-        })
+) -> Result<String, crate::contract::EnvelopeMeasurement> {
+    data.baseline = None;
+    data.constraints.clear();
+    data.memories.clear();
+    data.omitted = ResumeOmitted {
+        memory_ids: memory_ids.to_vec(),
+        constraint_ids: constraint_ids.to_vec(),
+        notes_truncated,
+    };
+    try_encode(data, true, budget)
+}
+
+fn budget_error(message: &str, needed: crate::contract::EnvelopeMeasurement) -> DomainError {
+    let needed = retry_hint(needed);
+    DomainError::new(ErrorCode::BudgetTooSmall, message).with_details(ErrorDetails {
+        needed_tokens: Some(needed.tokens),
+        needed_bytes: Some(needed.bytes),
+        ..ErrorDetails::default()
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contract::{CheckOutcome, StoryStatus};
+    use crate::contract::{CheckOutcome, MemoryKind, StoryStatus};
+
+    fn story(title: String) -> ResumeStory {
+        ResumeStory {
+            id: "S1".to_owned(),
+            epic: "E1".to_owned(),
+            title,
+            status: StoryStatus::Doing,
+            priority: 2,
+            owner: None,
+            acceptance: None,
+            blocked_by: Vec::new(),
+            unblocks: Vec::new(),
+        }
+    }
+
+    fn input(
+        title: String,
+        constraints: Vec<BootHotItem>,
+        memories: Vec<ResumeMemoryItem>,
+    ) -> ResumePackInput {
+        ResumePackInput {
+            head: "a".repeat(64),
+            at: "2026-01-01T00:00:00Z".to_owned(),
+            current_git_head: None,
+            story: story(title),
+            baseline: None,
+            dependency_changes: Vec::new(),
+            tracked_files: Vec::new(),
+            checks: Vec::new(),
+            constraints,
+            memories,
+        }
+    }
+
+    fn constraint(id: &str) -> BootHotItem {
+        BootHotItem {
+            id: id.to_owned(),
+            kind: MemoryKind::Invariant,
+            text: "z".repeat(4_000),
+            heat: 1,
+            path: None,
+            title: None,
+            pinned: true,
+            origin: None,
+            verification_status: None,
+            contradicted_by: Vec::new(),
+            legacy_text: None,
+        }
+    }
+
+    fn memory(id: &str) -> ResumeMemoryItem {
+        ResumeMemoryItem {
+            id: id.to_owned(),
+            kind: MemoryKind::Finding,
+            text: "z".repeat(4_000),
+            heat: 1,
+            path: None,
+            freshness: None,
+        }
+    }
+
+    fn offered_budget(err: &DomainError) -> EffectiveBudget {
+        assert_eq!(err.code, ErrorCode::BudgetTooSmall);
+        let details = err
+            .details
+            .as_ref()
+            .expect("budget error must carry a retry");
+        EffectiveBudget {
+            tokens: details.needed_tokens.expect("neededTokens"),
+            bytes: details.needed_bytes.expect("neededBytes"),
+        }
+    }
+
+    #[test]
+    fn core_error_retry_includes_the_final_omission_inventory() {
+        let input = input(
+            "x".repeat(600),
+            vec![constraint("RULE-1")],
+            vec![memory("MEM-1")],
+        );
+        let err = pack_resume(
+            input.clone(),
+            EffectiveBudget {
+                tokens: 128,
+                bytes: 512,
+            },
+        )
+        .expect_err("oversized resume must fail");
+        let offered = offered_budget(&err);
+        let encoded = pack_resume(input, offered)
+            .unwrap_or_else(|retry| panic!("retry at {offered:?} failed: {retry:?}"));
+        let page: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(page["truncated"], true, "{page}");
+        assert_eq!(page["data"]["omitted"]["constraintIds"][0], "RULE-1");
+        assert_eq!(page["data"]["omitted"]["memoryIds"][0], "MEM-1");
+    }
 
     fn check(name: &str, outcome: CheckOutcome, files: &[&str]) -> HandoffCheck {
         HandoffCheck {

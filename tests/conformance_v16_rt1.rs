@@ -8,18 +8,21 @@
     reason = "integration test helpers may panic on failure"
 )]
 
+mod support;
+
 use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use engram::app::{AppDispatcher, Capabilities, Clock};
-use engram::contract::{EffectiveBudget, RecallArgs, decode_and_validate_request};
+use engram::contract::{EffectiveBudget, RecallArgs};
 use engram::source::SourceEngine;
 use engram::store::ledger::LedgerStore;
 use engram::store::{
     ProjectPaths, build_project_paths, compute_project_key, compute_root_id, path_fs_identity,
 };
 use serde_json::{Value, json};
+use support::run_json;
 use tempfile::TempDir;
 
 const NOW: i64 = 1_795_700_000;
@@ -61,16 +64,6 @@ fn setup(files: &[(&str, &str)]) -> (TempDir, ProjectPaths, AppDispatcher) {
 fn reopen_read_only(paths: &ProjectPaths) -> AppDispatcher {
     let clock = Arc::new(TestClock(AtomicI64::new(NOW)));
     AppDispatcher::open(paths.clone(), Capabilities::read_only(), clock).unwrap()
-}
-
-fn run_json(app: &mut AppDispatcher, req_val: Value) -> (Value, u8) {
-    let raw = serde_json::to_vec(&req_val).unwrap();
-    let req = decode_and_validate_request(&raw).unwrap();
-    let res = app.dispatch(req);
-    (
-        serde_json::from_str(&res.json_with_lf).unwrap(),
-        res.exit_code,
-    )
 }
 
 fn recall(app: &mut AppDispatcher, args: Value) -> Value {

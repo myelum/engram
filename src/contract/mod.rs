@@ -4,6 +4,7 @@ pub mod budget;
 pub mod cursor;
 pub mod fields;
 pub mod json;
+mod operations;
 pub mod requests;
 pub mod requests_v16;
 pub mod responses;
@@ -22,7 +23,7 @@ pub use budget::{
     DEFAULT_OUTLINE_BYTES, DEFAULT_OUTLINE_TOKENS, EffectiveBudget, EnvelopeMeasurement,
     MAX_BUDGET_BYTES, MAX_BUDGET_TOKENS, MIN_BUDGET_BYTES, MIN_BUDGET_TOKENS,
     PIN_ADMISSION_MAX_BYTES, PIN_ADMISSION_MAX_TOKENS, check_pin_admission, count_tokens,
-    encode_envelope_with_lf, fits, resolve_budget,
+    encode_envelope_if_fits, encode_envelope_with_lf, fits, resolve_budget, retry_hint,
 };
 pub use cursor::{CursorPayload, decode_cursor, encode_cursor};
 pub use json::{

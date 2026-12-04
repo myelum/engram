@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::contract::{
     DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ErrorDetails, ImpactArgs, ImpactData,
-    ImpactItem, WIRE_VERSION, encode_envelope_with_lf, fits,
+    ImpactItem, WIRE_VERSION, encode_envelope_with_lf, fits, retry_hint,
 };
 use crate::source::paths::{
     FileSkipReason, language_for_path, read_confined_file, stat_confined_regular_file,
@@ -72,13 +72,14 @@ impl SourceEngine {
         let (encoded, meas) = encode_envelope_with_lf(&env)
             .map_err(|_| DomainError::new(ErrorCode::InternalError, "impact encode failed"))?;
         if !fits(meas, budget) {
+            let needed = retry_hint(meas);
             return Err(DomainError::new(
                 ErrorCode::BudgetTooSmall,
                 "impact payload exceeds budget",
             )
             .with_details(ErrorDetails {
-                needed_tokens: Some(meas.tokens),
-                needed_bytes: Some(meas.bytes),
+                needed_tokens: Some(needed.tokens),
+                needed_bytes: Some(needed.bytes),
                 ..ErrorDetails::default()
             }));
         }

@@ -20,7 +20,9 @@ use crate::store::handoff_store::load_latest_story_handoff_tx;
 use crate::store::ledger::{LedgerStore, load_current_epoch_tx};
 use crate::store::ledger_boot::load_live_memories;
 use crate::store::ledger_read::resolve_snapshot_tx;
-use crate::store::ledger_sets::{IdSetKind, load_edge_set, load_id_set_map, load_ticket_rev};
+use crate::store::ledger_sets::{
+    IdSetKind, load_edge_set, load_id_set_map, load_ticket_rev, load_ticket_revs,
+};
 
 struct StoryReadQuery<'a> {
     story_id: &'a str,
@@ -275,11 +277,7 @@ fn load_ticket_records(
     tx: &Transaction<'_>,
     ticket_map: &BTreeMap<String, [u8; 32]>,
 ) -> Result<BTreeMap<String, TicketRecord>, DomainError> {
-    let mut out = BTreeMap::new();
-    for (id, rev) in ticket_map {
-        out.insert(id.clone(), load_ticket_rev(tx, rev)?.record);
-    }
-    Ok(out)
+    load_ticket_revs(tx, ticket_map)
 }
 
 fn build_resume_story(
@@ -334,14 +332,17 @@ fn compute_dependency_changes(
         return Ok(Vec::new());
     };
     let (prev_ticket_map, _) = load_id_set_map(tx, IdSetKind::Ticket, &prev_snap.ticket_set)?;
+    let prev_dep_map: BTreeMap<String, [u8; 32]> = prev_ticket_map
+        .iter()
+        .filter(|(id, _)| current_dep_ids.contains(*id))
+        .map(|(id, rev)| (id.clone(), *rev))
+        .collect();
+    let prev_dep_records = load_ticket_records(tx, &prev_dep_map)?;
     let mut changes = Vec::new();
     for dep_id in current_dep_ids {
         let after_rec = current_tickets.get(dep_id);
         let after_status = after_rec.and_then(|t| t.status);
-        let before_status = match prev_ticket_map.get(dep_id) {
-            Some(rev) => load_ticket_rev(tx, rev)?.record.status,
-            None => None,
-        };
+        let before_status = prev_dep_records.get(dep_id).and_then(|t| t.status);
         if before_status != after_status {
             changes.push(DependencyChange {
                 id: dep_id.clone(),
