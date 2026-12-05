@@ -116,7 +116,7 @@ Two hook configs, because the surfaces are not the same shape ([Terminal UI hook
 
 `SessionEnd` on the Terminal UI defaults to **1.5 seconds**, and a value above 60 seconds is clipped to 60. Both JSON files set **15 seconds**, which covers the checkpoint (5s) and a lease release without being clipped. The Agents Window `sessionStart` script runs the boot block and the handoff one after the other (each capped near 8s), so that hook's timeout is 30s. Every command in both files sets `timeout`.
 
-The boot block points at the handoff text in the same `additional_context`, the same way Claude Code does with `ENGRAM_HANDOFF_START=on`. `ENGRAM_HANDOFF_START=off` or `ENGRAM_CONTEXT=off` drops both blocks. A second `sessionStart` hook does not also set `additional_context`; the lease hook returns `{}`.
+The boot block points at the whole handoff in the same `additional_context`. With `ENGRAM_HANDOFF_START=off`, the adapter omits the whole handoff but keeps the boot block and its handoff summary. `ENGRAM_CONTEXT=off` suppresses both context blocks. The separate lease hook returns `{}` and does not replace `additional_context`.
 
 A project hook in the Terminal UI does not run until the repo is trusted (`/hooks-trust`, or `grok --trust`). The decision is stored in `~/.grok/trusted_folders.toml`.
 
