@@ -145,7 +145,6 @@ fn v16_fx8_auto_save_replay_requires_the_same_caller_arguments() {
     let first = auto_save(&sb, ID_FIRST, &["--session", "s1"]);
     assert!(first.contains("\"handoffId\""), "{first}");
 
-    // Another session or a rich save's id is not this request: nothing is replayed.
     let other = auto_save(&sb, ID_FIRST, &["--session", "s2"]);
     assert!(other.contains("idempotency_mismatch"), "{other}");
     sb.write("src/a.rs", SEED);
@@ -166,7 +165,6 @@ fn alpha_beta_functions(first: usize, count: usize) -> String {
 #[test]
 fn v16_fx8_relaxed_recall_keeps_the_cursor_of_an_all_stale_literal_page() {
     let sb = Sandbox::new("proj");
-    // 70 hits exceed the 64-candidate page, and `a.rs` ranks before `b.rs`.
     sb.write("src/a.rs", &alpha_beta_functions(10, 70));
     sb.write("src/b.rs", &alpha_beta_functions(90, 2));
     sb.ok(&["init"]);
@@ -195,7 +193,6 @@ fn v16_fx8_relaxed_recall_keeps_the_cursor_of_an_all_stale_literal_page() {
 #[test]
 fn v16_fx8_task_brief_retries_past_an_all_stale_literal_page() {
     let sb = Sandbox::new("proj");
-    // "the" is a literal term but a relaxed stop word: only `a.rs` matches literally.
     let the_functions = alpha_beta_functions(10, 70).replace("alpha_beta", "the_alpha_beta");
     sb.write("src/a.rs", &the_functions);
     sb.write("src/b.rs", &alpha_beta_functions(90, 2));

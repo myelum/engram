@@ -55,7 +55,6 @@ impl Sandbox {
             .env("HOME", &self.home)
             .env("TMPDIR", &self.tmp)
             .env_remove("XDG_RUNTIME_DIR")
-            // Opt-ins from the parent shell change behaviour; a test sets them through `env`.
             .env_remove("ENGRAM_AUTO_INIT")
             .env_remove("ENGRAM_CMDLOG")
             .env_remove("ENGRAM_HANDOFF_START");
@@ -173,7 +172,6 @@ fn v16_init_auto_eligibility() {
     let outside = TempDir::new_in("/tmp").unwrap();
     let outside = fs::canonicalize(outside.path()).unwrap();
 
-    // not_git: a plain directory and a bare repository.
     let plain = outside.join("plain");
     fs::create_dir_all(&plain).unwrap();
     assert_skip(sb.auto(&plain), "not_git", None);
@@ -181,7 +179,6 @@ fn v16_init_auto_eligibility() {
     fs::create_dir_all(&bare).unwrap();
     git(&bare, &["init", "-q", "--bare"]);
     assert_skip(sb.auto(&bare), "not_git", None);
-    // A `core.worktree` redirect never registers some other place than the one asked for.
     let other = repo_at(sb.base.join("other"));
     let redirect = repo_at(sb.base.join("redirect"));
     git(
@@ -190,13 +187,11 @@ fn v16_init_auto_eligibility() {
     );
     assert_skip(sb.auto(&redirect), "not_git", None);
 
-    // home: $HOME itself and an ancestor of it.
     let users = repo_at(sb.base.join("users"));
     assert_skip(sb.auto(&users), "home", Some(&users));
     let home = repo_at(sb.home.clone());
     assert_skip(sb.auto(&home), "home", Some(&home));
 
-    // temp: /tmp, $TMPDIR and $XDG_RUNTIME_DIR.
     let in_tmp = repo_at(outside.join("repo"));
     assert_skip(sb.auto(&in_tmp), "temp", Some(&in_tmp));
     let in_tmpdir = repo_at(sb.tmp.join("repo"));
@@ -206,7 +201,6 @@ fn v16_init_auto_eligibility() {
     let env = [("XDG_RUNTIME_DIR", runtime.as_path())];
     assert_skip(sb.auto_env(&in_runtime, &env), "temp", Some(&in_runtime));
 
-    // scratch: $HOME/.cache and scratch/scratchpad components.
     for dir in [
         sb.home.join(".cache/tool/repo"),
         sb.base.join("scratch/repo"),
@@ -217,7 +211,6 @@ fn v16_init_auto_eligibility() {
         assert_skip(sb.auto(&repo), "scratch", Some(&repo));
     }
 
-    // opted_out: the environment switch, then the marker shared by every worktree.
     let opted = repo_at(sb.base.join("opted"));
     let opted_linked = sb.base.join("opted-linked");
     add_worktree(&opted, &opted_linked, "linked");
@@ -229,7 +222,6 @@ fn v16_init_auto_eligibility() {
 
     assert!(!sb.data.exists(), "a skip must not write anything");
 
-    // Eligible (a name that only resembles `scratch`), default root is the cwd.
     let repo = repo_at(sb.base.join("scratch-notes"));
     let env = [("ENGRAM_AUTO_INIT", Path::new("on"))];
     let (resp, code) = sb.run(&repo, &env, &["init", "--auto"]);
@@ -243,7 +235,6 @@ fn v16_init_auto_eligibility() {
     assert_eq!(code, 0, "{status}");
     assert_eq!(status["data"]["head"], first["head"], "{status}");
 
-    // A linked worktree joins the main ledger.
     let linked = sb.base.join("linked");
     add_worktree(&repo, &linked, "feature");
     let second = sb.registers(&linked);
@@ -254,13 +245,11 @@ fn v16_init_auto_eligibility() {
     assert_eq!(registry.len(), 2, "{registry:?}");
     assert_eq!(sb.project_count(), 1);
 
-    // A second run is `registered` and leaves the registry bytes alone.
     let before = fs::read(sb.data.join("roots.json")).unwrap();
     assert_skip(sb.auto(&repo), "registered", Some(&repo));
     assert_skip(sb.auto(&linked), "registered", Some(&linked));
     assert_eq!(fs::read(sb.data.join("roots.json")).unwrap(), before);
 
-    // Plain `init` keeps its 1.5 shape.
     let (plain_init, code) = sb.run(&repo, &[], &["init"]);
     assert_eq!(code, 0, "{plain_init}");
     let keys: Vec<&String> = plain_init["data"].as_object().unwrap().keys().collect();
@@ -276,7 +265,6 @@ fn v16_init_auto_registers_the_canonical_worktree_top() {
     let link = sb.base.join("link-to-sub");
     std::os::unix::fs::symlink(&sub, &link).unwrap();
 
-    // An empty TMPDIR must not turn every path into a temp path.
     let env = [("TMPDIR", Path::new(""))];
     let (resp, code) = sb.auto_env(&link, &env);
     assert_eq!(code, 0, "{resp}");
@@ -291,7 +279,6 @@ fn v16_init_auto_registers_the_canonical_worktree_top() {
 fn v16_init_auto_judges_symlinks_by_their_target() {
     let sb = Sandbox::new();
 
-    // An innocent-looking link into a temp directory is still temp.
     let in_tmp = repo_at(sb.tmp.join("repo"));
     let link = sb.base.join("looks-permanent");
     std::os::unix::fs::symlink(&in_tmp, &link).unwrap();
@@ -320,7 +307,6 @@ fn v16_init_auto_fails_closed_without_writing() {
     let repo = repo_at(sb.base.join("project"));
     let root = repo.to_str().unwrap();
 
-    // --read-only and a missing --root are errors, as for plain `init`.
     let (resp, code) = sb.run(
         &sb.base,
         &[],
@@ -331,14 +317,12 @@ fn v16_init_auto_fails_closed_without_writing() {
     let (resp, code) = sb.auto(&sb.base.join("missing"));
     assert_ne!(code, 0, "{resp}");
     assert_eq!(resp["error"]["code"], "not_found", "{resp}");
-    // A relative $HOME cannot prove the target is not the home directory.
     let env = [("HOME", Path::new("relative-home"))];
     let (resp, code) = sb.auto_env(&repo, &env);
     assert_ne!(code, 0, "{resp}");
     assert_eq!(resp["error"]["code"], "io_error", "{resp}");
     assert!(!sb.data.exists(), "a refusal must not write anything");
 
-    // A corrupt registry stops before any ledger is created.
     fs::create_dir_all(&sb.data).unwrap();
     fs::set_permissions(&sb.data, fs::Permissions::from_mode(0o700)).unwrap();
     let registry = sb.data.join("roots.json");
@@ -350,7 +334,6 @@ fn v16_init_auto_fails_closed_without_writing() {
     assert_eq!(fs::read(&registry).unwrap(), b"{");
     assert_eq!(sb.project_count(), 0);
 
-    // A directory swapped in at a registered path is never rebound automatically.
     fs::remove_file(&registry).unwrap();
     sb.registers(&repo);
     let before = fs::read(&registry).unwrap();
@@ -368,8 +351,6 @@ fn v16_init_auto_leaves_a_ledger_without_a_registry_entry_to_plain_init() {
     let repo = repo_at(sb.base.join("project"));
     let first = sb.registers(&repo);
 
-    // The disk a crash leaves between the ledger commit and the registry write: nothing
-    // vouches for the repository, so only an explicit `init` may bind it.
     fs::remove_file(sb.data.join("roots.json")).unwrap();
     assert_refused(&sb, &repo);
     let (again, code) = sb.run(&repo, &[], &["init"]);
@@ -382,18 +363,15 @@ fn v16_init_auto_leaves_a_ledger_without_a_registry_entry_to_plain_init() {
 
 #[test]
 fn v16_init_auto_never_joins_a_ledger_through_a_new_repository() {
-    // The main worktree was registered; another repository now sits at its path.
     let sb = Sandbox::new();
     let path = repo_at(sb.base.join("p"));
     sb.registers(&path);
-    // The old repository stays alive elsewhere, so the new directory gets a new inode.
     fs::rename(&path, sb.base.join("old-a")).unwrap();
     repo_at(path.clone());
     let linked = sb.base.join("p-wt");
     add_worktree(&path, &linked, "side");
     assert_refused(&sb, &linked);
 
-    // Only a linked worktree was registered; the new repository does not know it.
     let sb = Sandbox::new();
     let path = repo_at(sb.base.join("p"));
     let old_linked = sb.base.join("old-wt");
@@ -410,11 +388,9 @@ fn v16_init_auto_requires_the_main_worktree_entry_to_verify() {
     let path = repo_at(sb.base.join("p"));
     let first = sb.base.join("wt-1");
     add_worktree(&path, &first, "one");
-    // A verifying linked entry is enough while the main worktree is unregistered.
     let project = sb.registers(&first)["projectId"].clone();
     assert_eq!(sb.registers(&path)["projectId"], project);
 
-    // Same `.git`, new main directory: the linked entry verifies, the main one does not.
     let old = sb.base.join("old-p");
     fs::rename(&path, &old).unwrap();
     fs::create_dir(&path).unwrap();
@@ -423,7 +399,6 @@ fn v16_init_auto_requires_the_main_worktree_entry_to_verify() {
     add_worktree(&path, &second, "two");
     assert_refused(&sb, &second);
 
-    // An explicit `init` rebinds the main worktree; auto-init then works again.
     let (resp, code) = sb.run(&path, &[], &["init"]);
     assert_eq!(code, 0, "{resp}");
     assert_eq!(sb.registers(&second)["projectId"], project);
@@ -433,7 +408,6 @@ fn v16_init_auto_requires_the_main_worktree_entry_to_verify() {
 fn v16_init_auto_concurrent_first_runs_all_succeed() {
     let sb = Sandbox::new();
     for round in 0..24 {
-        // Staggered starts put later runs inside the first one's ledger-to-registry window.
         let stagger = Duration::from_millis(round % 8);
         let repo = repo_at(sb.base.join(format!("repo-{round}")));
         let linked = sb.base.join(format!("linked-{round}"));
@@ -466,7 +440,7 @@ fn v16_init_auto_refuses_a_git_dir_born_after_registration() {
         .and_then(|meta| meta.created())
         .is_err()
     {
-        return; // no birth time on this filesystem: only the identity checks apply
+        return;
     }
     let source = repo_at(sb.base.join("source"));
     let clone = |dest: &Path| {
@@ -478,9 +452,7 @@ fn v16_init_auto_refuses_a_git_dir_born_after_registration() {
         clone(path);
         sb.registers(path);
     }
-    // 1 s of skew is tolerated; whole-second times need just over two seconds to be sure.
     std::thread::sleep(Duration::from_millis(2100));
-    // `rm -rf` of the whole clone, then of `.git` alone, which keeps the directory identity.
     let doomed = [paths[0].clone(), paths[1].join(".git")];
     for (path, doomed) in paths.iter().zip(doomed) {
         fs::remove_dir_all(doomed).unwrap();
@@ -490,7 +462,6 @@ fn v16_init_auto_refuses_a_git_dir_born_after_registration() {
         assert_refused(&sb, &linked);
         assert_refused(&sb, path);
 
-        // An explicit `init` rebinds, and auto-init then works again.
         let (resp, code) = sb.run(path, &[], &["init"]);
         assert_eq!(code, 0, "{resp}");
         sb.registers(&linked);

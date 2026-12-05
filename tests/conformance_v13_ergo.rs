@@ -111,7 +111,6 @@ fn v13_remember_auto_id_explicit_id_pin_tags_and_text_file() {
     assert_eq!(rc, 0, "{init_v}");
     let genesis = init_v["data"]["head"].as_str().unwrap().to_owned();
 
-    // 1. Auto-ID for finding, decision, invariant, blocker, and file (with evidence).
     let cases = [
         ("finding", "F-", false, None),
         ("decision", "DEC-", false, None),
@@ -173,7 +172,6 @@ fn v13_remember_auto_id_explicit_id_pin_tags_and_text_file() {
         prev_head = new_head;
     }
 
-    // 2. Explicit --id, --expect-head, --request-id, --message, and idempotent replay.
     let req_id = "13000000-0000-4000-8000-000000000001";
     let explicit_args = [
         "remember",
@@ -202,7 +200,6 @@ fn v13_remember_auto_id_explicit_id_pin_tags_and_text_file() {
         "replaying same --request-id must return identical receipt"
     );
 
-    // 3. Stale --expect-head still fails closed with conflict (exit 3).
     let (stale, rc) = run_cli(
         &root,
         &data,
@@ -222,7 +219,6 @@ fn v13_remember_auto_id_explicit_id_pin_tags_and_text_file() {
     assert_eq!(rc, 3, "{stale}");
     assert_eq!(stale["error"]["code"], "conflict");
 
-    // 4. --text-file valid, missing, and oversize (>4096 B checked BEFORE secret screening).
     let body_file = tmp.path().join("finding.md");
     fs::write(&body_file, "Line 1 from file\nLine 2 from file\n").unwrap();
     let (tf_ok, rc) = run_cli(
@@ -326,7 +322,6 @@ fn v13_remember_evidence_live_git_blob_verification_and_errors() {
     let (init_v, rc) = run_cli(&repo, &data, &["init"], None);
     assert_eq!(rc, 0, "{init_v}");
 
-    // Repeatable --evidence attaches live verified sha1 Git blob and line span.
     let (cm, rc) = run_cli(
         &repo,
         &data,
@@ -377,7 +372,6 @@ fn v13_remember_evidence_live_git_blob_verification_and_errors() {
         "secondary repeatable evidence should be preserved as a structured pointer: {insp}"
     );
 
-    // Modifying the file makes live evidence verification report `changed`.
     fs::write(repo.join("src/app.rs"), "pub fn start_v2() {}\n").unwrap();
     let (insp_changed, rc) = run_cli(
         &repo,
@@ -395,7 +389,6 @@ fn v13_remember_evidence_live_git_blob_verification_and_errors() {
     assert_eq!(rc, 0, "{insp_changed}");
     assert_eq!(insp_changed["data"]["item"]["evidenceStatus"], "changed");
 
-    // Invalid evidence specs fail cleanly with typed DomainError without committing.
     let bad_cases = [
         ("src/missing.rs:1-2", "not_found"),
         ("src/util.rs:1-99", "invalid_input"),
@@ -429,7 +422,6 @@ fn v13_remember_evidence_live_git_blob_verification_and_errors() {
         );
     }
 
-    // `file` kind without `--evidence` fails cleanly, and a bad 2nd `--evidence` fails atomically.
     let (file_no_ev, rc) = run_cli(
         &repo,
         &data,
@@ -562,7 +554,6 @@ fn v13_remember_rejects_secrets_and_read_only() {
     assert_eq!(rc, 2, "{ro_err}");
     assert_eq!(ro_err["error"]["code"], "permission_denied");
 
-    // Verify HEAD was untouched after all rejected attempts.
     let (st, rc) = run_cli(&root, &data, &["status"], None);
     assert_eq!(rc, 0, "{st}");
     assert_eq!(st["data"]["head"], head0);
@@ -580,7 +571,6 @@ fn v13_cli_optional_request_id_and_raw_wire_contract_unchanged() {
     assert_eq!(rc, 0, "{init_v}");
     let head0 = init_v["data"]["head"].as_str().unwrap().to_owned();
 
-    // 1. `engram commit` WITHOUT --request-id succeeds!
     let changes = serde_json::to_vec(&json!([
         {"type": "ticket.put", "id": "E1", "kind": "epic", "title": "Ergo"},
         {"type": "ticket.put", "id": "S1", "kind": "story", "epic": "E1", "title": "Optional UUID", "status": "todo", "priority": 2}
@@ -601,7 +591,6 @@ fn v13_cli_optional_request_id_and_raw_wire_contract_unchanged() {
     assert_eq!(rc, 0, "{cm}");
     let head1 = cm["data"]["snapshot"].as_str().unwrap().to_owned();
 
-    // 2. `engram claim` WITHOUT --request-id succeeds!
     let run_uuid = "13000000-0000-4000-8000-100000000001";
     let (cl, rc) = run_cli(
         &root,
@@ -626,7 +615,6 @@ fn v13_cli_optional_request_id_and_raw_wire_contract_unchanged() {
     assert_eq!(rc, 0, "{cl}");
     let claim_id = cl["data"]["claimId"].as_str().unwrap().to_owned();
 
-    // 3. `engram release` WITHOUT --request-id succeeds!
     let (rel, rc) = run_cli(
         &root,
         &data,
@@ -644,7 +632,6 @@ fn v13_cli_optional_request_id_and_raw_wire_contract_unchanged() {
     assert_eq!(rc, 0, "{rel}");
     assert_eq!(rel["data"]["state"], "released");
 
-    // 4. `engram handoff-save` WITHOUT --request-id works with --notes, --notes-file, and --notes-stdin!
     let (hs1, rc) = run_cli(
         &root,
         &data,
@@ -695,7 +682,6 @@ fn v13_cli_optional_request_id_and_raw_wire_contract_unchanged() {
         "Notes piped via stdin\nSecond line"
     );
 
-    // Oversize `--notes-stdin` containing a secret fails with `invalid_input` BEFORE secret screening.
     let huge_notes_stdin = format!(
         "ghp_0123456789abcdef0123456789abcdef0123 {}",
         "n".repeat(16_400)
@@ -714,7 +700,6 @@ fn v13_cli_optional_request_id_and_raw_wire_contract_unchanged() {
     assert_eq!(rc, 2, "{hs_huge}");
     assert_eq!(hs_huge["error"]["code"], "invalid_input");
 
-    // 5. Raw `engram request` JSON and MCP `RequestV1` MUST still reject omitted `requestId`!
     let raw_missing_reqs = [
         (
             "commit",
@@ -768,7 +753,6 @@ fn v13_status_health_telemetry_and_actionable_hints() {
     let (_, genesis, created) = LedgerStore::init_or_register_root(&paths, t0).unwrap();
     assert!(created);
 
-    // 1. Fresh empty ledger: unhealthy on memories (<5) and handoffs (0), healthy on claims (0 -> 100%).
     let (st0, rc) = run_cli(&root, &data, &["status"], None);
     assert_eq!(rc, 0, "{st0}");
     assert_eq!(st0["data"]["activeMemories"], 0);
@@ -791,7 +775,6 @@ fn v13_status_health_telemetry_and_actionable_hints() {
     assert!(hints0.iter().any(|h| h.contains("engram remember")));
     assert!(hints0.iter().any(|h| h.contains("handoff-save")));
 
-    // 2. Drive deterministic claim expiry + takeover via ManualClock -> all 3 hints active!
     let clock = Arc::new(ManualClock::new(t0));
     let mut disp = AppDispatcher::open(paths.clone(), Capabilities::full(), clock.clone()).unwrap();
     let (seed, rc) = send(
@@ -825,7 +808,6 @@ fn v13_status_health_telemetry_and_actionable_hints() {
     );
     assert_eq!(rc, 0, "{cl1}");
 
-    // Advance past 90s timer TTL -> takeover records `expired` for cl1 and `claimed` for cl2.
     clock.set(t0 + 120);
     let (cl2, rc) = send(
         &mut disp,
@@ -874,8 +856,6 @@ fn v13_status_health_telemetry_and_actionable_hints() {
     assert!(hints_bad.iter().any(|h| h.contains("handoff-save")));
     assert!(hints_bad.iter().any(|h| h.contains("lease expiry")));
 
-    // 3. Bring repo into healthy state: 5 active memories (2 pinned), 1 open handoff,
-    //    and 6 more clean claim/release cycles -> 1/8 = 12.5% expired (<= 15%), cleanRatePct = 88.
     for i in 0..5 {
         let title = format!("Healthy memory {i}");
         let body = format!("Captured lesson number {i}.");

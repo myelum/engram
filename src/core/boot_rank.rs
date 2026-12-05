@@ -35,8 +35,6 @@ pub(crate) fn partition_and_rank(
             scoped_omitted = scoped_omitted.saturating_add(1);
             continue;
         }
-        // Scoped pins in story/epic boots fall through to the ordinary 1.5 demotion path.
-        // Outcome scaling never applies to pins, even demoted ones (B1).
         let outcomes = if m.pinned {
             OutcomeCounts::default()
         } else {

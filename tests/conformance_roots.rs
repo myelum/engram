@@ -132,7 +132,6 @@ fn nested_worktree_does_not_bind_to_parent_root() {
         "message must name the boundary to register: {message}"
     );
 
-    // An explicit init joins the shared ledger and binds the worktree's own files.
     init_ok(&nested, &data);
     let (val, rc) = run_cli(&nested, &data, &["outline", "--path", "src/lib.rs"]);
     assert_eq!(rc, 0, "{val}");
@@ -191,14 +190,12 @@ fn rows_cached_before_a_boundary_appears_are_not_returned() {
     let vendored = root.join("vendored/src");
     fs::create_dir_all(&vendored).unwrap();
     fs::write(vendored.join("lib.rs"), NESTED_FN).unwrap();
-    // Tracked in the parent index too, so the git-index discovery path must also prune it.
     git(&root, &["add", "vendored/src/lib.rs"]);
 
     let (val, rc) = run_cli(&root, &data, &["index", "--all"]);
     assert_eq!(rc, 0, "{val}");
     assert_eq!(val["data"]["checked"], 2, "plain folder is indexed: {val}");
 
-    // The folder becomes a nested repository: its cached rows must stop being served.
     fs::write(root.join("vendored/.git"), "gitdir: /nonexistent\n").unwrap();
     let (val, rc) = run_cli(&root, &data, &["recall", "nested_only_marker"]);
     assert_eq!(rc, 0, "{val}");

@@ -157,7 +157,6 @@ fn resume_detects_unrelated_commit_local_edit_missing_file_and_dep_change() {
     let data_dir = data_dir.as_path();
     seed_ntfs_story(root, data_dir);
 
-    // 1. Unrelated commit in README.md -> gitHeadChanged=true, but file-scoped checks stay matching.
     fs::write(root.join("README.md"), "# Demo updated\n").unwrap();
     git(root, &["add", "README.md"]);
     git(root, &["commit", "-m", "docs: update README"]);
@@ -169,7 +168,6 @@ fn resume_detects_unrelated_commit_local_edit_missing_file_and_dep_change() {
     assert_eq!(r1["data"]["checks"][1]["outcome"], "untested");
     assert_eq!(r1["data"]["memories"][0]["freshness"], "matching");
 
-    // 2. Local uncommitted edit on src/replace.rs -> needs_recheck immediately.
     fs::write(
         root.join("src/replace.rs"),
         "pub fn replace_file() -> bool { false }\n",
@@ -187,14 +185,12 @@ fn resume_detects_unrelated_commit_local_edit_missing_file_and_dep_change() {
     );
     assert_eq!(r2["data"]["memories"][0]["freshness"], "changed");
 
-    // 3. Tracked file deleted -> missing + needs_recheck.
     fs::remove_file(root.join("src/replace.rs")).unwrap();
     let (r3, rc) = run_cli(root, data_dir, &["--read-only", "resume", "--story", "S2"]);
     assert_eq!(rc, 0, "{r3}");
     assert_eq!(r3["data"]["trackedFiles"][0]["freshness"], "missing");
     assert_eq!(r3["data"]["checks"][0]["status"], "needs_recheck");
 
-    // 4. Upstream dependency S1 transitions doing -> done -> reported in dependencyChanges.
     commit_changes(
         root,
         data_dir,

@@ -133,9 +133,6 @@ pub fn pack_boot_envelope(input: BootPackInput) -> Result<String, DomainError> {
     if init_truncated {
         return finalize_truncated_boot(st.data, pin_count, fallbacks, st.budget);
     }
-    // An omission is required, so the final envelope carries truncated:true. Repack in strict
-    // priority order with that final flag: an item that failed only because truncated:false
-    // costs one extra byte must be reconsidered instead of silently dropped.
     let mut final_hot = st.data.hot;
     final_hot.truncate(pin_count);
     let final_data = BootData {
@@ -268,7 +265,6 @@ fn init_mandatory_pack(
         });
     }
     let meas = measure_boot(&data, has_optional)?;
-    // v1.6 row labels can push pins over the cap; the admitted 1.5 shape is the floor.
     data.hot = data.hot.iter().map(BootHotItem::to_v15_shape).collect();
     if let Some(enc) = try_fit_boot(&data, false, budget)? {
         return Ok(PackState {
@@ -587,8 +583,6 @@ mod tests {
 
     #[test]
     fn budget_error_retry_hints_clamp_to_wire_floors_in_both_dimensions() {
-        // Byte-only overflow: token-cheap but byte-heavy pin overflows a 512-byte cap while
-        // its measured token need stays below the 128-token wire floor.
         let mut byte_only = base_input();
         byte_only.active_memories = vec![pin_candidate("a".repeat(400))];
         byte_only.budget = EffectiveBudget {
@@ -610,8 +604,6 @@ mod tests {
         };
         assert!(pack_boot_envelope(retry).is_ok());
 
-        // Token-only overflow: dense punctuation pin overflows a 128-token cap while its
-        // measured byte need stays below the 512-byte wire floor.
         let mut token_only = base_input();
         token_only.active_memories = vec![pin_candidate("!@#$%^&*()".repeat(26))];
         token_only.budget = EffectiveBudget {
@@ -633,7 +625,6 @@ mod tests {
         };
         assert!(pack_boot_envelope(retry).is_ok());
 
-        // BudgetTooSmall (empty envelope cannot fit) also clamps both retry dimensions.
         let mut tiny = base_input();
         tiny.budget = EffectiveBudget {
             tokens: 10,
@@ -666,7 +657,6 @@ mod tests {
         let snapshot = "a".repeat(64);
         let as_of = format_utc_timestamp(t0);
 
-        // Focus: fits with truncated:true but exceeds the cap by exactly 1 byte with false.
         let focus = BootFocus {
             kind: TicketKind::Story,
             id: "S1".to_owned(),
@@ -688,7 +678,6 @@ mod tests {
         );
         assert_eq!(enc.len(), true_flag_boundary_budget(&with_focus).bytes);
 
-        // First ready story: same 1-byte boundary.
         let ready = BootReadyItem {
             id: "S2".to_owned(),
             title: "Boundary ready story".to_owned(),
@@ -710,7 +699,6 @@ mod tests {
             "first ready failing by 1 byte under false must be kept under final true: {enc}"
         );
 
-        // Rich handoff hint: same 1-byte boundary.
         let cand = BootHandoffCandidate {
             id: "7".to_owned(),
             at: as_of.clone(),
@@ -871,7 +859,7 @@ mod tests {
     #[test]
     fn hint_cap_1536_tokens_degrades_oversize_rich_hint_even_under_max_budget() {
         let t0 = 1_795_700_000;
-        let dense_summary = "a!b@".repeat(1_024); // 4,096 B, >2,000 tokens
+        let dense_summary = "a!b@".repeat(1_024);
         let encoded = pack_boot_envelope(BootPackInput {
             snapshot: "a".repeat(64),
             as_of_secs: t0,
@@ -908,8 +896,6 @@ mod tests {
 
     #[test]
     fn hot_loop_byte_impossible_candidates_are_skipped_without_losing_fitting_items() {
-        // Nearly-full packet: pins fill the byte budget so every 500-byte hot candidate is
-        // byte-impossible; a final tiny candidate must still be considered and packed.
         let mut input = base_input();
         input.active_memories = vec![pin_candidate("a".repeat(3_000))];
         for i in 0..50 {
@@ -1048,7 +1034,6 @@ mod tests {
             scoped_omitted: 0,
             agent_rows_omitted: 0,
         };
-        // The 1.5 fallback must restore the title line: 1.5 printed the full stored text.
         let legacy_data = BootData {
             hot: vec![BootHotItem {
                 id: "P1".to_owned(),
@@ -1077,21 +1062,18 @@ mod tests {
         let mut input = base_input();
         input.active_memories = vec![rich];
 
-        // Ample budget: the rich v1.6 row shape is emitted verbatim.
         input.budget = EffectiveBudget {
             tokens: rich_meas.tokens,
             bytes: rich_meas.bytes,
         };
         assert_eq!(pack_boot_envelope(input.clone()).unwrap(), rich_enc);
 
-        // Tight budget: only the 1.5 shape fits, so pins emit in that shape without error.
         input.budget = EffectiveBudget {
             tokens: legacy_meas.tokens,
             bytes: legacy_meas.bytes,
         };
         assert_eq!(pack_boot_envelope(input.clone()).unwrap(), legacy_enc);
 
-        // Below the 1.5 floor the packer still reports pins_over_budget.
         input.budget = EffectiveBudget {
             tokens: legacy_meas.tokens,
             bytes: legacy_meas.bytes - 1,

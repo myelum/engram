@@ -271,14 +271,12 @@ fn v16_owner_pin_policy_blocks_agent_pins() {
     assert_denied(proj.rollback(&mut agent, &before_pin), "rollback");
     assert_eq!(proj.dump(), before, "denials must write nothing");
 
-    // `engram request` is not the operator channel either.
     let request = proj.commit_request(&agent, &[pin("INV-PIN", false)]);
     let bytes = serde_json::to_vec(&request).unwrap();
     let (resp, code) = run_cli(&proj.root, &proj.data, &["request"], Some(&bytes));
     assert_eq!(resp["error"]["code"], "permission_denied", "{resp}");
     assert_eq!(code, i32::from(ErrorCode::PermissionDenied.exit_code()));
 
-    // Touch of a pin and every unpinned write stay open to agents.
     proj.clock.0.fetch_add(60, Ordering::SeqCst);
     proj.commit_ok(&mut agent, &[on("touch", "INV-PIN")]);
     assert!(proj.is_pinned("INV-PIN"), "touch keeps the pin");
@@ -286,7 +284,6 @@ fn v16_owner_pin_policy_blocks_agent_pins() {
     proj.commit_ok(&mut agent, &[on("archive", "DEC-FREE")]);
     proj.commit_ok(&mut agent, &[on("restore", "DEC-FREE")]);
 
-    // The operator channel changes the pinned set.
     let mut owner = proj.owner();
     proj.commit_ok(&mut owner, &[pin("DEC-NEW", true), put("INV-NEW", true)]);
     assert!(proj.is_pinned("DEC-NEW") && proj.is_pinned("INV-NEW"));
@@ -326,13 +323,11 @@ fn v16_memory_pin_changes_only_pinned_and_last_touch() {
         );
     }
 
-    // Repeating a pin within the same second lands on the same revision.
     proj.commit_ok(&mut agent, &[pin("DEC-RICH", true)]);
     let pinned = proj.current("DEC-RICH").unwrap().rev;
     proj.commit_ok(&mut agent, &[pin("DEC-RICH", true)]);
     assert_eq!(proj.current("DEC-RICH").unwrap().rev, pinned);
 
-    // A pin sees earlier changes of its own commit.
     proj.commit_ok(&mut agent, &[put("INV-SAME", false), pin("INV-SAME", true)]);
     assert!(proj.is_pinned("INV-SAME"));
 }
@@ -344,7 +339,6 @@ fn v16_memory_pin_rejects_missing_archived_draft_and_over_limit() {
     let mut draft = put("DEC-DRAFT", false);
     draft["draft"] = json!(true);
     let mut big = put("DEC-BIG", false);
-    // Inside the 4,096-byte text limit, far over the 1,536-token pin admission limit.
     big["text"] = json!("x!y@".repeat(1000));
     proj.commit_ok(&mut agent, &[draft, big, put("DEC-OLD", false)]);
     proj.commit_ok(&mut agent, &[on("archive", "DEC-OLD")]);
@@ -358,7 +352,6 @@ fn v16_memory_pin_rejects_missing_archived_draft_and_over_limit() {
         let result = proj.commit(&mut agent, &[pin("DEC-DRAFT", pinned)]);
         assert_error(result, "invalid_input", "drafts cannot be pinned");
     }
-    // The pin revision is already written when admission fails: the transaction takes it back.
     let (resp, code) = proj.commit(&mut agent, &[pin("DEC-BIG", true)]);
     assert_ne!(code, 0, "{resp}");
     assert_eq!(resp["error"]["code"], "pin_limit", "{resp}");
@@ -390,7 +383,6 @@ fn v16_owner_pin_policy_rollback_compares_pin_content() {
     proj.set_pin_policy("owner");
     let pinned_once = agent.head_hash().unwrap();
 
-    // Only touches and unpinned changes since the target: the pins are the same.
     proj.clock.0.fetch_add(60, Ordering::SeqCst);
     proj.commit_ok(
         &mut agent,
@@ -399,7 +391,6 @@ fn v16_owner_pin_policy_rollback_compares_pin_content() {
     let (resp, code) = proj.rollback(&mut agent, &pinned_once);
     assert_eq!(code, 0, "{resp}");
 
-    // The owner rewrites the pinned text: an agent must not bring the old text back.
     let mut reworded = put("INV-PIN", true);
     reworded["text"] = json!("Owner reworded this pin.");
     proj.commit_ok(&mut proj.owner(), &[reworded]);
@@ -414,7 +405,6 @@ fn v16_owner_pin_policy_rollback_compares_pin_content() {
 #[test]
 fn v16_pin_policy_is_read_inside_the_write_and_fails_closed() {
     let proj = Project::init();
-    // A long-lived session opened and read HEAD while pins were still open.
     let mut agent = proj.agent();
     proj.commit_ok(&mut agent, &[put("INV-PIN", true)]);
     let stale = proj.commit_request(&agent, &[pin("INV-PIN", false)]);
@@ -452,7 +442,6 @@ fn v16_pin_receipts_replay_and_denials_leave_no_receipt() {
     let unpin = proj.commit_request(&agent, &[pin("INV-PIN", false)]);
     proj.set_pin_policy("owner");
 
-    // A receipt from before the policy replays unchanged and writes nothing.
     let before = proj.dump();
     let (replay, code) = dispatch(&mut agent, &committed);
     assert_eq!(code, 0, "{replay}");
@@ -460,7 +449,6 @@ fn v16_pin_receipts_replay_and_denials_leave_no_receipt() {
     assert_denied(dispatch(&mut agent, &unpin), "unpin");
     assert_eq!(proj.dump(), before);
 
-    // The denial consumed no requestId: the same request commits once the owner opens pins.
     proj.set_pin_policy("open");
     let (resp, code) = dispatch(&mut agent, &unpin);
     assert_eq!(code, 0, "{resp}");
@@ -479,7 +467,6 @@ fn v16_pin_write_fault_rolls_back_and_reopen_keeps_the_channel() {
     proj.set_pin_policy("owner");
     let mut owner = proj.owner();
 
-    // Fail after the pin revision and buckets are written, before the snapshot lands.
     proj.sql()
         .execute_batch(
             "CREATE TRIGGER aw3a_fault BEFORE INSERT ON snapshots
@@ -498,7 +485,6 @@ fn v16_pin_write_fault_rolls_back_and_reopen_keeps_the_channel() {
     assert_eq!(proj.dump(), before, "a failed write must leave no residue");
     proj.sql().execute_batch("DROP TRIGGER aw3a_fault").unwrap();
 
-    // Both dispatchers reopened the ledger after the I/O error; each keeps its own channel.
     assert_denied(proj.commit(&mut agent, &[pin("INV-PIN", false)]), "agent");
     proj.commit_ok(&mut owner, &[pin("INV-PIN", false)]);
     assert!(!proj.is_pinned("INV-PIN"));
@@ -562,7 +548,6 @@ fn v16_15_ledger_keeps_receipts_and_hashes_under_owner_pins() {
     assert_denied(proj.commit(&mut agent, &[pin("INV-1", false)]), "1.5 pin");
     assert_eq!(proj.dump(), before, "replays and denials change no row");
 
-    // Unpin and re-pin at the original lastTouch: the 1.5 revision and set hashes come back.
     let mut owner = proj.owner();
     proj.clock.0.store(original.last_touch, Ordering::SeqCst);
     proj.commit_ok(&mut owner, &[pin("INV-1", false)]);
@@ -575,7 +560,6 @@ fn v16_15_ledger_keeps_receipts_and_hashes_under_owner_pins() {
     let head = load_head_snapshot_tx(&proj.sql()).unwrap();
     assert_eq!(head.active_memory_set, sealed.active_memory_set);
 
-    // Every stored revision still re-hashes to its key, old receipts still replay, check passes.
     let conn = proj.sql();
     let revs: Vec<Vec<u8>> = conn
         .prepare("SELECT rev FROM memory_rev")

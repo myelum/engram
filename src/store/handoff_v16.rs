@@ -219,7 +219,6 @@ impl LedgerStore {
         clock_fn: &dyn Fn() -> i64,
         budget: EffectiveBudget,
     ) -> Result<String, DomainError> {
-        // Wire validation guarantees `^[0-9]{1,20}$`; ids beyond i64 cannot exist in the ledger.
         let handoff_id = args
             .id
             .parse::<i64>()
@@ -392,18 +391,15 @@ mod tests {
             plan_auto_save_tx(&conn, &args, 2).unwrap(),
             AutoSavePlan::Supersede(7)
         ));
-        // Epoch scoping: epoch 1 only sees its own open auto (row 1), never row 7.
         assert!(matches!(
             plan_auto_save_tx(&conn, &args, 1).unwrap(),
             AutoSavePlan::Supersede(1)
         ));
-        // Other session never matches; rich and resolved rows are excluded by the query.
         let other = plan_args(Some("S1"), Some("feat/a"), Some("sess-9"));
         assert!(matches!(
             plan_auto_save_tx(&conn, &other, 2).unwrap(),
             AutoSavePlan::NoRule
         ));
-        // NULL = NULL: unscoped args match the unscoped open auto.
         let mut unscoped = plan_args(None, None, None);
         unscoped.git_head = Some("g".to_owned());
         assert!(matches!(
@@ -437,7 +433,6 @@ mod tests {
             plan_auto_save_tx(&conn, &args, 2).unwrap(),
             AutoSavePlan::Supersede(7)
         ));
-        // NULL head and empty touched set compare equal.
         let unscoped = plan_args(None, None, None);
         assert!(matches!(
             plan_auto_save_tx(&conn, &unscoped, 2).unwrap(),
@@ -471,7 +466,6 @@ mod tests {
     #[test]
     fn auto_explicit_target_rich_is_rejected() {
         let conn = plan_fixture();
-        // Row 2 is rich, row 7 is auto.
         let err = ensure_auto_target_not_rich_tx(&conn, Some(2)).unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidInput);
         assert_eq!(
@@ -480,7 +474,6 @@ mod tests {
         );
         assert!(ensure_auto_target_not_rich_tx(&conn, Some(7)).is_ok());
         assert!(ensure_auto_target_not_rich_tx(&conn, None).is_ok());
-        // Unknown ids fall through to the link check (not_found), not this guard.
         assert!(ensure_auto_target_not_rich_tx(&conn, Some(999)).is_ok());
     }
 }

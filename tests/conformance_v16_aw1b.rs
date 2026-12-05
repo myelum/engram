@@ -159,7 +159,6 @@ fn v16_remember_accepts_8_evidence_pointers_and_rejects_9() {
     assert_eq!(item["extraEvidence"].as_array().unwrap().len(), 7, "{item}");
 
     let head = proj.head();
-    // The cap is checked first: the missing ninth file is never read.
     let mut nine = vec!["src/a.rs:1-1"; 8];
     nine.push("src/missing.rs:1-1");
     let (value, code) = proj.remember("finding", "F-NINE", &nine);

@@ -541,7 +541,6 @@ mod tests {
         let blob = "sha1:0123456789abcdef0123456789abcdef01234567";
         let span = valid_sha256();
 
-        // Valid: no span, lines only, and lines + spanHash at bounds.
         assert!(validate_evidence_span(None, None, None).is_ok());
         assert!(validate_evidence_span(Some(1), Some(1_000_000), None).is_ok());
         assert!(validate_evidence_span(Some(10), Some(10), Some(&span)).is_ok());
@@ -550,7 +549,6 @@ mod tests {
         );
         assert!(commit_with_evidence(&ok_ev).is_ok());
 
-        // Rule 1: one line without the other.
         let only_first = format!(r#"{{"path":"src/lib.rs","blob":"{blob}","firstLine":1}}"#);
         assert_eq!(
             commit_with_evidence(&only_first).unwrap_err().code,
@@ -562,7 +560,6 @@ mod tests {
             ErrorCode::InvalidInput
         );
 
-        // Rule 2: first == 0 or first > last.
         let zero_first =
             format!(r#"{{"path":"src/lib.rs","blob":"{blob}","firstLine":0,"lastLine":5}}"#);
         assert_eq!(
@@ -576,7 +573,6 @@ mod tests {
             ErrorCode::InvalidInput
         );
 
-        // Rule 3: last > 1_000_000.
         let too_large =
             format!(r#"{{"path":"src/lib.rs","blob":"{blob}","firstLine":1,"lastLine":1000001}}"#);
         assert_eq!(
@@ -584,7 +580,6 @@ mod tests {
             ErrorCode::InvalidInput
         );
 
-        // Rule 4: spanHash without lines.
         let hash_no_lines =
             format!(r#"{{"path":"src/lib.rs","blob":"{blob}","spanHash":"{span}"}}"#);
         assert_eq!(
@@ -592,7 +587,6 @@ mod tests {
             ErrorCode::InvalidInput
         );
 
-        // Rule 5: spanHash not 64 lowercase hex (short, uppercase, non-hex).
         for bad_hash in ["abcd", &"A".repeat(64), &"g".repeat(64)] {
             let bad_ev = format!(
                 r#"{{"path":"src/lib.rs","blob":"{blob}","firstLine":1,"lastLine":2,"spanHash":"{bad_hash}"}}"#
@@ -603,7 +597,6 @@ mod tests {
             );
         }
 
-        // Unknown fields stay denied.
         let unknown = format!(r#"{{"path":"src/lib.rs","blob":"{blob}","extra":1}}"#);
         assert!(serde_json::from_str::<EvidenceRef>(&unknown).is_err());
     }
@@ -648,7 +641,6 @@ mod tests {
         assert_eq!(parsed["data"]["hot"][0]["kind"], "dead_end");
         assert_eq!(parsed["data"]["hot"][0]["heat"], 800);
 
-        // Once cooled below BOOT_MIN_HEAT, unpinned dead_end drops out like any ordinary memory.
         let cooled = pack_boot_envelope(crate::core::boot::BootPackInput {
             snapshot: "0".repeat(64),
             as_of_secs: now + 100 * 86_400,

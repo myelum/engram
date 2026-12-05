@@ -98,7 +98,6 @@ fn v16_recall_graph_and_body() {
     );
     assert!(item.get("bodyTruncated").is_none(), "{item}");
     assert!(item.get("bodyRedacted").is_none(), "{item}");
-    // Callers are all verified call rows (test callers included); tests highlight the subset.
     assert_eq!(
         item["graph"]["callers"],
         json!([
@@ -122,7 +121,6 @@ fn v16_recall_graph_and_body() {
     );
     assert!(data["skipped"].get("graphCapped").is_none(), "{data}");
 
-    // Path-scoped recall enriches from the same verified index.
     let data = recall(
         &mut app,
         json!({ "query": "compute_size", "path": "src/widget.rs", "graph": true, "body": true }),
@@ -138,7 +136,6 @@ fn v16_recall_graph_and_body() {
         json!("test_compute_size")
     );
 
-    // Each field is independently opt-in.
     let data = recall(&mut app, json!({ "query": "compute_size", "graph": true }));
     let item = sole_item(&data);
     assert!(item.get("body").is_none(), "{item}");
@@ -148,7 +145,6 @@ fn v16_recall_graph_and_body() {
     assert!(item.get("graph").is_none(), "{item}");
     assert!(item["body"].is_string(), "{item}");
 
-    // Default recall keeps the 1.5 item shape: no new keys at all.
     let data = recall(&mut app, json!({ "query": "compute_size" }));
     let item = sole_item(&data);
     for key in ["graph", "body", "bodyTruncated", "bodyRedacted"] {
@@ -166,7 +162,6 @@ fn v16_recall_relaxed_page_enriches() {
         ("src/widget.rs", WIDGET),
         ("tests/widget_test.rs", WIDGET_TEST),
     ]);
-    // Stop-word query misses the literal tier; the labeled relaxed retry still enriches.
     let data = recall(
         &mut app,
         json!({ "query": "compute the size", "graph": true, "body": true }),
@@ -224,8 +219,6 @@ fn v16_recall_page_structured_matches_wire() {
 
 #[test]
 fn v16_recall_enrichment_bounded_by_limit() {
-    // 30 same-file matches, limit=1: only limit+1 pairs may be enriched. After drift each
-    // enriched hit drops 5 stale sibling rows, so graphCapped must stay at 2*5, not 30*5.
     let mut src = String::new();
     for i in 0..30 {
         src.push_str(&format!("pub fn stage_{i:02}() {{}}\n"));
@@ -248,8 +241,6 @@ fn v16_recall_enrichment_bounded_by_limit() {
 
 #[test]
 fn v16_recall_graph_shares_recall_validation_budget() {
-    // 16 hit files exhaust recall's MAX_FILE_VALIDATIONS_PER_PAGE; the caller lives in a 17th
-    // file, so the shared budget must drop it into graphCapped instead of hashing a 17th file.
     let mut files: Vec<(String, String)> = (0..16)
         .map(|i| {
             (
@@ -285,8 +276,6 @@ fn v16_recall_graph_shares_recall_validation_budget() {
 #[test]
 fn v16_recall_graph_omitted_while_cache_busy() {
     let (_tmp, paths, mut app) = setup(&[("src/widget.rs", WIDGET)]);
-    // An index writer holds the exclusive cache lock: path recall still parses live, but the
-    // graph must be omitted (not silently empty) and the busy cache counted.
     let lock_path = paths.cache_db.parent().unwrap().join("cache.lock");
     let holder = std::fs::OpenOptions::new()
         .read(true)
@@ -310,8 +299,6 @@ fn v16_recall_graph_omitted_while_cache_busy() {
 
 #[test]
 fn v16_recall_test_callers_found_beyond_caller_cap() {
-    // 20 src/ callers sort before tests/ and fill the 16-row caller fetch; the test caller
-    // must still be collected through its own query.
     let mut files: Vec<(String, String)> = (0..20)
         .map(|i| {
             (
@@ -350,8 +337,6 @@ fn v16_recall_test_callers_found_beyond_caller_cap() {
 
 #[test]
 fn v16_recall_test_path_filename_patterns_via_sql() {
-    // The SQL test-path prefilter must escape LIKE underscores: `*_test.*` and `test_*.py`
-    // file names (not just `tests/` directories) reach the tests list.
     let (_tmp, _paths, mut app) = setup(&[
         ("src/target.rs", "pub fn target_fn() {}\n"),
         (
@@ -422,7 +407,6 @@ fn v16_recall_graph_drops_unvalidated_callers() {
     let caller = "pub fn call_it() {\n    shared_target();\n}\n";
     let (_tmp, paths, mut app) = setup(&[("src/target.rs", target), ("src/caller.rs", caller)]);
 
-    // Fresh index: the caller verifies and shows up.
     let data = recall(&mut app, json!({ "query": "shared_target", "graph": true }));
     let item = sole_item(&data);
     assert_eq!(
@@ -431,8 +415,6 @@ fn v16_recall_graph_drops_unvalidated_callers() {
         "{item}"
     );
 
-    // Change the caller file without reindexing; read-only caps forbid refresh, so the stale
-    // caller row fails live verification and is dropped into skipped.graphCapped.
     fs::write(
         paths.root_path.join("src/caller.rs"),
         format!("{caller}// drifted\n"),
@@ -446,7 +428,6 @@ fn v16_recall_graph_drops_unvalidated_callers() {
     assert_eq!(data["skipped"]["graphCapped"], json!(1), "{data}");
     assert_eq!(data["coverage"], json!("partial"), "{data}");
 
-    // Without `graph` the stale caller is never examined: no graphCapped counter.
     let data = recall(&mut ro, json!({ "query": "shared_target" }));
     assert!(data["skipped"].get("graphCapped").is_none(), "{data}");
 }

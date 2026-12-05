@@ -9,7 +9,6 @@
     reason = "integration test helpers may panic on failure"
 )]
 
-// OP3's shared fixture also carries lease helpers this slice does not exercise.
 #[expect(
     dead_code,
     reason = "shared OP3 fixture: release/reclaim_hint/assert_lease_lost are unused here"
@@ -47,7 +46,6 @@ fn v16_invalid_transition_details_for_claims() {
     let (_tmp, mut app, _clock, head) = setup(t0);
     let run = "bbbb0000-0000-4000-8000-000000000001";
 
-    // Epic target: kind fact, nothing allowed.
     let (body, rc) = claim(
         &mut app,
         "E1",
@@ -64,7 +62,6 @@ fn v16_invalid_transition_details_for_claims() {
         None,
     );
 
-    // Done story: status fact plus the reopen hint.
     let (c1, rc1) = commit(
         &mut app,
         &head,
@@ -96,7 +93,6 @@ fn v16_invalid_transition_details_for_claims() {
         Some("reopen the story to todo first"),
     );
 
-    // Blocked story: prerequisites fact plus the ticket-show hint naming the story.
     let head2 = c2["data"]["snapshot"].as_str().unwrap().to_owned();
     let (c3, rc3) = commit(
         &mut app,
@@ -137,7 +133,6 @@ fn v16_invalid_transition_details_for_beat_sequences() {
     assert_eq!(rc, 0, "{c}");
     let fence = c["data"]["claimId"].as_str().unwrap().to_owned();
 
-    // Advance to beatSeq=1, then skip to 3: names the current sequence and both targets.
     let (b1, rc1) = beat(&mut app, "S42", &fence, run, 1);
     assert_eq!(rc1, 0, "{b1}");
     let (body, rc) = beat(&mut app, "S42", &fence, run, 3);
@@ -150,7 +145,6 @@ fn v16_invalid_transition_details_for_beat_sequences() {
         None,
     );
 
-    // Backward sequence hits the same rule with the newer current state.
     let (b2, rc2) = beat(&mut app, "S42", &fence, run, 2);
     assert_eq!(rc2, 0, "{b2}");
     let (body, rc) = beat(&mut app, "S42", &fence, run, 1);
@@ -187,7 +181,6 @@ fn v16_invalid_transition_details_for_archived_memory_put() {
     assert_eq!(rc2, 0, "{c2}");
     let head2 = c2["data"]["snapshot"].as_str().unwrap().to_owned();
 
-    // Put onto an archived id: archived fact, restore is the only allowed change.
     let (body, rc) = commit(
         &mut app,
         &head2,
@@ -203,7 +196,6 @@ fn v16_invalid_transition_details_for_archived_memory_put() {
         None,
     );
 
-    // The allowed target is real: restore then put succeeds.
     let (c3, rc3) = commit(
         &mut app,
         &head2,

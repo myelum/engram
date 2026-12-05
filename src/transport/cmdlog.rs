@@ -136,7 +136,6 @@ fn begin(op: &'static str, root: Option<&Path>) {
             root: root.map(Path::to_path_buf),
             started: Instant::now(),
             bytes: 0,
-            // Stays not-ok when nothing reaches stdout.
             response: Response::default(),
         });
     }

@@ -237,14 +237,12 @@ fn v16_capture_creates_drafts_and_skips_existing() {
         );
     }
 
-    // Same requestId replays the stored receipt byte for byte, even after new Git history.
     repo.write("later.txt", "later\n");
     let c4 = repo.commit("chore: later");
     let (_, replay_raw) = run(&mut app, &first_req);
     assert_eq!(replay_raw, first_raw);
     assert_eq!(app.head_hash().unwrap(), head1);
 
-    // A new request only creates what is missing and lists the rest.
     let second = capture(&mut app, 2, json!({ "commits": 4, "test": test }));
     assert_eq!(ids(&second, "created"), [format!("CAP-{c4}"), cap1.clone()]);
     assert_eq!(
@@ -252,7 +250,6 @@ fn v16_capture_creates_drafts_and_skips_existing() {
         [cap3.clone(), cap2.clone(), capt.clone()]
     );
 
-    // Nothing new: no snapshot, and the no-op receipt replays too.
     let head2 = app.head_hash().unwrap();
     let noop_req = capture_req(3, json!({ "commits": 4 }));
     let (noop, noop_raw) = run(&mut app, &noop_req);
@@ -262,7 +259,6 @@ fn v16_capture_creates_drafts_and_skips_existing() {
     assert_eq!(app.head_hash().unwrap(), head2);
     assert_eq!(run(&mut app, &noop_req).1, noop_raw);
 
-    // Archived ids still count as existing: a capture never revives them.
     let archive = json!({ "v": 1, "op": "commit", "args": {
         "expectHead": head2, "requestId": request_id(90), "message": "archive",
         "changes": [{ "type": "memory.archive", "id": cap1 }]
@@ -272,7 +268,6 @@ fn v16_capture_creates_drafts_and_skips_existing() {
     assert!(after.get("created").is_none(), "{after}");
     assert!(ids(&after, "existing").contains(&cap1), "{after}");
 
-    // One requestId never names two payloads.
     let (mismatch, _) = run(&mut app, &capture_req(1, json!({ "commits": 1 })));
     assert_eq!(
         mismatch["error"]["code"], "idempotency_mismatch",
@@ -326,7 +321,6 @@ fn v16_capture_is_all_or_nothing_and_retries_with_the_same_request_id() {
     let mut app = repo.open(Capabilities::full());
     let head0 = app.head_hash().unwrap();
     let req = capture_req(1, json!({ "commits": 3 }));
-    // Fail the very last statement: the snapshot is already written inside the transaction.
     repo.db()
         .execute_batch(
             "CREATE TRIGGER block_capture BEFORE INSERT ON requests WHEN NEW.op = 'capture'
@@ -348,7 +342,6 @@ fn v16_capture_is_all_or_nothing_and_retries_with_the_same_request_id() {
     let (retried, raw) = run(&mut app, &req);
     assert_eq!(ids(&retried["data"], "created").len(), 3, "{retried}");
     drop(app);
-    // The ledger passes its open-time checks and replays the receipt after a restart.
     let mut app = repo.open(Capabilities::full());
     assert_eq!(run(&mut app, &req).1, raw);
 }
@@ -405,7 +398,6 @@ fn v16_capture_keeps_a_test_draft_whose_file_is_gone() {
     capture(&mut app, 1, json!({ "test": test }));
     fs::remove_file(repo.root.join("src/parser.rs")).unwrap();
 
-    // The id ignores the outcome: the first recorded one stays.
     test["outcome"] = json!("pass");
     let again = capture(&mut app, 2, json!({ "test": test }));
     assert_eq!(ids(&again, "existing"), std::slice::from_ref(&capt));
@@ -513,7 +505,6 @@ fn v16_capture_identical_drafts_report_only_the_stored_one() {
     let (env, raw) = run(&mut app, &req);
     let newest = format!("CAP-{}", commits[2]);
     assert_eq!(ids(&env["data"], "created"), [newest], "{env}");
-    // Both older drafts landed on a memory of this same capture: nothing to add.
     assert!(env["data"].get("existing").is_none(), "{env}");
     assert_never_stored(&repo, &format!("CAP-{}", commits[1]));
     assert_never_stored(&repo, &format!("CAP-{}", commits[0]));
@@ -532,7 +523,6 @@ fn v16_capture_that_deduplicates_every_draft_lists_each_target_once() {
     let (env, raw) = run(&mut app, &req);
     assert!(env["data"].get("created").is_none(), "{env}");
     assert_eq!(ids(&env["data"], "existing"), ["F-STORED"], "{env}");
-    // The commit path still appends one snapshot, which touches the target.
     let head = app.head_hash().unwrap();
     assert_ne!(head, before);
     assert_eq!(env["data"]["head"], head.as_str());
@@ -548,7 +538,6 @@ fn v16_capture_never_repeats_a_target_that_is_also_a_recorded_draft() {
     capture(&mut app, 1, json!({ "commits": 1 }));
     bump(&repo, "2\n");
 
-    // The new draft lands on the older one, which the capture also finds recorded.
     let data = capture(&mut app, 2, json!({ "commits": 2 }));
     assert!(data.get("created").is_none(), "{data}");
     assert_eq!(ids(&data, "existing"), [format!("CAP-{}", commits[0])]);
@@ -639,7 +628,6 @@ fn v16_capture_refuses_a_tree_over_the_size_cap() {
     repo.write("a.txt", "a\n");
     let base = repo.commit("base");
     let blob = repo.git(&["rev-parse", "HEAD:a.txt"]);
-    // 4,097 entries of exactly 1 KiB each: just over 4 MiB, far under the entry bound.
     let listing: String = (0..4097)
         .map(|n| format!("100644 blob {blob}\t{n:0>996}\n"))
         .collect();
@@ -651,7 +639,6 @@ fn v16_capture_refuses_a_tree_over_the_size_cap() {
         id[..12].to_owned()
     };
     let big_root = commit_tree(&big, "big root");
-    // Its own tree is the small index tree; only its parent's tree is oversized.
     let child = repo.commit("child of big root");
     let big_subtree = commit_tree(&nested, "big subtree");
 

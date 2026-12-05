@@ -153,11 +153,9 @@ fn v16_review_lists_drafts_and_nominations() {
     let proj = Project::init(&[("src/a.rs", FILE_A), ("src/b.rs", FILE_B)]);
     let mut app = proj.app();
 
-    // A bare draft, a draft used twice, and a draft whose evidence all still matches.
     let mut ev = draft("DEC-EV");
     ev["evidence"] = evidence("src/a.rs", FILE_A.as_bytes());
     ev["extraEvidence"] = json!([evidence("src/b.rs", FILE_B.as_bytes())]);
-    // Changed evidence (blob mismatch) and a mix of matching + changed stay un-nominated.
     let mut changed = draft("DEC-CHANGED");
     changed["evidence"] = evidence("src/a.rs", FILE_B.as_bytes());
     let mut mixed = draft("DEC-MIXED");
@@ -200,7 +198,6 @@ fn v16_review_lists_drafts_and_nominations() {
         reason(&data, "nominated", "DEC-EV").contains("evidence"),
         "{data}"
     );
-    // A non-draft never appears in drafts or nominations; empty sections are omitted.
     assert!(!ids(&data, "drafts").contains(&"DEC-LIVE".to_owned()));
     assert!(data.get("expired").is_none(), "{data}");
 }
@@ -221,7 +218,6 @@ fn v16_review_lists_expiry_dispute_and_contradiction() {
     proj.commit(&mut app, &[expiring, brief, disputed, put("DEC-CONTRA")]);
     proj.commit(&mut app, &[outcome("DEC-CONTRA", "contradicted")]);
 
-    // DEC-BRIEF expires once the clock passes it; DEC-EXP stays within the 3-day window.
     proj.advance(3_600);
     let data = proj.review(&mut app, None);
     assert_eq!(ids(&data, "expiring"), ["DEC-EXP"], "{data}");
@@ -246,7 +242,6 @@ fn v16_review_respects_limit_and_preview_cap() {
         d["text"] = json!(long);
         changes.push(d);
     }
-    // A titled draft: the preview drops the leading title line.
     let mut titled = draft("DEC-TITLE");
     titled["title"] = json!("The title");
     titled["text"] = json!("The title\nBody stays.");
@@ -277,7 +272,6 @@ fn v16_review_empty_ledger_and_read_only() {
     let data = proj.review(&mut app, None);
     assert!(data.as_object().unwrap().is_empty(), "{data}");
 
-    // review is a read: it works under read-only capabilities too.
     let mut ro = AppDispatcher::open(
         proj.paths.clone(),
         Capabilities::read_only(),
@@ -302,7 +296,6 @@ fn v16_review_stops_probing_when_nominated_full() {
     proj.commit(&mut app, &changes);
     drop(app);
 
-    // A counting probe: with limit 2 only enough drafts to fill `nominated` may be probed.
     let mut ledger = LedgerStore::open(proj.paths.clone()).unwrap();
     let mut probes = 0usize;
     let data = ledger

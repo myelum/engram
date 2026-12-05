@@ -158,8 +158,6 @@ fn assert_invalid(result: &(Value, i32)) -> String {
 fn v16_remember_outcome_anchor_predicate_session() {
     let proj = Project::init(&[("src/uniq.rs", UNIQ), ("src/extra.rs", EXTRA)]);
 
-    // The anchor is the primary evidence with a span; --evidence becomes extra; session and
-    // predicate are stored on the invariant.
     proj.ok(&[
         "remember",
         "--kind",
@@ -204,7 +202,6 @@ fn v16_remember_outcome_anchor_predicate_session() {
     assert_eq!(m.extra_evidence.len(), 1, "--evidence must become extra");
     assert_eq!(m.extra_evidence[0].path, "src/extra.rs");
 
-    // Explicit outcomes steer the same memory without content flags.
     proj.ok(&["remember", "--outcome", "used", "--id", "INV-RM1"]);
     proj.ok(&["remember", "--outcome", "ignored", "--id", "INV-RM1"]);
     let m = proj.current("INV-RM1");
@@ -235,10 +232,8 @@ fn v16_remember_session_flag_and_env() {
         session_of("F-FLAG", &["--session", "flag-sess"], "env-sess").as_deref(),
         Some("flag-sess")
     );
-    // An exported but empty variable means "no session", not an error.
     assert_eq!(session_of("F-EMPTY", &[], ""), None);
 
-    // A bad value fails the write instead of silently dropping the session (and its cap).
     assert_invalid(&proj.put("F-BAD", &[], &[("ENGRAM_SESSION", "bad session!")]));
     assert!(proj.find("F-BAD").is_none());
 }
@@ -253,7 +248,6 @@ fn v16_remember_outcome_needs_id_and_rejects_put_flags() {
     let (value, code) = proj.cli(&["remember", "--outcome", "used"], &[]);
     assert_ne!(code, 0, "{value}");
 
-    // A put-only flag, `--session` included, is refused, never dropped in silence.
     for flags in [
         &["--kind", "finding"][..],
         &["--title", "T"],
@@ -274,7 +268,6 @@ fn v16_remember_outcome_needs_id_and_rejects_put_flags() {
     }
     assert_eq!(proj.current("F-OUT").outcomes.used, 0);
 
-    // An exported session must not get in the way of an outcome.
     let (value, code) = proj.cli(&outcome, &[("ENGRAM_SESSION", "env-sess")]);
     assert_eq!(code, 0, "{value}");
     assert_eq!(proj.current("F-OUT").outcomes.used, 1);
@@ -285,17 +278,14 @@ fn v16_remember_anchor_ambiguous_missing_and_line_selection() {
     let proj = Project::init(&[("src/dup.rs", DUP), ("src/uniq.rs", UNIQ)]);
     let anchor = |id: &str, spec: &str| proj.put(id, &["--anchor", spec], &[]);
 
-    // Several same-name spans without @LINE: invalid_input listing their first lines.
     let msg = assert_invalid(&anchor("F-AMB", "src/dup.rs#dup"));
     assert!(msg.contains("1, 2"), "must list candidate lines: {msg}");
 
-    // @LINE selects the span containing that line.
     let (value, code) = anchor("F-LINE", "src/dup.rs#dup@2");
     assert_eq!(code, 0, "{value}");
     let ev = proj.current("F-LINE").evidence.unwrap();
     assert_eq!((ev.first_line, ev.last_line), (Some(2), Some(2)));
 
-    // No same-name declaration: not_found.
     assert_error(
         &anchor("F-NONE", "src/uniq.rs#absent"),
         ErrorCode::NotFound,
@@ -354,7 +344,6 @@ fn v16_remember_predicate_forms() {
         )
     };
 
-    // The literal keeps every `=` after the first one.
     let (value, code) = invariant("INV-LIT", "literal_absent:src/uniq.rs=a=b");
     assert_eq!(code, 0, "{value}");
     let predicate = proj.current("INV-LIT").predicate.unwrap();
@@ -382,7 +371,6 @@ fn v16_remember_pin_hint_only_for_owner_pin_policy() {
     let (value, code) = proj.put("F-OLD", &[], &[]);
     assert_eq!(code, 0, "{value}");
 
-    // Another permission refusal on a `--pin` put must not blame the pin policy.
     proj.set_setting("agentWrites", "provisional");
     let refused = proj.put("F-OLD", &["--pin"], &[]);
     assert_error(&refused, ErrorCode::PermissionDenied, "permission_denied");
@@ -417,7 +405,6 @@ fn v16_span_for_syntax_error_is_not_missing_symbol() {
     )
     .unwrap();
 
-    // Both symbol paths: in-memory parse (read-only) and cache publish.
     for allow_cache_refresh in [false, true] {
         let err = engine
             .span_for("src/bad.rs", "broken", None, allow_cache_refresh, NOW)

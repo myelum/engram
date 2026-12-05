@@ -171,7 +171,7 @@ impl ErrorDetails {
 const MAX_CURRENT_STATE_BYTES: usize = 200;
 const MAX_ALLOWED_ITEMS: usize = 8;
 const MAX_ALLOWED_ITEM_BYTES: usize = 64;
-const MAX_HINT_BYTES: usize = 200;
+pub(crate) const MAX_HINT_BYTES: usize = 200;
 
 /// Truncates detail text to `max_bytes` UTF-8 bytes on a char boundary.
 fn cap_detail_bytes(text: &str, max_bytes: usize) -> String {

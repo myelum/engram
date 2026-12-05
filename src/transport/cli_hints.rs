@@ -298,7 +298,6 @@ mod tests {
         assert!(shaped.len() <= 1024, "{}", shaped.len());
         assert!(shaped.ends_with('…'));
 
-        // A multibyte char straddling the cut must not split; the result stays valid UTF-8.
         let wide = "é".repeat(1024);
         let shaped = shape_parse_text(&wide);
         assert!(shaped.len() <= 1024);
@@ -322,7 +321,6 @@ mod tests {
             let err = Cli::try_parse_from(argv).expect_err("must fail");
             assert_eq!(missing_arg_hint(&err), Some(want), "{argv:?}");
         }
-        // Other failures and other commands carry no missing-argument hint.
         let err = Cli::try_parse_from(["engram", "outline", "--bogus"]).expect_err("must fail");
         assert_eq!(missing_arg_hint(&err), None);
         let err = Cli::try_parse_from(["engram", "inspect"]).expect_err("must fail");
@@ -343,7 +341,6 @@ mod tests {
         );
         assert!(is_ticket_not_found(&ticket));
         assert!(!is_memory_not_found(&ticket));
-        // Other not_found errors (unknown snapshot) never trigger the fallback or hint.
         let snapshot = format_error_envelope(
             &DomainError::new(ErrorCode::NotFound, "snapshot not found"),
             None,
@@ -364,14 +361,12 @@ mod tests {
             body.details.expect("details").hint.as_deref(),
             Some(NO_MEMORY_OR_TICKET_HINT)
         );
-        // A budget too small for the hint drops details instead of overflowing.
         let tight = EffectiveBudget {
             tokens: 128,
             bytes: 128,
         };
         let dropped = with_hint(json.clone(), NO_MEMORY_OR_TICKET_HINT, Some(tight));
         assert!(!dropped.contains("hint"), "{dropped}");
-        // Non-error JSON passes through untouched.
         assert_eq!(
             with_hint("{\"ok\":true}".to_owned(), "h", None),
             "{\"ok\":true}"
@@ -450,7 +445,6 @@ mod tests {
         assert_eq!(hint, Some(BARE_RECALL_HINT));
         assert!(fitted.ends_with('…'), "{fitted}");
         assert!(fits(measure_parse_envelope(&fitted, hint), budget));
-        // A budget too small for skeleton+hint drops the hint but keeps cut clap text.
         let tiny = EffectiveBudget {
             tokens: 128,
             bytes: 150,
@@ -458,7 +452,6 @@ mod tests {
         let (fitted, hint) = fit_parse_message(&message, Some(BARE_RECALL_HINT), tiny);
         assert_eq!(hint, None);
         assert!(fits(measure_parse_envelope(&fitted, None), tiny));
-        // Token-bound budgets shrink the message too.
         let diverse = "lorem ipsum dolor sit amet ".repeat(60);
         let token_bound = EffectiveBudget {
             tokens: 128,

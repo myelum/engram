@@ -218,7 +218,6 @@ mod tests {
 
     #[test]
     fn sha1_blob_matches_canonical_git_hash_object() {
-        // Known git hash-object for "hello\n": ce013625030ba8dba906f756967f9e9ca394464a
         assert_eq!(
             hash_working_blob(BlobHashAlg::Sha1, b"hello\n"),
             "sha1:ce013625030ba8dba906f756967f9e9ca394464a"
@@ -250,7 +249,6 @@ mod tests {
         let canon = fs::canonicalize(&repo).unwrap();
         let info = inspect_git_worktree(&canon);
         assert!(info.git_dir.is_some());
-        // Freshly initialized repo has no `.git/index` yet: fallback returns empty map cleanly.
         assert_eq!(
             read_git_index_hints_for_git(&canon, &info),
             read_git_index_hints(&canon)

@@ -92,13 +92,11 @@ fn refuse_confirmed_changes(conn: &Connection, changes: &[ChangeOp]) -> Result<(
     let active = load_id_set_buckets(conn, active_kind, &head.active_memory_set)?;
     let archived = load_id_set_buckets(conn, archived_kind, &head.archived_memory_set)?;
     for change in changes {
-        // Exhaustive on purpose: a new change type must decide here whether it edits memories.
         let (id, kind, buckets) = match change {
             ChangeOp::MemoryPut { id, .. } | ChangeOp::MemoryArchive { id } => {
                 (id, active_kind, &active)
             }
             ChangeOp::MemoryRestore { id } => (id, archived_kind, &archived),
-            // Touch stays open, pin and outcome keep their own rules, promote has its own gate.
             ChangeOp::MemoryTouch { .. }
             | ChangeOp::MemoryPin { .. }
             | ChangeOp::MemoryOutcomeOp { .. }
@@ -238,7 +236,6 @@ fn enforce_pin_policy(
     let active = load_id_set_buckets(conn, active_kind, &head.active_memory_set)?;
     let archived = load_id_set_buckets(conn, archived_kind, &head.archived_memory_set)?;
     for change in changes {
-        // Exhaustive on purpose: a new change type must decide here whether it moves pins.
         let (id, sets_pin, kind, buckets) = match change {
             ChangeOp::MemoryPut { id, pinned, .. } | ChangeOp::MemoryPin { id, pinned } => {
                 (id, *pinned, active_kind, &active)
@@ -430,7 +427,6 @@ pub fn report_similar(
         ids.extend(holders.into_iter().map(|(other, _)| other));
     }
     ids.remove(id);
-    // A second put of one id replaces its earlier row.
     applied.similar.retain(|row| row.id != id);
     if !ids.is_empty() {
         applied.similar.push(SimilarPut {

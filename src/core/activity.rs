@@ -394,7 +394,6 @@ mod tests {
     #[test]
     fn expiry_beats_heartbeat_replay_and_clock_skew_freezes_takeover() {
         let row = sample_claim(1000, 1090);
-        // Duplicate beat while live -> replay without extend.
         assert_eq!(
             evaluate_heartbeat(
                 Some(&row),
@@ -410,7 +409,6 @@ mod tests {
             .unwrap(),
             HeartbeatDecision::ReplayWithoutExtend { expires_at: 1090 }
         );
-        // Duplicate beat AFTER expiry -> LeaseLost!
         assert_eq!(
             evaluate_heartbeat(
                 Some(&row),
@@ -427,7 +425,6 @@ mod tests {
             .code,
             ErrorCode::LeaseLost
         );
-        // Backward clock jump -> ClockSkew on heartbeat and takeover!
         assert_eq!(
             evaluate_heartbeat(
                 Some(&row),
@@ -450,7 +447,6 @@ mod tests {
                 .code,
             ErrorCode::ClockSkew
         );
-        // Takeover after expiry succeeds with ExpireAndGrant(81).
         assert_eq!(
             evaluate_claim_acquisition(Some(&row), 1091).unwrap(),
             ClaimDecision::ExpireAndGrant {
@@ -497,7 +493,6 @@ mod tests {
                 model_changed: true,
             }
         );
-        // Explicit TTL override supersedes lease_mode.ttl_seconds().
         assert_eq!(
             evaluate_heartbeat(
                 Some(&row),
@@ -557,8 +552,6 @@ mod tests {
         assert_eq!(empty.claims.clean_rate_pct, 100);
         assert_eq!(empty.hints.len(), 2);
 
-        // Exact 15% expiry (3/20) does NOT trigger >15% warning; 4/20 (20%) DOES.
-        // Revocations are NOT counted as explicit clean releases (`clean_rate_pct`).
         let at_15 = compute_status_health(StatusHealthInput {
             active_memories: 5,
             pinned_memories: 2,
@@ -596,7 +589,6 @@ mod tests {
         assert_eq!(over_15.hints.len(), 1);
         assert!(over_15.hints[0].contains("High lease expiry rate"));
 
-        // Revoked-only closure (0 explicit releases, 37 revoked, 13 expired) must report 0% clean.
         let revoked_only = compute_status_health(StatusHealthInput {
             active_memories: 14,
             pinned_memories: 8,
@@ -623,7 +615,6 @@ mod tests {
 
     #[test]
     fn status_health_rounding_and_pin_budget_hint_threshold() {
-        // Rounding check: 2/3 -> 67, 1/3 -> 33, 7/8 -> 88.
         let r23 = compute_status_health(StatusHealthInput {
             active_memories: 5,
             pinned_memories: 0,

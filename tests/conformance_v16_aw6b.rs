@@ -126,7 +126,6 @@ fn v16_outcomes_scale_heat() {
     ]));
     assert_eq!(proj.boot_heat("DEC-A"), 950, "fresh decision baseline");
 
-    // Two ignored: 950 × 2/4 = 475, in boot and decay alike.
     proj.commit(json!([
         outcome("DEC-A", "ignored"),
         outcome("DEC-A", "ignored")
@@ -141,19 +140,15 @@ fn v16_outcomes_scale_heat() {
         .unwrap();
     assert_eq!(row["heat"], 475, "decay must scale like boot: {row}");
 
-    // One more used: 950 × 3/5 = 570.
     proj.commit(json!([outcome("DEC-A", "used")]));
     assert_eq!(proj.boot_heat("DEC-A"), 570);
 
-    // Integer floor: 950 × 2/3 = 633.33… → 633.
     proj.commit(json!([outcome("DEC-FLOOR", "ignored")]));
     assert_eq!(proj.boot_heat("DEC-FLOOR"), 633);
 
-    // Contradicted alone marks disputed but never scales heat.
     proj.commit(json!([outcome("DEC-CONTRA", "contradicted")]));
     assert_eq!(proj.boot_heat("DEC-CONTRA"), 950);
 
-    // Pins and invariants never scale, however many outcomes they carry.
     proj.commit(json!([
         outcome("INV-PIN", "ignored"),
         outcome("INV-PIN", "ignored"),
@@ -163,7 +158,6 @@ fn v16_outcomes_scale_heat() {
     assert_eq!(proj.boot_heat("INV-PIN"), 1000);
     assert_eq!(proj.boot_heat("INV-PLAIN"), 1000);
 
-    // Resume scales story memories: 800 × 2/3 = 533.33… → 533.
     proj.commit(json!([outcome("FND-STORY", "ignored")]));
     let resume = proj.request("resume", json!({"story": "S1"}));
     let row = resume["memories"]
@@ -174,7 +168,6 @@ fn v16_outcomes_scale_heat() {
         .unwrap_or_else(|| panic!("resume memories must contain FND-STORY: {resume}"));
     assert_eq!(row["heat"], 533, "resume must scale like boot: {row}");
 
-    // Reads never record outcomes: no read above may move the head.
     let head = proj.head();
     proj.request("boot", json!({}));
     proj.request("decay", json!({}));

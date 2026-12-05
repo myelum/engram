@@ -114,7 +114,6 @@ fn v16_recall_relaxed_retry_splits_the_original_spelling_via_cli() {
     let (tmp, app) = setup_indexed(&[("src/cache.rs", "pub fn read_cache() {}\n")]);
     drop(app);
 
-    // The exact spelling stays a literal page.
     let exact = cli_recall(tmp.path(), "read_cache");
     assert_eq!(names(&exact["data"]), ["read_cache"], "{exact}");
     assert!(
@@ -122,7 +121,6 @@ fn v16_recall_relaxed_retry_splits_the_original_spelling_via_cli() {
         "literal hit must not relax: {exact}"
     );
 
-    // Case variants split the original spelling, normalized afterwards; `loadCache` shares cache.
     for (query, relaxed_query) in [
         ("readCache", "readcache read cache"),
         ("ReadCache", "readcache read cache"),
@@ -191,7 +189,6 @@ const CART: &[(&str, &str)] = &[(
 #[test]
 fn v16_recall_relaxed_retry_ors_plain_words() {
     let (_tmp, mut app) = setup_indexed(CART);
-    // Punctuation-only words reach FTS5 as empty phrases and must not break the retry.
     for query in ["discounted subtotal", "discounted -> subtotal"] {
         let data = recall(&mut app, query);
         assert_eq!(data["relaxed"], json!(true), "{query}: {data}");
@@ -211,11 +208,9 @@ fn v16_recall_relaxed_retry_single_word_matches_path_parts() {
     let mut found = names(&data);
     found.sort();
     assert_eq!(found, ["discounted", "subtotal", "total"], "{data}");
-    // An exact name stays a literal page.
     let data = recall(&mut app, "total");
     assert_eq!(names(&data), ["total"], "{data}");
     assert!(data.get("relaxed").is_none(), "{data}");
-    // The task brief calls path-only hits loose.
     let req = json!({"v": 1, "op": "brief", "args": { "task": "cart" }});
     let (brief, rc) = run_json(&mut app, req);
     assert_eq!(rc, 0, "{brief}");
@@ -231,7 +226,6 @@ fn v16_recall_single_word_without_a_hit_stays_literal() {
         assert_eq!(data["items"], json!([]), "{query}: {data}");
         assert!(data.get("relaxed").is_none(), "{query}: {data}");
     }
-    // A stale literal hit is counted once: an unused retry leaves no trace.
     drop(app);
     fs::write(
         tmp.path().join("src-repo/src/cart.rs"),
@@ -249,7 +243,6 @@ fn v16_recall_single_word_without_a_hit_stays_literal() {
 
 #[test]
 fn v16_recall_single_word_keeps_the_literal_cursor() {
-    // More stale literal files than one page checks, plus one fresh path-part match.
     let stale: Vec<String> = (0..20).map(|i| format!("src/f{i:02}.rs")).collect();
     let mut files = vec![("src/widget.rs", "pub fn other() {}\n")];
     files.extend(stale.iter().map(|p| (p.as_str(), "pub fn widget() {}\n")));
@@ -315,7 +308,6 @@ fn v16_recall_relaxed_retry_stale_literal_consistent_across_calls() {
     let orig_mtime = fs::metadata(&rs_path).unwrap().modified().unwrap();
     let orig_blob = hash_working_blob(BlobHashAlg::Sha256, initial.as_bytes());
 
-    // Same-size, same-mtime rename: the cached `alpha_calc` span goes stale without discovery noticing.
     let mutated = initial.replace("alpha_calc", "omega_calc");
     assert_eq!(mutated.len(), initial.len());
     fs::write(&rs_path, &mutated).unwrap();
@@ -401,7 +393,6 @@ const V15_LITERAL_PAGE: &str = "{\"v\":1,\"ok\":true,\"data\":{\"items\":[{\"pat
 #[test]
 fn v16_recall_relaxed_retry_literal_page_byte_equal_to_v15() {
     let (_tmp, mut app) = setup_indexed(FIXTURE);
-    // FR4b: a completed full index clears `indexHint`, so steady-state bytes stay 1.5-equal.
     let (idx, rc) = run_json(
         &mut app,
         json!({ "v": 1, "op": "index", "args": { "all": true } }),

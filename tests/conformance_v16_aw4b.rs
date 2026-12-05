@@ -51,7 +51,6 @@ impl Project {
         );
         LedgerStore::init_or_register_root(&paths, T0).unwrap();
         let clock = Arc::new(TestClock(AtomicI64::new(T0)));
-        // Operator caps: `bootAgentRows` is only writable through the operator channel (D4).
         let app = AppDispatcher::open(paths, Capabilities::operator(), clock.clone()).unwrap();
         Self {
             _tmp: tmp,
@@ -144,7 +143,6 @@ fn expiring_fixture() -> Project {
 fn v16_drafts_and_expired_leave_boot() {
     let mut proj = expiring_fixture();
 
-    // Drafts never enter boot, with or without an expiry, in global, story and epic scope.
     for args in [
         json!({}),
         json!({"story": "S-AW4B"}),
@@ -157,13 +155,11 @@ fn v16_drafts_and_expired_leave_boot() {
         assert!(!ids.contains(&"FND-DRAFT-STORY"), "{data}");
     }
 
-    // One second before the expiry everything unexpired is still there.
     let before = proj.boot_at(EXPIRY - 1);
     assert!(hot_ids(&before).contains(&"FND-EXPIRING"), "{before}");
     assert!(hot_ids(&before).contains(&"INV-EXPIRING"), "{before}");
     assert_eq!(before["scopedOmitted"], 1, "{before}");
 
-    // `expiresAt <= asOf` leaves boot; an expired scoped pin is not counted as scoped-omitted.
     for as_of in [EXPIRY, EXPIRY + 1] {
         let data = proj.boot_at(as_of);
         assert_eq!(hot_ids(&data), ["FND-LIVE"], "asOf={as_of}: {data}");
@@ -171,7 +167,6 @@ fn v16_drafts_and_expired_leave_boot() {
         assert!(data.get("agentRowsOmitted").is_none(), "{data}");
     }
 
-    // Expiry follows `asOf`, not the clock: a historic read stays byte-reproducible.
     proj.clock.0.store(EXPIRY + 600, Ordering::SeqCst);
     let snapshot = before["snapshot"].as_str().unwrap();
     let historic = proj.boot(json!({
@@ -220,7 +215,6 @@ fn agent_rows_fixture() -> Project {
 fn v16_boot_agent_rows_caps_unpinned_agent_rows_in_rank_order() {
     let mut proj = agent_rows_fixture();
 
-    // Default 0 means no cap and no new field (1.5 bytes).
     let uncapped = proj.boot(json!({}));
     assert_eq!(
         hot_ids(&uncapped),
@@ -229,7 +223,6 @@ fn v16_boot_agent_rows_caps_unpinned_agent_rows_in_rank_order() {
     );
     assert!(uncapped.get("agentRowsOmitted").is_none(), "{uncapped}");
 
-    // Cap 1 keeps the hottest agent row; pins and owner rows never count against it.
     proj.set_boot_agent_rows(1);
     let env = proj.run("boot", json!({}));
     assert_eq!(
@@ -240,7 +233,6 @@ fn v16_boot_agent_rows_caps_unpinned_agent_rows_in_rank_order() {
     assert_eq!(env["data"]["agentRowsOmitted"], 2, "{env}");
     assert_eq!(env["truncated"], false, "a cap is not truncation: {env}");
 
-    // Limit boundaries around the three eligible agent rows (the draft is not one of them).
     proj.set_boot_agent_rows(2);
     assert_eq!(proj.boot(json!({}))["agentRowsOmitted"], 1);
     for cap in [3, 4] {
@@ -267,8 +259,6 @@ fn v16_boot_agent_rows_spares_demoted_scoped_pins() {
     ]));
     proj.set_boot_agent_rows(1);
 
-    // Story rows rank before global ones, so the story row wins the single agent slot. The
-    // demoted scoped pin is still a pin: it neither uses the slot nor is cut by the cap.
     let data = proj.boot(json!({"story": "S-AW4B"}));
     assert_eq!(hot_ids(&data), ["DEC-SCOPED", "FND-STORY"], "{data}");
     assert_eq!(data["agentRowsOmitted"], 1, "{data}");
@@ -281,7 +271,6 @@ fn v16_boot_replay_with_snapshot_ignores_live_agent_row_cap() {
     let replay = json!({"snapshot": first["snapshot"], "asOf": first["asOf"]});
     let before = proj.run_raw("boot", replay.clone());
 
-    // `{snapshot, asOf}` replays are byte-identical: live policy is not part of the snapshot.
     proj.set_boot_agent_rows(1);
     assert_eq!(proj.run_raw("boot", replay), before);
     assert_eq!(proj.boot(json!({}))["agentRowsOmitted"], 2);

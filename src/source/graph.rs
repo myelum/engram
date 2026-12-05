@@ -504,14 +504,13 @@ mod tests {
         assert!(truncated);
         assert_eq!(body.lines().count(), 80);
 
-        // A multi-byte char straddling the 4 KiB edge must be dropped whole.
-        let wide = "é".repeat(3000); // 6000 bytes
+        let wide = "é".repeat(3000);
         let (body, truncated) = cap_body(&wide);
         assert!(truncated);
         assert!(body.len() <= 4096);
-        assert_eq!(body.len(), 4096); // 4096 is even, lands on a boundary
+        assert_eq!(body.len(), 4096);
 
-        let odd = format!("{}é", "x".repeat(4095)); // boundary at 4095, char ends at 4097
+        let odd = format!("{}é", "x".repeat(4095));
         let (body, truncated) = cap_body(&odd);
         assert!(truncated);
         assert_eq!(body.len(), 4095);
@@ -623,11 +622,9 @@ mod tests {
             live: BTreeMap::new(),
             new_files: MAX_FILE_VALIDATIONS_PER_PAGE,
         };
-        // Over cap: an unseen file is dropped without any read.
         assert!(!state.entry_verified(&engine, &row_at("src/over.rs", "b1"), &mut skipped));
         assert_eq!(skipped.graph_capped, 1);
 
-        // Seeded hit file with a stale row blob: dropped without counting against the cap.
         let mut state = GraphState {
             live: BTreeMap::from([("src/hit.rs".to_owned(), Some("live".to_owned()))]),
             new_files: 0,
@@ -636,13 +633,11 @@ mod tests {
         assert_eq!(state.new_files, 0);
         assert_eq!(skipped.graph_capped, 2);
 
-        // Old parser version: dropped before any file access.
         let mut old = row_at("src/hit.rs", "live");
         old.parser_version = PARSER_VERSION - 1;
         assert!(!state.entry_verified(&engine, &old, &mut skipped));
         assert_eq!(skipped.graph_capped, 3);
 
-        // Matching seeded blob verifies with no new-file budget spent.
         assert!(state.entry_verified(&engine, &row_at("src/hit.rs", "live"), &mut skipped));
         assert_eq!(skipped.graph_capped, 3);
     }

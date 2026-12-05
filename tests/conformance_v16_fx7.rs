@@ -47,7 +47,6 @@ fn v16_cmdlog_omits_a_root_holding_a_credential() {
     fs::create_dir(&secret).expect("secret dir");
     let secret_arg = secret.to_str().expect("utf-8 temp path");
 
-    // An ordinary root is still recorded, canonical.
     let (envelope, appended) = logged(&data, &plain, &["init"]);
     assert_eq!(envelope["ok"], true, "{envelope}");
     let line: Value = serde_json::from_str(appended.trim_end()).expect("one log line");
@@ -62,7 +61,6 @@ fn v16_cmdlog_omits_a_root_holding_a_credential() {
     assert_eq!(envelope["error"]["code"], "secret_blocked", "{envelope}");
     assert_root_omitted(&appended, "working directory");
 
-    // A rejected command line is filed under its root through the same check.
     let (_, appended) = logged(&data, &plain, &["--root", secret_arg, "zqxbadcommand"]);
     assert_root_omitted(&appended, "cli_parse");
 }

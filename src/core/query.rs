@@ -104,7 +104,6 @@ mod tests {
     fn ors_distinct_words_when_nothing_is_dropped_or_split() {
         assert_eq!(terms("move tab"), ["move", "tab"]);
         assert_eq!(terms("Sheet  loader"), ["sheet", "loader"]);
-        // Punctuation inside one word splits it, so the OR retry differs from the literal AND.
         assert_eq!(terms("cart.total"), ["cart.total", "cart", "total"]);
     }
 

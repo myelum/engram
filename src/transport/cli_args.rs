@@ -535,7 +535,6 @@ pub(super) enum Command {
         #[arg(long)]
         request_id: Option<String>,
     },
-    // --- Operator-only CLI commands (never exposed as MCP tools) ---
     /// Initialize project ledger and register trusted worktree root.
     #[command(hide = true)]
     Init {
