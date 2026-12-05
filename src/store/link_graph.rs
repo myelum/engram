@@ -32,6 +32,7 @@ fn finish_order(edges: &[Vec<usize>]) -> Vec<usize> {
     let mut seen = vec![false; edges.len()];
     let mut stack = Vec::new();
     for root in 0..edges.len() {
+        // The flag marks the second visit, after everything the node reaches is done.
         stack.push((root, false));
         while let Some((node, leaving)) = stack.pop() {
             if leaving {
@@ -51,6 +52,7 @@ mod tests {
 
     #[test]
     fn only_mutually_reachable_nodes_share_a_component() {
+        // Ring 0-1-2 with a tail to 3, pair 4-5 pointing into the ring, 6 pointing at the pair.
         let edges = [
             vec![1],
             vec![2],

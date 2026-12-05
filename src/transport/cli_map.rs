@@ -501,6 +501,7 @@ fn map_inspect_cmd(
         None if matches!(kind, Some(CliInspectKind::Story)) => InspectView::Story,
         None => InspectView::Default,
     };
+    // A ticket-only view must not fail validation on a memory attempt (FR1 fix).
     let resolved_kind = match kind.unwrap_or(match resolved_view {
         InspectView::Story => CliInspectKind::Ticket,
         InspectView::Default => CliInspectKind::Memory,

@@ -29,7 +29,7 @@ pub fn rank_matches(mut candidates: Vec<MatchCandidate>, exclude: &[String]) -> 
             .then_with(|| b.heat.cmp(&a.heat))
             .then_with(|| a.item.id.cmp(&b.item.id))
     });
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = std::collections::BTreeSet::new(); // A memory shows once, at its best tier.
     candidates.retain(|c| seen.insert(c.item.id.clone()));
     let omitted = candidates.len().saturating_sub(MAX_MATCH_ITEMS);
     MatchData {
@@ -48,6 +48,7 @@ fn tier(item: &MatchItem) -> u8 {
     match item.reason {
         MatchReason::Invariant if item.status == Some(PredicateStatus::Violated) => 0,
         MatchReason::DeadEnd => 1,
+        // An invariant that holds, or cannot be checked, still names this file.
         MatchReason::Invariant | MatchReason::Anchor => 2,
         MatchReason::Scope => 3,
         MatchReason::Search => 4,
@@ -85,6 +86,7 @@ pub fn pack_match_envelope(
         if fits(meas, budget) {
             return Ok(encoded);
         }
+        // A quirk never displaces a memory row.
         if data.quirks.pop().is_some() {
             incomplete = true;
             continue;

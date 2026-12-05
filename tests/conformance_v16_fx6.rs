@@ -96,6 +96,7 @@ fn make_executable(proj: &Project, rel: &str) {
 #[cfg(unix)]
 #[test]
 fn v16_fx6_an_executable_bit_change_is_never_clean() {
+    // Worktree only, worktree and index, then index only.
     for case in ["unstaged", "staged", "index only"] {
         let proj = Project::init(&[("run.sh", "echo\n")]);
         run(&proj, &["config", "core.filemode", "true"]);

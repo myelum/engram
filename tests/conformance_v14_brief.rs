@@ -110,6 +110,7 @@ fn seed_scoped_rules_and_stories(root: &Path, data_dir: &Path) {
         ]),
     );
 
+    // 1 global invariant + 2 domain-scoped invariants (FS and UI).
     for args in [
         vec![
             "remember",
@@ -186,6 +187,7 @@ fn scoped_invariants_stay_out_of_global_boot_and_filter_accurately_in_brief_and_
     let data_dir = data_dir_buf.as_path();
     seed_scoped_rules_and_stories(root, data_dir);
 
+    // 1. Global boot under tight budget succeeds because scoped invariants are NOT global pins!
     let (boot_v, rc) = run_cli(root, data_dir, &["--budget", "350", "boot"]);
     assert_eq!(rc, 0, "{boot_v}");
     let hot_ids: Vec<&str> = boot_v["data"]["hot"]
@@ -196,6 +198,7 @@ fn scoped_invariants_stay_out_of_global_boot_and_filter_accurately_in_brief_and_
         .collect();
     assert!(hot_ids.contains(&"INV-GLOBAL"));
 
+    // 2. Local edit on replace.rs flips ntfs-probe to needs_recheck; `engram brief` filters rules!
     fs::write(
         root.join("crates/navo-fs/src/replace.rs"),
         "pub fn replace() -> bool { false }\n",
@@ -221,6 +224,7 @@ fn scoped_invariants_stay_out_of_global_boot_and_filter_accurately_in_brief_and_
     assert!(md.contains("INV-FS") && !md.contains("INV-UI"));
     assert!(md.contains("Expected Evidence on Return"));
 
+    // 3. Read-only MCP `engram_brief` works and matches!
     let mcp_in = format!(
         "{}\n{}\n{}\n",
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}),

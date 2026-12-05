@@ -201,11 +201,13 @@ fn git(root: &Path, args: &[&str]) {
 fn bare_outline_returns_dirty_tree_brief_and_clean_hint() {
     let p = Project::seeded();
 
+    // Clean tree: matches zero-arg `brief` with clean: true and hint.
     let clean = p.ok(&["--read-only", "outline"]);
     assert_eq!(clean["data"]["clean"], true, "{clean}");
     assert!(clean["data"]["hint"].is_string(), "{clean}");
     p.assert_same(&["--read-only", "outline"], &["--read-only", "brief"]);
 
+    // Dirty tree: lists the modified file and its live symbols.
     fs::write(
         p.repo.path().join("src/z_story.rs"),
         "pub fn shared_helper() -> u32 { 10 }\npub fn freshly_added() -> u32 { 99 }\n",
@@ -224,6 +226,7 @@ fn bare_outline_returns_dirty_tree_brief_and_clean_hint() {
         "expected freshly_added in dirty outline: {dirty}"
     );
 
+    // Explicit file path still returns the file outline, and `--cursor` without a path is rejected.
     let explicit = p.ok(&["--read-only", "outline", "src/z_story.rs"]);
     assert_eq!(explicit["data"]["items"][1]["name"], "freshly_added");
     let (rc, err) = p.err(&["--read-only", "outline", "--cursor", "bogus"]);
@@ -244,11 +247,13 @@ fn recall_and_outline_with_story_behave_like_brief_when_bare() {
         &["--read-only", "brief", "--story", "S1"],
     );
 
+    // Explicit file on `outline --story S1 <file>` still outlines that file.
     p.assert_same(
         &["--read-only", "outline", "--story", "S1", "src/a_other.rs"],
         &["--read-only", "outline", "src/a_other.rs"],
     );
 
+    // `--memories --story S1 <query>` filters memory_search to S1.
     let mems = p.ok(&[
         "--read-only",
         "recall",
@@ -265,6 +270,7 @@ fn recall_and_outline_with_story_behave_like_brief_when_bare() {
         .collect();
     assert_eq!(ids, vec!["F-S1"], "{mems}");
 
+    // Missing story fails cleanly with not_found.
     let (rc, err) = p.err(&["--read-only", "recall", "--story", "NOPE"]);
     assert_eq!(rc, 2);
     assert_eq!(err["code"], "not_found");
@@ -274,6 +280,7 @@ fn recall_and_outline_with_story_behave_like_brief_when_bare() {
 fn recall_with_story_and_query_searches_story_files_first_then_repo() {
     let p = Project::seeded();
 
+    // Baseline repo-wide recall orders `src/a_other.rs` before `src/z_story.rs`.
     let plain = p.ok(&["--read-only", "recall", "shared_helper"]);
     let plain_paths: Vec<&str> = plain["data"]["items"]
         .as_array()
@@ -287,6 +294,7 @@ fn recall_with_story_and_query_searches_story_files_first_then_repo() {
         "{plain}"
     );
 
+    // Story-scoped recall puts S1's file first, then repo-wide, with no duplicates.
     let scoped = p.ok(&["--read-only", "recall", "--story", "S1", "shared_helper"]);
     let scoped_paths: Vec<&str> = scoped["data"]["items"]
         .as_array()
@@ -300,6 +308,7 @@ fn recall_with_story_and_query_searches_story_files_first_then_repo() {
         "{scoped}"
     );
 
+    // Unindexed live edit in S1's file is found immediately even under `--read-only`.
     fs::write(
         p.repo.path().join("src/z_story.rs"),
         "pub fn shared_helper() -> u32 { 10 }\npub fn live_unindexed_sym() -> u32 { 77 }\n",
@@ -318,12 +327,14 @@ fn recall_with_story_and_query_searches_story_files_first_then_repo() {
         "{live}"
     );
 
+    // Fallback to repo-wide when story files have no match.
     let fallback = p.ok(&["--read-only", "recall", "--story", "S1", "only_in_other"]);
     assert_eq!(
         fallback["data"]["items"][0]["path"], "src/a_other.rs",
         "{fallback}"
     );
 
+    // Missing story fails cleanly with not_found; cursor with --story fails with invalid_input.
     let (rc, err) = p.err(&["--read-only", "recall", "--story", "NOPE", "shared_helper"]);
     assert_eq!(rc, 2);
     assert_eq!(err["code"], "not_found");
@@ -358,6 +369,7 @@ fn ticket_story_and_list_aliases_match_show_and_ready() {
         &["--read-only", "ticket", "ready", "--limit", "1"],
     );
 
+    // Conflicting `--story` with subcommand and bare `ticket` fail with invalid_input.
     let (rc, err) = p.err(&["ticket", "--story", "S1", "show", "S1"]);
     assert_eq!(rc, 2);
     assert_eq!(err["code"], "invalid_input");
@@ -366,6 +378,7 @@ fn ticket_story_and_list_aliases_match_show_and_ready() {
     assert_eq!(rc, 2);
     assert_eq!(err["code"], "invalid_input");
 
+    // Hidden `--story` stays out of `ticket --help`.
     let help = p.run(&["ticket", "--help"]);
     assert_eq!(help.code, Some(0), "{help:?}");
     assert!(!help.stdout.contains("--story"), "{help:?}");
@@ -375,11 +388,13 @@ fn ticket_story_and_list_aliases_match_show_and_ready() {
 fn admin_check_under_read_only_runs_checks_and_reports_skipped_fts() {
     let p = Project::seeded();
 
+    // Read-write check stays unchanged (no ftsCheckSkipped).
     let rw = p.ok(&["admin", "check"]);
     assert_eq!(rw["data"]["integrity"], "ok", "{rw}");
     assert!(rw["data"]["verifiedSnapshots"].as_u64().unwrap() >= 1);
     assert!(rw["data"]["ftsCheckSkipped"].is_null(), "{rw}");
 
+    // Read-only check succeeds, verifies snapshots, and explicitly flags skipped FTS5 check.
     for args in [
         &["--read-only", "admin", "check"][..],
         &["--read-only", "check"],
@@ -398,6 +413,7 @@ fn admin_check_under_read_only_runs_checks_and_reports_skipped_fts() {
         );
     }
 
+    // Read-only check also works when the data directory itself is read-only (0500 on Unix).
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -418,6 +434,7 @@ fn admin_check_under_read_only_runs_checks_and_reports_skipped_fts() {
         assert_eq!(v["data"]["ftsCheckSkipped"], true, "{v}");
     }
 
+    // Corrupting a stored hash is still caught under `--read-only admin check`.
     let projects_dir = p.data.path().join("engram-data").join("projects");
     let project_dir = fs::read_dir(&projects_dir)
         .unwrap()

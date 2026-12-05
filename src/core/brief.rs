@@ -249,6 +249,7 @@ pub fn render_brief_markdown(d: &BriefData) -> String {
             let _ = writeln!(out, "- [{}] `{}`: {}", e.kind, e.label, e.reason);
         }
     }
+    // Every line carries ticket, memory or handoff text; no source code is printed here.
     neutralise_active_markdown(&out)
 }
 

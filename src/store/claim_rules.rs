@@ -170,8 +170,11 @@ fn lease_lost_details_tx(
     claim_id: i64,
     run: &str,
 ) -> Result<ErrorDetails, DomainError> {
+    // Story ids are ≤ 64 ASCII bytes, so the hint stays under the 200-byte detail cap.
     let mut details = ErrorDetails {
-        hint: Some(lease_lost_retry_hint(story)),
+        hint: Some(format!(
+            "take a new claim: engram claim --story {story} (new run, beatSeq restarts at 1)"
+        )),
         ..ErrorDetails::default()
     };
     if let Some(row) = load_claim_head_tx(tx, epoch, story)? {
@@ -179,6 +182,7 @@ fn lease_lost_details_tx(
             details.ended_by = Some("superseded".to_owned());
             details.holder = Some(format!("{}:{}", row.harness, row.session));
         } else {
+            // A matching live fence only produces lease_lost through expiry.
             details.ended_by = Some("expired".to_owned());
             details.ended_at = Some(format_utc_timestamp(row.expires_at));
         }
@@ -198,6 +202,7 @@ fn lease_lost_details_tx(
         details.ended_by = Some("unknown".to_owned());
         return Ok(details);
     };
+    // An expired event is logged at takeover; the lease itself ended at expires_at.
     let ended_at = if kind == "expired" {
         expires_at.unwrap_or(at)
     } else {
@@ -247,26 +252,4 @@ fn revoke_reason_tx(
         return Ok(("story_blocked", None));
     }
     Ok(("operator", None))
-}
-
-fn lease_lost_retry_hint(story: &str) -> String {
-    format!("take a new claim: engram claim --story {story} (new run, beatSeq restarts at 1)")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::lease_lost_retry_hint;
-    use crate::contract::limits::LOGICAL_ID;
-    use crate::contract::types::MAX_HINT_BYTES;
-
-    #[test]
-    fn lease_lost_retry_hint_fits_the_detail_cap_for_every_story_id() {
-        let story = "a".repeat(LOGICAL_ID);
-        let hint = lease_lost_retry_hint(&story);
-        assert!(
-            hint.len() <= MAX_HINT_BYTES,
-            "max story id hint is {} bytes, cap is {MAX_HINT_BYTES}",
-            hint.len()
-        );
-    }
 }

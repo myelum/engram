@@ -133,6 +133,7 @@ fn v16_handoff_resolve_closes_one() {
     assert_eq!(resp["data"]["id"], id1);
     assert_eq!(resp["data"]["alreadyResolved"], false);
 
+    // The targeted handoff is resolved; the other one stays open.
     let item1 = handoff_item(&root, &data, &id1);
     assert!(
         item1["resolvedAt"].as_str().is_some(),
@@ -144,6 +145,7 @@ fn v16_handoff_resolve_closes_one() {
         "resolve must close only the targeted handoff: {item2}"
     );
 
+    // Default listing hides resolved handoffs; includeResolved shows them.
     let (open, open_code) = request(&root, &data, "handoff", json!({}));
     assert_eq!(open_code, 0, "{open}");
     let open_ids: Vec<&str> = open["data"]["items"]
@@ -177,11 +179,13 @@ fn v16_handoff_resolve_idempotent_by_value_without_receipt_replay() {
         .unwrap()
         .to_owned();
 
+    // Same requestId again: no receipt replay, the value answer flips to true.
     let (second, second_code) = resolve(&root, &data, req_id, &id);
     assert_eq!(second_code, 0, "{second}");
     assert_eq!(second["data"]["id"], id);
     assert_eq!(second["data"]["alreadyResolved"], true);
 
+    // A fresh requestId agrees, and the original timestamp is never rewritten.
     let (third, third_code) = resolve(&root, &data, "16000000-0000-4000-8000-0000000000b3", &id);
     assert_eq!(third_code, 0, "{third}");
     assert_eq!(third["data"]["alreadyResolved"], true);
@@ -243,6 +247,7 @@ fn v16_handoff_resolve_write_gated_and_wire_validated() {
         assert_eq!(bad["error"]["code"], "invalid_input", "id={bad_id:?}");
     }
 
+    // The gated write never happened: the handoff is still open.
     assert!(handoff_item(&root, &data, &id)["resolvedAt"].is_null());
 }
 
@@ -266,10 +271,12 @@ fn v16_handoff_resolve_disk_full_at_ceiling() {
 
     lower_storage_cap(&root, &data);
 
+    // Already resolved: successful no-op, no cap check.
     let (noop, noop_code) = resolve(&root, &data, "16000000-0000-4000-8000-0000000000e4", &id1);
     assert_eq!(noop_code, 0, "{noop}");
     assert_eq!(noop["data"]["alreadyResolved"], true);
 
+    // Open handoff: the write is refused at the ceiling and nothing changes.
     let (full, full_code) = resolve(&root, &data, "16000000-0000-4000-8000-0000000000e5", &id2);
     assert_eq!(full_code, 5, "{full}");
     assert_eq!(full["error"]["code"], "disk_full");
@@ -290,6 +297,7 @@ fn v16_handoff_resolve_older_epoch_and_check_passes() {
         .unwrap()
         .to_owned();
 
+    // Rollback advances the epoch (1 -> 2); the handoff stays in epoch 1.
     let (rb, rb_code) = run_cli(
         &root,
         &data,

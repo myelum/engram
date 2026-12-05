@@ -159,17 +159,21 @@ fn v16_boot_hides_superseded() {
         assert_eq!(hot_ids(&data), ["FND-NEW", "FND-OTHER"], "{data}");
     }
 
+    // Links are read from the snapshot, so a replay from before the link is unchanged.
     let replay = proj.boot(json!({"snapshot": before["snapshot"], "asOf": before["asOf"]}));
     assert_eq!(replay, before);
 
+    // A touch keeps the link on the superseder's new revision.
     proj.commit(json!([{"type": "memory.touch", "id": "FND-NEW"}]));
     assert_eq!(hot_ids(&proj.boot(json!({}))), ["FND-NEW", "FND-OTHER"]);
 
+    // Only an active superseder counts.
     proj.commit(json!([{"type": "memory.archive", "id": "FND-NEW"}]));
     assert_eq!(hot_ids(&proj.boot(json!({}))), ["FND-OLD", "FND-OTHER"]);
     proj.commit(json!([{"type": "memory.restore", "id": "FND-NEW"}]));
     assert_eq!(hot_ids(&proj.boot(json!({}))), ["FND-NEW", "FND-OTHER"]);
 
+    // A superseded superseder still supersedes: the whole chain stays hidden.
     let new = proj.rev("FND-NEW");
     proj.commit(json!([finding_with(
         "FND-NEWEST",
@@ -178,6 +182,7 @@ fn v16_boot_hides_superseded() {
     )]));
     assert_eq!(hot_ids(&proj.boot(json!({}))), ["FND-NEWEST", "FND-OTHER"]);
 
+    // New text is a new statement: the link on the old wording no longer applies.
     proj.commit(json!([finding_with(
         "FND-OLD",
         "text",
@@ -198,6 +203,7 @@ fn v16_boot_labels_contradicted_rows_with_at_most_three_ids() {
     let target = proj.rev("FND-TARGET");
     let against = |id: &str| finding_with(id, "contradicts", json!([target]));
 
+    // A repeated link names its source once. Ids are listed in byte order, not commit order.
     proj.commit(json!([finding_with(
         "CON-D",
         "contradicts",
@@ -226,6 +232,7 @@ fn v16_boot_labels_contradicted_rows_with_at_most_three_ids() {
             expected,
             "{data}"
         );
+        // A contradiction annotates; it never hides.
         assert!(hot_ids(&data).contains(&id), "{data}");
     }
 
@@ -252,6 +259,7 @@ fn v16_boot_ignores_links_from_drafts_and_expired_memories() {
     draft["draft"] = json!(true);
     proj.commit(json!([expiring, draft]));
 
+    // Boot never shows the draft, so it must not take the row it claims to replace with it.
     let live = proj.boot(json!({"asOf": format_utc_timestamp(expires - 1)}));
     assert_eq!(hot_ids(&live), ["FND-KEPT", "FND-TEMP"], "{live}");
     assert_eq!(
@@ -259,6 +267,7 @@ fn v16_boot_ignores_links_from_drafts_and_expired_memories() {
         json!(["FND-TEMP"])
     );
 
+    // At `expiresAt` the superseder leaves boot and both its links lapse.
     let lapsed = proj.boot(json!({"asOf": format_utc_timestamp(expires)}));
     assert_eq!(hot_ids(&lapsed), ["FND-AGED", "FND-KEPT"], "{lapsed}");
     for id in ["FND-AGED", "FND-KEPT"] {
@@ -309,11 +318,13 @@ fn v16_boot_unpinned_memory_never_hides_a_pin() {
     let data = proj.boot(json!({}));
     assert_eq!(hot_ids(&data), ["FND-AGENT", "INV-OWNER"], "{data}");
 
+    // One pinned superseder is enough, whatever unpinned memories also name the pin.
     let mut successor = finding_with("INV-NEXT", "supersedes", json!([owner]));
     successor["pinned"] = json!(true);
     proj.commit(json!([successor]));
     assert_eq!(hot_ids(&proj.boot(json!({}))), ["FND-AGENT", "INV-NEXT"]);
 
+    // The superseder's current pin state decides.
     proj.commit(json!([set_pin("INV-NEXT", false)]));
     assert_eq!(
         hot_ids(&proj.boot(json!({}))),
@@ -344,6 +355,7 @@ fn v16_boot_links_last_while_title_and_text_are_unchanged() {
     assert_ne!(proj.rev("FND-DOUBT"), doubt);
     assert_linked(&mut proj);
 
+    // Pinning the target shows it again only because its superseder is unpinned.
     proj.commit(json!([
         set_pin("FND-OLD", true),
         set_pin("FND-DOUBT", true)
@@ -360,9 +372,11 @@ fn v16_boot_links_last_while_title_and_text_are_unchanged() {
     proj.commit(json!([set_pin("FND-OLD", true)]));
     assert_linked(&mut proj);
 
+    // A put with the same title and text keeps both links.
     proj.commit(json!([old_put, doubt_put]));
     assert_linked(&mut proj);
 
+    // A new title or new text lifts them.
     proj.commit(json!([
         titled("FND-OLD", "Old, revised", "aw5b old."),
         titled("FND-DOUBT", "Doubt", "aw5b doubt revised.")
@@ -409,6 +423,7 @@ fn v16_boot_mutual_supersede_hides_neither() {
     let data = proj.boot(json!({}));
     assert_eq!(hot_ids(&data), ["FND-A", "FND-B"], "{data}");
 
+    // Only the two-way pair is cancelled: a third memory still supersedes either side.
     proj.commit(json!([finding_with("FND-C", "supersedes", json!([a]))]));
     assert_eq!(hot_ids(&proj.boot(json!({}))), ["FND-B", "FND-C"]);
 }
@@ -429,10 +444,12 @@ fn v16_boot_supersede_cycle_hides_none() {
         let b = proj.rev("FND-B");
         proj.commit(json!([put("FND-C", json!([b]))]));
         let c = proj.rev("FND-C");
+        // Re-putting A with unchanged wording closes the cycle A -> C -> B -> A.
         proj.commit(json!([put("FND-A", json!([c]))]));
         let data = proj.boot(json!({}));
         assert_eq!(hot_ids(&data), all, "pins={pins:?} {data}");
 
+        // A memory outside the cycle still supersedes one of its members.
         let mut outside = finding_with("FND-D", "supersedes", json!([a]));
         outside["pinned"] = json!(true);
         proj.commit(json!([outside]));

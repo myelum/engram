@@ -43,6 +43,7 @@ fn setup(t0: i64) -> (TempDir, AppDispatcher, Arc<TestClock>, String) {
     let clock = Arc::new(TestClock(AtomicI64::new(t0)));
     let mut app = AppDispatcher::open(paths, Capabilities::full(), clock.clone()).unwrap();
 
+    // Seed epic E1 + stories S42, S43.
     let raw = serde_json::to_vec(&json!({
         "v": 1, "op": "commit",
         "args": {
@@ -75,6 +76,7 @@ fn trace2_duplicate_heartbeat_expiry_takeover_and_late_release_claim_refused() {
     let run1 = "bbbb0000-0000-4000-8000-000000000001";
     let run2 = "bbbb0000-0000-4000-8000-000000000002";
 
+    // Pi claims S42 in timer mode (90s TTL -> expires at t0 + 90).
     let (c1, rc) = run_json(
         &mut app,
         json!({
@@ -94,6 +96,7 @@ fn trace2_duplicate_heartbeat_expiry_takeover_and_late_release_claim_refused() {
     assert_eq!(rc, 0, "{c1}");
     let fence1 = c1["data"]["claimId"].as_str().unwrap().to_owned();
 
+    // Heartbeat seq 1 at t0 + 20 -> expires at t0 + 110.
     clock.0.store(t0 + 20, Ordering::SeqCst);
     let (hb1, rc) = run_json(
         &mut app,
@@ -105,6 +108,7 @@ fn trace2_duplicate_heartbeat_expiry_takeover_and_late_release_claim_refused() {
     assert_eq!(rc, 0, "{hb1}");
     let exp1 = hb1["data"]["expiresAt"].as_str().unwrap().to_owned();
 
+    // Duplicate heartbeat seq 1 at t0 + 50 -> replays WITHOUT extending expiresAt!
     clock.0.store(t0 + 50, Ordering::SeqCst);
     let (hb1_dup, rc) = run_json(
         &mut app,
@@ -116,6 +120,7 @@ fn trace2_duplicate_heartbeat_expiry_takeover_and_late_release_claim_refused() {
     assert_eq!(rc, 0);
     assert_eq!(hb1_dup["data"]["expiresAt"], exp1);
 
+    // Backward clock jump behind lastHeartbeatAt (t0 + 19) -> ClockSkew freezes renewal AND takeover!
     clock.0.store(t0 + 19, Ordering::SeqCst);
     let (skew_hb, rc) = run_json(
         &mut app,
@@ -127,6 +132,7 @@ fn trace2_duplicate_heartbeat_expiry_takeover_and_late_release_claim_refused() {
     assert_eq!(rc, 3);
     assert_eq!(skew_hb["error"]["code"], "clock_skew");
 
+    // Advance past expiry (t0 + 110): duplicate beat AFTER expiry returns lease_lost (NOT ok:true!).
     clock.0.store(t0 + 110, Ordering::SeqCst);
     let (expired_dup, rc) = run_json(
         &mut app,
@@ -138,6 +144,7 @@ fn trace2_duplicate_heartbeat_expiry_takeover_and_late_release_claim_refused() {
     assert_eq!(rc, 3);
     assert_eq!(expired_dup["error"]["code"], "lease_lost");
 
+    // `claims` reports stale at t0 + 110.
     let (cl_stale, rc) = run_json(
         &mut app,
         json!({ "v": 1, "op": "claims", "args": { "story": "S42" } }),
@@ -145,6 +152,7 @@ fn trace2_duplicate_heartbeat_expiry_takeover_and_late_release_claim_refused() {
     assert_eq!(rc, 0);
     assert_eq!(cl_stale["data"]["items"][0]["state"], "stale");
 
+    // Codex takes over S42 at t0 + 111 -> emits expired(fence1) + claimed(fence2).
     clock.0.store(t0 + 111, Ordering::SeqCst);
     let (c2, rc) = run_json(
         &mut app,
@@ -166,6 +174,7 @@ fn trace2_duplicate_heartbeat_expiry_takeover_and_late_release_claim_refused() {
     let fence2 = c2["data"]["claimId"].as_str().unwrap().to_owned();
     assert_ne!(fence1, fence2);
 
+    // Delayed Pi commit.releaseClaim(fence1) MUST fail lease_lost and leave HEAD + fence2 untouched!
     let (late_commit, rc) = run_json(
         &mut app,
         json!({
@@ -182,6 +191,7 @@ fn trace2_duplicate_heartbeat_expiry_takeover_and_late_release_claim_refused() {
     assert_eq!(rc, 3);
     assert_eq!(late_commit["error"]["code"], "lease_lost");
 
+    // Confirm HEAD unchanged and Codex still owns fence2 actively!
     let (cl_after, _) = run_json(
         &mut app,
         json!({ "v": 1, "op": "claims", "args": { "story": "S42" } }),
@@ -189,6 +199,7 @@ fn trace2_duplicate_heartbeat_expiry_takeover_and_late_release_claim_refused() {
     assert_eq!(cl_after["data"]["items"][0]["claimId"], fence2);
     assert_eq!(cl_after["data"]["items"][0]["state"], "active");
 
+    // Codex moves S42 todo -> doing -> done with atomic `commit.releaseClaim(fence2)` -> emits `released`, NOT `revoked`!
     let done_req = json!({
         "v": 1, "op": "commit",
         "args": {
@@ -217,10 +228,12 @@ fn trace2_duplicate_heartbeat_expiry_takeover_and_late_release_claim_refused() {
         .unwrap()
         .to_owned();
 
+    // Retry same commit requestId -> replays exact receipt including releasedEventId!
     let (done_replay, rc) = run_json(&mut app, done_req);
     assert_eq!(rc, 0);
     assert_eq!(done_replay["data"]["releasedEventId"], rel_ev_id);
 
+    // Check activity stream contains expired -> claimed -> snapshot -> released (and ZERO revoked!).
     let (act, rc) = run_json(
         &mut app,
         json!({ "v": 1, "op": "activity", "args": { "afterEventId": "0" } }),
@@ -247,6 +260,7 @@ fn rollback_fences_unrelated_claims_and_operator_revoke_checks_fence() {
     let (_tmp, mut app, _, head) = setup(t0);
     let run1 = "dddd0000-0000-4000-8000-000000000001";
 
+    // Claim S43.
     let (c1, rc) = run_json(
         &mut app,
         json!({
@@ -260,6 +274,7 @@ fn rollback_fences_unrelated_claims_and_operator_revoke_checks_fence() {
     assert_eq!(rc, 0);
     let fence: i64 = c1["data"]["claimId"].as_str().unwrap().parse().unwrap();
 
+    // Operator revoke refuses wrong fence, succeeds with exact fence.
     assert!(
         app.ledger_mut()
             .unwrap()
@@ -273,6 +288,7 @@ fn rollback_fences_unrelated_claims_and_operator_revoke_checks_fence() {
         .unwrap();
     assert!(rev_ev > fence);
 
+    // Reclaim S43, commit a memory change, then rollback -> rollback epoch invalidates S43 claim!
     let (c2, rc) = run_json(
         &mut app,
         json!({
@@ -309,6 +325,7 @@ fn rollback_fences_unrelated_claims_and_operator_revoke_checks_fence() {
     );
     assert_eq!(rc, 0);
 
+    // Old fence2 is now lost across the new rollback epoch.
     let (hb, rc) = run_json(
         &mut app,
         json!({
@@ -340,6 +357,8 @@ fn heartbeat_samples_clock_inside_writer_lock_after_expiry() {
     let fence1 = c1["data"]["claimId"].as_str().unwrap().to_owned();
     let ledger_db = app.ledger().unwrap().paths().ledger_db.clone();
 
+    // Hold a second SQLite writer lock while the heartbeat starts at T+89s, then advance the
+    // injected clock to T+95s BEFORE releasing the lock -> heartbeat must observe expired time!
     clock.0.store(t0 + 89, Ordering::SeqCst);
     let blocker = rusqlite::Connection::open(&ledger_db).unwrap();
     blocker.execute_batch("BEGIN IMMEDIATE;").unwrap();

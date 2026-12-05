@@ -257,6 +257,7 @@ fn apply_revision_links(
     live: Vec<StoredMemoryRev>,
 ) -> Result<Vec<LiveMemory>, DomainError> {
     let position: BTreeMap<Wording, usize> = live.iter().map(wording).zip(0..).collect();
+    // Per live memory, the positions of the live memories it supersedes.
     let mut supersedes: Vec<Vec<usize>> = Vec::with_capacity(live.len());
     let mut contradictors: BTreeMap<Wording, Vec<String>> = BTreeMap::new();
     for m in &live {

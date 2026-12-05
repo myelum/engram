@@ -395,6 +395,7 @@ fn acquire_cache_lock_shared(
 ) -> Result<CacheLockOutcome, DomainError> {
     let lock_path = parent.join("cache.lock");
     if read_only && !lock_path.exists() {
+        // Read-only mode never creates files AND never bypasses the lifecycle lock!
         return Ok(CacheLockOutcome::Missing);
     }
     let file = open_cache_lock_file(&lock_path, read_only)?;
@@ -465,6 +466,7 @@ mod tests {
     #[test]
     fn a_creation_that_fails_midway_leaves_no_partial_schema() {
         let (_tmp, db) = temp_db();
+        // The schema's last table already exists, so creation fails after the earlier ones.
         Connection::open(&db)
             .unwrap()
             .execute_batch("CREATE TABLE call_sites (x);")
@@ -493,6 +495,7 @@ mod tests {
         ensure_private_dir(&dir).unwrap();
         let db = dir.join("cache.db");
         drop(open_private_file_create(&db, true).unwrap());
+        // What a kill before the commit leaves: a WAL-mode file with nothing in it.
         Connection::open(&db)
             .unwrap()
             .execute_batch("PRAGMA journal_mode = WAL;")
@@ -628,7 +631,7 @@ mod tests {
                 attempts.set(attempts.get() + 1);
                 Err(cantopen())
             },
-            || waits.set(waits.get() + 1),
+            || waits.set(waits.get() + 1), // restores nothing
         );
         assert!(res.is_err());
         assert_eq!(attempts.get(), 2, "exactly one retry, never more");

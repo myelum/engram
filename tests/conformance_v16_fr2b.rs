@@ -92,6 +92,7 @@ fn v16_memory_search_relaxed_retry() {
         ("D1", "decision", "alpha layer stays pure"),
         ("D2", "finding", "checksum verification note"),
     ]);
+    // Literal AND over [the, alpha, checksum] matches nothing; the retry ORs [alpha, checksum].
     let data = search(&mut app, json!({"query": "the alpha checksum"}));
     assert_eq!(
         data["relaxed"],
@@ -116,6 +117,7 @@ fn v16_memory_search_relaxed_retry_ors_plain_words() {
         ("D1", "decision", "alpha layer stays pure"),
         ("D2", "finding", "checksum verification note"),
     ]);
+    // No stop word and nothing to split: ORing two words is still a different query.
     let data = search(&mut app, json!({"query": "alpha checksum"}));
     assert_eq!(data["relaxed"], json!(true), "{data}");
     assert_eq!(data["relaxedQuery"], json!("alpha checksum"));
@@ -191,6 +193,8 @@ fn v16_memory_search_relaxed_retry_skipped_with_cursor() {
         ("D3", "finding", "widget gamma"),
         ("D4", "finding", "widget delta"),
     ]);
+    // A literal first page with a cursor; rewrite its key past every literal match so the
+    // cursor page has zero literal hits. The retry must not run while a cursor is present.
     let page = search(&mut app, json!({"query": "the widget", "limit": 1}));
     let token = page["nextCursor"].as_str().unwrap();
     let mut payload: CursorPayload = decode_cursor(token).unwrap();

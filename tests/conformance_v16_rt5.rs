@@ -202,6 +202,7 @@ fn v16_task_brief_returns_spans_memories_and_test() {
     );
     assert_eq!(top["graph"]["tests"][0]["name"], "dims_are_fixed", "{env}");
     assert!(top.get("body").is_none(), "body is opt-in: {env}");
+    // ANCH matches the path and the task text, and shows once with its path reason.
     assert_eq!(
         memories(data),
         pairs(&[("ANCH", "anchor"), ("TXT", "search")]),
@@ -275,6 +276,7 @@ fn v16_task_brief_hides_rows_that_boot_and_match_hide() {
         "Units are now cells.",
         json!({"supersedes": [old]})
     )]));
+    // The code the dead end was learnt on is gone, so it no longer warns.
     fs::write(proj.root.join("notes.txt"), "rewritten\n").unwrap();
     proj.now.store(T0 + 3_600, Ordering::SeqCst);
 
@@ -362,6 +364,7 @@ fn v16_task_brief_matches_only_four_hit_paths() {
     assert_eq!(env["data"]["symbols"].as_array().unwrap().len(), 5, "{env}");
     let ids: Vec<String> = memories(&env["data"]).into_iter().map(|m| m.0).collect();
     assert_eq!(ids, ["A", "B", "C", "D"], "{env}");
+    // No graph test and no manifest: there is no test to name.
     assert!(env["data"].get("test").is_none(), "{env}");
 }
 
@@ -420,6 +423,7 @@ fn v16_task_brief_reads_without_writing() {
 
 #[test]
 fn v16_task_brief_marks_an_unread_cache_as_incomplete() {
+    // Nothing has indexed this worktree and a read-only call may not: no symbol is not "none".
     let mut proj = Project::unindexed(&WIDGET);
     proj.commit(json!([put(
         "TXT",
@@ -440,6 +444,7 @@ fn v16_task_brief_marks_an_unread_cache_as_incomplete() {
 
 #[test]
 fn v16_task_brief_survives_an_unreadable_code_cache() {
+    // Without cache.lock a read-only caller cannot open the code index; the ledger is fine.
     let proj = widget_project();
     fs::remove_file(proj.paths.cache_db.with_file_name("cache.lock")).unwrap();
     let mut read_only = proj.read_only();

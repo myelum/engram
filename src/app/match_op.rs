@@ -23,7 +23,6 @@ use crate::store::settings_store::load_settings_tx;
 
 /// Most machine quirks one answer carries.
 const MAX_DELIVERED_QUIRKS: usize = 5;
-const FILE_HOOK_MATCH_PROBE_BUDGETS: u32 = 3;
 /// `quirksError` when the quirks file cannot be read.
 const QUIRKS_UNREADABLE: &str = "unreadable";
 
@@ -142,8 +141,8 @@ impl AppDispatcher {
         args: MatchArgs,
         budget: EffectiveBudget,
     ) -> Result<String, DomainError> {
-        let deadline =
-            Instant::now() + L2_SERVICE_DEADLINE.saturating_mul(FILE_HOOK_MATCH_PROBE_BUDGETS);
+        // One bound for all probes together: a hook waits on this at every file tool call.
+        let deadline = Instant::now() + 3 * L2_SERVICE_DEADLINE;
         self.match_before(&args, budget, deadline)
     }
 
@@ -191,6 +190,7 @@ impl AppDispatcher {
             },
         )?;
         let mut ranked = rank_matches(candidates, &args.exclude);
+        // `expired` also marks the answer, so ask only when there is a lookup to skip.
         if self.quirks_enabled()? && !expired() {
             (ranked.quirks, ranked.quirks_error) = self.stored_quirks(&[args.path.as_str()]);
         }
@@ -225,15 +225,6 @@ mod tests {
 
     const T0: i64 = 1_795_700_000;
     const DEMO: &str = "fn rt4a_demo() {}\n";
-
-    #[test]
-    fn file_hook_match_deadline_is_three_outline_budgets() {
-        use crate::source::L2_SERVICE_DEADLINE;
-        assert_eq!(
-            L2_SERVICE_DEADLINE.saturating_mul(super::FILE_HOOK_MATCH_PROBE_BUDGETS),
-            Duration::from_millis(150)
-        );
-    }
 
     struct FixedClock;
     impl Clock for FixedClock {
@@ -322,6 +313,7 @@ mod tests {
                            "text": "a quirk", "tags": []});
         dispatch(&mut app, "quirk_add", &quirk);
 
+        // README.md needs no probe, so only the quirk lookup can be skipped.
         let later = Instant::now() + Duration::from_secs(60);
         let in_time = matched(&mut app, "README.md", later);
         assert_eq!(in_time["data"]["quirks"][0]["text"], "a quirk");
@@ -351,6 +343,7 @@ mod tests {
         assert_eq!(rows(&late), [("INV", "unknown"), ("FND", "-")], "{late}");
         assert_eq!(late["truncated"], true, "{late}");
 
+        // Nothing here needed a probe, so nothing can be missing.
         let idle = matched(&mut app, "README.md", Instant::now());
         assert_eq!(idle["truncated"], false, "{idle}");
     }

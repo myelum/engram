@@ -170,6 +170,7 @@ fn v16_replay_recorded_cli_mistakes() {
             .map(|v| v.as_str().expect("argv string"))
             .collect();
         let mut run = p.run(&argv);
+        // L2 can report a transient `busy` skip under host load; retry before judging content.
         for _ in 0..4 {
             if !run.stdout.contains("\"busy\":1") {
                 break;
@@ -193,6 +194,7 @@ fn v16_replay_recorded_cli_mistakes() {
 #[test]
 fn v16_hidden_forms_and_aliases_are_byte_identical() {
     let p = seeded_project();
+    // `recall --path P` without a query is the outline of P; with a query it stays recall.
     let outline = p.assert_same(
         &["outline", "--path", "src/lib.rs"],
         &["recall", "--path", "src/lib.rs"],
@@ -203,6 +205,7 @@ fn v16_hidden_forms_and_aliases_are_byte_identical() {
         &["recall", "--path", "src/lib.rs", "answer"],
     );
     assert_eq!(recall.code, Some(0), "{recall:?}");
+    // Hidden `--file` alias and the `stories` command alias.
     for (legacy, alias) in [
         (
             &["outline", "--path", "src/lib.rs"][..],
@@ -221,12 +224,14 @@ fn v16_hidden_forms_and_aliases_are_byte_identical() {
         let run = p.assert_same(legacy, alias);
         assert_eq!(run.code, Some(0), "{alias:?}: {run:?}");
     }
+    // Hidden spellings stay out of help.
     for args in [&["outline", "--help"][..], &["recall", "--help"]] {
         let help = p.run(args);
         assert_eq!(help.code, Some(0), "{help:?}");
         assert!(!help.stdout.contains("--file"), "{args:?}: {help:?}");
         assert!(!help.stdout.contains("--story"), "{args:?}: {help:?}");
     }
+    // The visible `--path` prose stays exactly as 1.5 rendered it.
     let recall_help = p.run(&["recall", "--help"]);
     assert!(
         recall_help
@@ -241,11 +246,13 @@ fn v16_hidden_forms_and_aliases_are_byte_identical() {
 #[test]
 fn v16_inspect_without_kind_tries_memory_then_ticket() {
     let p = seeded_project();
+    // Memory wins when the id exists as a memory.
     let mem = p.assert_same(
         &["inspect", "--kind", "memory", "--id", "M-1"],
         &["inspect", "M-1"],
     );
     assert_eq!(mem.code, Some(0), "{mem:?}");
+    // Both missing: the ticket error carries the combined hint.
     let miss = p.run(&["inspect", "NOPE-9"]);
     assert_eq!(miss.code, Some(2), "{miss:?}");
     assert!(miss.stdout.contains("not_found"), "{miss:?}");
@@ -257,11 +264,13 @@ fn v16_inspect_without_kind_tries_memory_then_ticket() {
         miss.stdout.contains("no memory or ticket has this id"),
         "{miss:?}"
     );
+    // Positional and flag id together are rejected; each alone still works.
     let both = p.run(&["inspect", "UPD-0", "--id", "UPD-0"]);
     assert_eq!(both.code, Some(2), "{both:?}");
     assert!(both.stdout.contains("invalid_input"), "{both:?}");
     let flag = p.run(&["inspect", "--kind", "ticket", "--id", "UPD-0"]);
     assert_eq!(flag.code, Some(0), "{flag:?}");
+    // Explicit kind keeps its own error without the combined hint.
     let mem_miss = p.run(&["inspect", "--kind", "memory", "--id", "UPD-0"]);
     assert_eq!(mem_miss.code, Some(2), "{mem_miss:?}");
     assert!(
@@ -273,6 +282,7 @@ fn v16_inspect_without_kind_tries_memory_then_ticket() {
 #[test]
 fn v16_parse_errors_keep_usage_within_bounds() {
     let p = seeded_project();
+    // A short clap failure keeps its whole text: usage and the trailing help pointer.
     let run = p.run(&["outline", "--bogus-flag"]);
     assert_eq!(run.code, Some(2), "{run:?}");
     let env: Value = serde_json::from_str(run.stdout.trim()).expect("json");
@@ -283,6 +293,7 @@ fn v16_parse_errors_keep_usage_within_bounds() {
     );
     assert!(msg.contains("Usage:"), "usage dropped: {msg}");
     assert!(msg.contains("For more information"), "tail dropped: {msg}");
+    // A long echoed value is cut at 1 KiB with an ellipsis; control chars become spaces.
     let long = "x\t".repeat(2048);
     let run = p.run(&["ready", &long]);
     assert_eq!(run.code, Some(2), "{run:?}");
@@ -296,6 +307,7 @@ fn v16_parse_errors_keep_usage_within_bounds() {
         "first line lost: {msg}"
     );
     assert!(!msg.contains('\t'), "control char leaked: {msg}");
+    // A secret-looking argument value falls back to the fixed message.
     let secret = format!("-----BEGIN RSA PRIVATE KEY-----{}", "A".repeat(64));
     let run = p.run(&["--budget", &secret, "ready"]);
     assert_eq!(run.code, Some(2), "{run:?}");
@@ -307,6 +319,7 @@ fn v16_parse_errors_keep_usage_within_bounds() {
 fn v16_parse_error_envelope_fits_argv_budget() {
     let p = seeded_project();
     let long = "x".repeat(4096);
+    // The argv byte budget caps the whole envelope; the clap text is cut, not replaced.
     for budget_arg in [&["--budget-bytes", "512"][..], &["--budget-bytes=512"]] {
         let args = [budget_arg, &["ready", &long]].concat();
         let run = p.run(&args);
@@ -321,6 +334,7 @@ fn v16_parse_error_envelope_fits_argv_budget() {
         assert!(msg.contains("unexpected argument"), "{args:?}: {msg}");
         assert!(msg.ends_with('…'), "{args:?}: no cut marker: {msg}");
     }
+    // The hint survives when it fits inside the same budget.
     let run = p.run(&["--budget-bytes", "512", "recall"]);
     assert_eq!(run.code, Some(2), "{run:?}");
     assert!(
@@ -329,10 +343,12 @@ fn v16_parse_error_envelope_fits_argv_budget() {
         run.stdout.len()
     );
     assert!(run.stdout.contains("recall needs a query"), "{run:?}");
+    // The argv token budget caps the envelope too.
     let run = p.run(&["--budget", "128", "ready", &long]);
     assert_eq!(run.code, Some(2), "{run:?}");
     let tokens = engram::contract::count_tokens(&run.stdout);
     assert!(tokens <= 128, "envelope {tokens} tokens > 128");
+    // An unreadable budget value falls back to the default (shaped text, <= 1 KiB).
     let run = p.run(&["--budget-bytes", "bogus", "ready", &long]);
     assert_eq!(run.code, Some(2), "{run:?}");
     let env: Value = serde_json::from_str(run.stdout.trim()).expect("json");
@@ -350,6 +366,7 @@ fn v16_kindless_inspect_story_view_goes_straight_to_ticket() {
         &["inspect", "UPD-0", "--view", "story"],
     );
     assert_eq!(run.code, Some(0), "{run:?}");
+    // A missing id under a ticket-only view is not_found, never a view validation error.
     let miss = p.run(&["inspect", "NOPE-9", "--view", "story"]);
     assert_eq!(miss.code, Some(2), "{miss:?}");
     assert!(miss.stdout.contains("not_found"), "{miss:?}");
@@ -357,6 +374,7 @@ fn v16_kindless_inspect_story_view_goes_straight_to_ticket() {
         miss.stdout.contains("ticket not found in snapshot"),
         "{miss:?}"
     );
+    // The 1.5 `--id <ID>` value name survives the positional form.
     let help = p.run(&["inspect", "--help"]);
     assert!(help.stdout.contains("--id <ID>"), "{help:?}");
 }
@@ -379,6 +397,7 @@ fn v16_story_flag_rejects_unsafe_ids_without_echoing_them() {
         assert!(!run.stdout.contains("echo"), "{bad:?}: {run:?}");
         assert!(!run.stdout.contains("\\u001b"), "{bad:?}: {run:?}");
     }
+    // Existing stories succeed as `brief --story`; missing valid IDs report `not_found`.
     let ok = p.run(&["recall", "--story", "UPD-0"]);
     assert_eq!(ok.code, Some(0), "{ok:?}");
     assert!(ok.stdout.contains("\"id\":\"UPD-0\""), "{ok:?}");
@@ -392,6 +411,7 @@ fn v16_story_flag_rejects_unsafe_ids_without_echoing_them() {
 fn v16_inspect_fallback_ignores_snapshot_not_found() {
     let p = seeded_project();
     let unknown = "f".repeat(64);
+    // An unknown snapshot is not a missing ID: no ticket retry, no combined hint.
     let run = p.run(&["inspect", "UPD-0", "--snapshot", &unknown]);
     assert_eq!(run.code, Some(2), "{run:?}");
     assert!(run.stdout.contains("snapshot not found"), "{run:?}");
@@ -399,6 +419,7 @@ fn v16_inspect_fallback_ignores_snapshot_not_found() {
         !run.stdout.contains("no memory or ticket has this id"),
         "{run:?}"
     );
+    // Byte-identical to the explicit-kind form (plain pass-through).
     let explicit = p.run(&[
         "inspect",
         "--kind",
@@ -409,6 +430,7 @@ fn v16_inspect_fallback_ignores_snapshot_not_found() {
         &unknown,
     ]);
     assert_eq!(run.stdout, explicit.stdout, "{run:?} vs {explicit:?}");
+    // The real missing-ID fallback still works at HEAD.
     let miss = p.run(&["inspect", "NOPE-9"]);
     assert_eq!(miss.code, Some(2), "{miss:?}");
     assert!(

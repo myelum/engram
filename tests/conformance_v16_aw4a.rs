@@ -282,6 +282,7 @@ fn v16_provisional_puts_become_drafts() {
     ] {
         assert_eq!(proj.draft_state(id), (true, Some(expiry)), "{id}");
     }
+    // Reopening runs the ledger integrity check over the stored draft revisions.
     drop(agent);
     proj.agent();
 }
@@ -322,6 +323,7 @@ fn v16_provisional_leaves_operator_and_legacy_puts_alone() {
     assert_eq!(proj.draft_state("M-OWNER"), (false, None));
     assert!(proj.current("M-OPIN").unwrap().pinned);
 
+    // A confirmed memory is the operator's to edit: the agent put is refused.
     assert_confirmed(proj.commit(&mut proj.agent(), &[put("M-OWNER")]));
     assert_eq!(proj.draft_state("M-OWNER"), (false, None));
 }
@@ -349,10 +351,12 @@ fn v16_provisional_refuses_agent_puts_over_confirmed_memories() {
     assert_confirmed(proj.dry_run(&mut agent, &[put("M-CONF")]));
     assert_eq!(proj.dump(), before, "a refused commit writes nothing");
 
+    // Drafts and new ids stay writable, also through a restore.
     proj.commit_ok(&mut agent, &[put("M-DRAFT"), put("M-NEW")]);
     proj.commit_ok(&mut agent, &[on("archive", "M-DRAFT")]);
     proj.commit_ok(&mut agent, &[on("restore", "M-DRAFT"), put("M-DRAFT")]);
 
+    // The operator and legacy mode still edit confirmed memories.
     proj.commit_ok(&mut proj.owner(), &[put("M-CONF")]);
     assert_eq!(proj.draft_state("M-CONF"), (false, None));
     proj.set("agentWrites", "legacy");
@@ -380,6 +384,7 @@ fn v16_provisional_receipts_replay_and_dry_run_writes_nothing() {
     assert_eq!(planned["data"]["applied"]["drafted"], json!(["M-DRY"]));
     assert_eq!(proj.dump(), before);
 
+    // The stored receipt of a drafted commit replays after the policy is switched back.
     let request = proj.commit_request(&agent, &[put("M-NEW")]);
     let (drafted, code) = dispatch(&mut agent, &request);
     assert_eq!(code, 0, "{drafted}");
@@ -429,17 +434,20 @@ fn v16_session_write_cap() {
     assert_capped(proj.commit(&mut agent, &three), 2);
     assert_eq!(proj.dump(), before, "the whole commit is rejected");
 
+    // Ids already counted, puts without a session and other sessions stay free.
     proj.commit_ok(&mut agent, &[by("A", "s1")]);
     proj.commit_ok(&mut agent, &[put("C")]);
     proj.commit_ok(&mut agent, &[by("C", "S1")]);
     proj.commit_ok(&mut agent, &[by("F", "s3"), by("F", "s3"), by("G", "s3")]);
 
+    // Archiving or rolling back does not give the session its writes back.
     proj.commit_ok(&mut agent, &[on("archive", "A")]);
     assert_capped(proj.commit(&mut agent, &[by("H", "s1")]), 2);
     let (rolled, code) = proj.rollback(&mut agent, &start);
     assert_eq!(code, 0, "{rolled}");
     assert_capped(proj.commit(&mut agent, &[by("H", "s1")]), 2);
 
+    // A lowered cap still replays an accepted receipt, and `0` turns the cap off.
     proj.set("sessionWriteCap", "1");
     let (replayed, code) = dispatch(&mut agent, &request);
     assert_eq!(code, 0, "{replayed}");
@@ -457,6 +465,7 @@ fn v16_failed_commits_fail_closed_and_spend_no_session_budget() {
     let mut agent = proj.agent();
     let before = proj.dump();
 
+    // Fault after the draft revision is written: the receipt insert aborts.
     proj.sql()
         .execute_batch(
             "CREATE TRIGGER aw4a_fault BEFORE INSERT ON requests
@@ -472,6 +481,7 @@ fn v16_failed_commits_fail_closed_and_spend_no_session_budget() {
     proj.commit_ok(&mut agent, &[by("B", "s1")]);
     assert!(proj.draft_state("B").0);
 
+    // A hand-edited policy never falls back to the permissive default.
     proj.sql()
         .execute(
             "UPDATE settings SET value = 'nope' WHERE key = 'agentWrites'",
@@ -556,15 +566,16 @@ fn v16_agent_rollback_guards_confirmed_revisions_in_both_sets() {
     let mut owner = proj.owner();
     let start = agent.head_hash().unwrap();
     proj.commit_ok(&mut owner, &[put("M-CONF")]);
-    assert_refused_rollback(&proj, &mut agent, &start);
+    assert_refused_rollback(&proj, &mut agent, &start); // would remove it
     let kept = agent.head_hash().unwrap();
     proj.clock.0.fetch_add(60, Ordering::SeqCst);
     proj.commit_ok(&mut agent, &[on("touch", "M-CONF")]);
-    assert_refused_rollback(&proj, &mut agent, &kept);
+    assert_refused_rollback(&proj, &mut agent, &kept); // `lastTouch` alone changes it
     proj.commit_ok(&mut owner, &[on("archive", "M-CONF")]);
-    assert_refused_rollback(&proj, &mut agent, &kept);
-    assert_refused_rollback(&proj, &mut agent, &start);
+    assert_refused_rollback(&proj, &mut agent, &kept); // would add it back
+    assert_refused_rollback(&proj, &mut agent, &start); // only the archived sets differ
 
+    // Rolling back over drafts alone stays open.
     let clean = agent.head_hash().unwrap();
     proj.commit_ok(&mut agent, &[put("M-NEW"), on("archive", "M")]);
     assert_rolled_back(&proj, &mut agent, &clean);

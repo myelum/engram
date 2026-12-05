@@ -175,6 +175,7 @@ fn store_put(
     st.touched_active.insert(bucket_index(&next.id));
     st.applied.memories_put = st.applied.memories_put.saturating_add(1);
     if dedups_puts(&st.applied) {
+        // An earlier duplicate put of this id moved it to `deduplicated`; now it is stored.
         st.applied
             .deduplicated
             .retain(|row| row.requested != next.id);

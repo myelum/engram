@@ -129,6 +129,7 @@ fn v16_supersede_latest_is_scoped() {
     );
     assert_eq!(rc, 0, "{seed}");
 
+    // Four open handoffs differing in exactly one scope dimension each.
     let (h1, rc) = save(
         &mut disp,
         save_args(
@@ -172,6 +173,7 @@ fn v16_supersede_latest_is_scoped() {
     assert_eq!(h1["data"]["handoffId"], "1");
     assert_eq!(h4["data"]["handoffId"], "4");
 
+    // supersedeLatest picks only the newest open row matching story AND branch AND session.
     let mut args = save_args(
         "16b00000-0000-4000-8000-000000000015",
         Some("S1"),
@@ -183,14 +185,16 @@ fn v16_supersede_latest_is_scoped() {
     assert_eq!(rc, 0, "{h5}");
     assert_eq!(h5["data"]["supersededId"], "1");
     assert_resolved(&mut disp, "1");
-    assert_open(&mut disp, "2");
-    assert_open(&mut disp, "3");
-    assert_open(&mut disp, "4");
+    assert_open(&mut disp, "2"); // other branch never superseded
+    assert_open(&mut disp, "3"); // other session never superseded
+    assert_open(&mut disp, "4"); // other story never superseded
 
+    // Idempotent replay of the same supersedeLatest request returns the identical receipt.
     let (replay, rc) = save(&mut disp, args);
     assert_eq!(rc, 0, "{replay}");
     assert_eq!(replay, h5);
 
+    // continuesSession widens the session match to the previous session only.
     let mut args = save_args(
         "16b00000-0000-4000-8000-000000000016",
         Some("S1"),
@@ -208,6 +212,7 @@ fn v16_supersede_latest_is_scoped() {
     assert_resolved(&mut disp, "5");
     assert_open(&mut disp, "3");
 
+    // No matching open handoff: the save succeeds without superseding anything.
     let mut args = save_args(
         "16b00000-0000-4000-8000-000000000017",
         Some("S1"),
@@ -222,6 +227,7 @@ fn v16_supersede_latest_is_scoped() {
         "unmatched supersedeLatest must omit supersededId: {h7}"
     );
 
+    // NULL = NULL: an unscoped supersedeLatest only matches fully unscoped open rows.
     let (h8, rc) = save(
         &mut disp,
         save_args("16b00000-0000-4000-8000-000000000018", None, None, None),
@@ -235,6 +241,7 @@ fn v16_supersede_latest_is_scoped() {
     assert_resolved(&mut disp, "8");
     assert_open(&mut disp, "7");
 
+    // continuesSession alone (without supersedeLatest) never resolves anything.
     let mut args = save_args(
         "16b00000-0000-4000-8000-00000000001a",
         Some("S1"),

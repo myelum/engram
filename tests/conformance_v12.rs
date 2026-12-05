@@ -173,6 +173,7 @@ fn v12_budget_defaults_independent_clamps_and_floor() {
         }
     );
 
+    // Independent dimensions: raising only tokens keeps the operation's default byte cap!
     assert_eq!(
         resolve_budget(Some(12_000), None, BudgetProfile::BootOrDecay).unwrap(),
         EffectiveBudget {
@@ -202,6 +203,7 @@ fn v12_budget_defaults_independent_clamps_and_floor() {
         }
     );
 
+    // Below-floor rejected independently even when the other dimension is huge.
     assert!(resolve_budget(Some(127), Some(262_144), BudgetProfile::Standard).is_err());
     assert!(resolve_budget(Some(32_768), Some(511), BudgetProfile::Standard).is_err());
     assert_eq!(
@@ -234,6 +236,8 @@ fn outline_needs_deadline_retry(out: &Value) -> bool {
 fn v12_outline_over_16kib_payload_and_mcp_escaped_outer_frame() {
     let (_tmp, paths, _clock, mut disp, _genesis) = open_fixture(1_795_700_000);
 
+    // Generate a 60-function Rust file whose single-page outline exceeds 18 KiB (> v1.1 16 KiB max)
+    // and fits comfortably inside the v1.2 default outline budget (8,192 tokens / 65,536 bytes).
     let mut src = String::from("//! Large module for v1.2 outline budget check.\n\n");
     for i in 0..60 {
         src.push_str(&format!(
@@ -273,6 +277,7 @@ fn v12_outline_over_16kib_payload_and_mcp_escaped_outer_frame() {
     );
     assert!(raw.len() <= 65_536);
 
+    // Exercise real stdio MCP with the same >16 KiB payload (and fully escaped JSON-RPC outer frame).
     drop(disp);
     let mut child = Command::new(engram_bin())
         .env("ENGRAM_DATA_DIR", &paths.data_dir)
@@ -365,6 +370,7 @@ fn v12_boot_five_ready_stories_ordering_packing_priority_and_snapshot_purity() {
     assert_eq!(rc, 0, "{seed}");
     let head1 = seed["data"]["snapshot"].as_str().unwrap().to_owned();
 
+    // Acquire live claim on S_P3_A -> must NOT hide S_P3_A from snapshot-pure ready queue in boot!
     let (cl, rc) = send(
         &mut disp,
         json!({
@@ -379,6 +385,7 @@ fn v12_boot_five_ready_stories_ordering_packing_priority_and_snapshot_purity() {
     );
     assert_eq!(rc, 0, "{cl}");
 
+    // Save an open handoff so we verify live vs explicit snapshot purity and packing order.
     let (hs, rc) = send(
         &mut disp,
         json!({
@@ -393,6 +400,7 @@ fn v12_boot_five_ready_stories_ordering_packing_priority_and_snapshot_purity() {
     );
     assert_eq!(rc, 0, "{hs}");
 
+    // Global live boot: offers 5 ready stories ordered priority DESC, id ASC + latestHandoff.
     let (boot_g, rc) = send(&mut disp, json!({"v": 1, "op": "boot", "args": {}}));
     assert_eq!(rc, 0, "{boot_g}");
     let ready_ids: Vec<&str> = boot_g["data"]["ready"]
@@ -408,6 +416,7 @@ fn v12_boot_five_ready_stories_ordering_packing_priority_and_snapshot_purity() {
     assert_eq!(boot_g["data"]["latestHandoff"]["id"], "1");
     assert_eq!(boot_g["truncated"], false);
 
+    // Epic E1 scope: only E1's ready stories in order.
     let (boot_e1, rc) = send(
         &mut disp,
         json!({"v": 1, "op": "boot", "args": {"epic": "E1"}}),
@@ -423,6 +432,7 @@ fn v12_boot_five_ready_stories_ordering_packing_priority_and_snapshot_purity() {
     assert_eq!(boot_e1["data"]["focus"]["id"], "E1");
     assert_eq!(boot_e1["data"]["latestHandoff"]["id"], "1");
 
+    // Story scope on ready S_P3_B: ONLY S_P3_B in ready (never siblings).
     let (boot_s, rc) = send(
         &mut disp,
         json!({"v": 1, "op": "boot", "args": {"story": "S_P3_B"}}),
@@ -436,6 +446,7 @@ fn v12_boot_five_ready_stories_ordering_packing_priority_and_snapshot_purity() {
         .collect();
     assert_eq!(s_ids, vec!["S_P3_B"]);
 
+    // Explicit snapshot boot: NEVER includes live `latestHandoff`, still returns 5 ready stories!
     let (boot_snap, rc) = send(
         &mut disp,
         json!({"v": 1, "op": "boot", "args": {"snapshot": head1}}),
@@ -444,6 +455,9 @@ fn v12_boot_five_ready_stories_ordering_packing_priority_and_snapshot_purity() {
     assert!(boot_snap["data"].get("latestHandoff").is_none());
     assert_eq!(boot_snap["data"]["ready"].as_array().unwrap().len(), 5);
 
+    // Packing priority order: pins -> focus -> 1st ready story -> latestHandoff -> remaining ready -> hot.
+    // Pick a tight byte budget just large enough for envelope + 1st ready story + latestHandoff,
+    // not enough for all 5 ready stories + hot memory.
     let (boot_tight, rc) = send(
         &mut disp,
         json!({"v": 1, "op": "boot", "args": {}, "budget": {"tokens": 4096, "bytes": 512}}),
@@ -487,10 +501,12 @@ fn v12_boot_rich_handoff_hint_and_graceful_degradation_500_512_600() {
     );
     assert_eq!(rc, 0, "{seed}");
 
+    // Multibyte summary (~2,200 B) with UTF-8 emoji/CJK straddling 120 B and 1,024 B boundaries,
+    // 5 nextSteps, 800 B multiline verification with multibyte chars straddling 512 B, and 4 KiB notes.
     let mut summary = "A".repeat(118);
-    summary.push_str("🚀日本語");
+    summary.push_str("🚀日本語"); // crosses byte 120
     summary.push_str(&"B".repeat(1024 - summary.len() - 2));
-    summary.push_str("🚀日本語");
+    summary.push_str("🚀日本語"); // crosses byte 1024
     summary.push_str(&"C".repeat(1_200));
 
     let mut verification = "cargo nextest run\n".to_owned();
@@ -517,6 +533,7 @@ fn v12_boot_rich_handoff_hint_and_graceful_degradation_500_512_600() {
     );
     assert_eq!(rc, 0, "{hs}");
 
+    // 1. Default live boot -> rich hint: full summary, first 3 nextSteps, <=512 B verification, NO notes.
     let (boot_full, rc) = send(
         &mut disp,
         json!({"v": 1, "op": "boot", "args": {"story": "S1"}}),
@@ -539,6 +556,7 @@ fn v12_boot_rich_handoff_hint_and_graceful_degradation_500_512_600() {
         "boot hint must never inline notes"
     );
 
+    // 2. Tight caller budgets (500, 512, 600 tokens) degrade gracefully without failing boot!
     for tok_cap in [600usize, 512, 500] {
         let (raw, b_tight, rc) = send_raw(
             &mut disp,
@@ -563,6 +581,7 @@ fn v12_boot_rich_handoff_hint_and_graceful_degradation_500_512_600() {
         assert!(h.get("verification").is_none());
     }
 
+    // 3. Even tighter budget where 1,024 B summary doesn't fit -> degrades to <=120 B summary!
     let (raw_120, b_120, rc) = send_raw(
         &mut disp,
         json!({"v": 1, "op": "boot", "args": {"story": "S1"}, "budget": {"tokens": 200, "bytes": 512}}),
@@ -576,6 +595,7 @@ fn v12_boot_rich_handoff_hint_and_graceful_degradation_500_512_600() {
     assert!(s_120.len() <= 120 && s_120.len() >= 115);
     assert!(summary.starts_with(s_120));
 
+    // 4. Ultra-tight budget where even 120 B hint cannot fit -> omits hint with truncated:true, never errors!
     let (seed_pin, rc) = send(
         &mut disp,
         json!({
@@ -604,6 +624,7 @@ fn v12_boot_rich_handoff_hint_and_graceful_degradation_500_512_600() {
     assert_eq!(b_omit["truncated"], true);
     assert!(b_omit["data"].get("latestHandoff").is_none());
 
+    // 5. CLI `--max-tokens 500` alias works end-to-end!
     drop(disp);
     let (cli_b, rc) = run_cli(
         &paths.root_path,
@@ -619,6 +640,7 @@ fn v12_boot_rich_handoff_hint_and_graceful_degradation_500_512_600() {
 fn v12_pins_admission_1536_and_read_time_pins_over_budget_retry_hints() {
     let (_tmp, _paths, _clock, mut disp, genesis) = open_fixture(1_795_700_000);
 
+    // Seed ~950 tokens of active pins (impossible in v1.1's 350-token limit, valid in v1.2's 1,536-token limit).
     let mut changes = Vec::new();
     for i in 0..8 {
         let words: Vec<String> = (0..25).map(|j| format!("inv{i}rule{j:02}")).collect();
@@ -645,10 +667,12 @@ fn v12_pins_admission_1536_and_read_time_pins_over_budget_retry_hints() {
     assert_eq!(rc, 0, "pins under 1,536 tokens must admit: {c_ok}");
     let head1 = c_ok["data"]["snapshot"].as_str().unwrap().to_owned();
 
+    // Default boot (4,096 tokens) succeeds with all 8 pins!
     let (b_def, rc) = send(&mut disp, json!({"v": 1, "op": "boot", "args": {}}));
     assert_eq!(rc, 0, "{b_def}");
     assert_eq!(b_def["data"]["hot"].as_array().unwrap().len(), 8);
 
+    // Requesting tight 500-token boot returns `pins_over_budget` with exact actual retry hints!
     let (b_err, rc) = send(
         &mut disp,
         json!({"v": 1, "op": "boot", "args": {}, "budget": {"tokens": 500}}),
@@ -666,6 +690,7 @@ fn v12_pins_admission_1536_and_read_time_pins_over_budget_retry_hints() {
         "needed_bytes={needed_bytes}"
     );
 
+    // Retrying with exact `(neededTokens, neededBytes)` succeeds!
     let (b_retry, rc) = send(
         &mut disp,
         json!({"v": 1, "op": "boot", "args": {}, "budget": {"tokens": needed_tok, "bytes": needed_bytes}}),
@@ -676,6 +701,7 @@ fn v12_pins_admission_1536_and_read_time_pins_over_budget_retry_hints() {
     );
     assert_eq!(b_retry["data"]["hot"].as_array().unwrap().len(), 8);
 
+    // Pushing pins past 1,536 tokens / 12,288 bytes rejects entire commit with `pin_limit`!
     let mut overflow_changes = Vec::new();
     for i in 8..20 {
         let words: Vec<String> = (0..60).map(|j| format!("ovf{i}rule{j:02}")).collect();
@@ -708,6 +734,8 @@ fn v12_pins_admission_1536_and_read_time_pins_over_budget_retry_hints() {
 fn v12_write_limits_exact_boundaries_and_256_commit_changes() {
     let (_tmp, _paths, _clock, mut disp, genesis) = open_fixture(1_795_700_000);
 
+    // 1. memory.text 4096 ok / 4097 rejected; acceptance (put + patch) 4096 ok / 4097 rejected;
+    //    message 512 ok / 513 rejected; title 160 ok / 161 rejected.
     let (c1, rc) = send(
         &mut disp,
         json!({
@@ -727,6 +755,7 @@ fn v12_write_limits_exact_boundaries_and_256_commit_changes() {
     assert_eq!(rc, 0, "{c1}");
     let head1 = c1["data"]["snapshot"].as_str().unwrap().to_owned();
 
+    // ticket.patch acceptance at 4096 B succeeds.
     let (c2, rc) = send(
         &mut disp,
         json!({
@@ -744,6 +773,7 @@ fn v12_write_limits_exact_boundaries_and_256_commit_changes() {
     assert_eq!(rc, 0, "{c2}");
     let head2 = c2["data"]["snapshot"].as_str().unwrap().to_owned();
 
+    // Over-limit rejections at +1 byte:
     for bad in [
         json!({"v":1,"op":"commit","args":{"expectHead":head2,"requestId":"12000000-0000-4000-8000-000000000032","message":"m".repeat(513),"changes":[]}}),
         json!({"v":1,"op":"commit","args":{"expectHead":head2,"requestId":"12000000-0000-4000-8000-000000000033","message":"ok","changes":[{"type":"memory.put","id":"X","kind":"finding","text":"x".repeat(4_097)}]}}),
@@ -759,6 +789,7 @@ fn v12_write_limits_exact_boundaries_and_256_commit_changes() {
         );
     }
 
+    // 2. 256 full-size 4,096 B memories in ONE atomic commit succeeds; 257 changes rejected!
     let changes_256: Vec<Value> = (0..256)
         .map(|i| {
             json!({
@@ -807,6 +838,8 @@ fn v12_write_limits_exact_boundaries_and_256_commit_changes() {
 fn v12_handoff_limits_notes_secret_at_end_and_unreadable_rejection() {
     let (_tmp, paths, _clock, mut disp, _genesis) = open_fixture(1_795_700_000);
 
+    // 1. Exact boundary handoff_save (4096 summary, 2048 multiline verification, 16384 notes,
+    //    24 completed x 512, 24 nextSteps x 512, 12 openQuestions x 512, 64 files).
     let ok_args = json!({
         "requestId": "12000000-0000-4000-8000-000000000040",
         "summary": "s".repeat(4_096),
@@ -823,6 +856,7 @@ fn v12_handoff_limits_notes_secret_at_end_and_unreadable_rejection() {
     );
     assert_eq!(rc, 0, "{hs_ok}");
 
+    // Read back via `handoff --id 1` with larger budget -> exact notes round-trip!
     let (ho, rc) = send(
         &mut disp,
         json!({"v": 1, "op": "handoff", "args": {"id": "1"}, "budget": {"tokens": 32768, "bytes": 262144}}),
@@ -861,6 +895,7 @@ fn v12_handoff_limits_notes_secret_at_end_and_unreadable_rejection() {
         64
     );
 
+    // 2. +1 rejections across every handoff field:
     for bad_args in [
         json!({"requestId":"12000000-0000-4000-8000-000000000041","summary":"s".repeat(4_097)}),
         json!({"requestId":"12000000-0000-4000-8000-000000000042","summary":"ok","verification":"v".repeat(2_049)}),
@@ -878,6 +913,7 @@ fn v12_handoff_limits_notes_secret_at_end_and_unreadable_rejection() {
         );
     }
 
+    // 3. Secret at the VERY END of a 16,384-byte `notes` field -> SecretBlocked!
     let secret = "ghp_0123456789abcdef0123456789abcdef0123";
     let mut notes_with_end_secret = "a".repeat(16_384 - secret.len() - 1);
     notes_with_end_secret.push(' ');
@@ -897,6 +933,7 @@ fn v12_handoff_limits_notes_secret_at_end_and_unreadable_rejection() {
         ErrorCode::SecretBlocked
     );
 
+    // Size checked BEFORE secret screening: 16,385-byte notes containing a secret -> InvalidInput!
     let raw_over_with_sec = serde_json::to_vec(&json!({
         "v": 1, "op": "handoff_save",
         "args": {
@@ -913,9 +950,11 @@ fn v12_handoff_limits_notes_secret_at_end_and_unreadable_rejection() {
         ErrorCode::InvalidInput
     );
 
-    let dense_path = "a/b/".repeat(255) + "f.rs";
+    // 4. Unreadable checkpoint rejected on save: every individual field is <= its byte limit,
+    //    but high-token paths + items exceed MAX_BUDGET_TOKENS (32,768) for a single-item read!
+    let dense_path = "a/b/".repeat(255) + "f.rs"; // 1,024 bytes (~513 tokens each x 64 = ~32,800+ tokens!)
     assert_eq!(dense_path.len(), 1_024);
-    let dense_item = "x!y@".repeat(128);
+    let dense_item = "x!y@".repeat(128); // 512 bytes
     let (unreadable, rc) = send(
         &mut disp,
         json!({
@@ -942,6 +981,7 @@ fn v12_handoff_limits_notes_secret_at_end_and_unreadable_rejection() {
         "unexpected error code: {unreadable}"
     );
 
+    // Prove unreadable row was NOT persisted!
     let (ho_list, rc) = send(
         &mut disp,
         json!({"v": 1, "op": "handoff", "args": {"limit": 10}, "budget": {"tokens": 32768, "bytes": 262144}}),
@@ -949,6 +989,7 @@ fn v12_handoff_limits_notes_secret_at_end_and_unreadable_rejection() {
     assert_eq!(rc, 0, "{ho_list}");
     assert_eq!(ho_list["data"]["items"].as_array().unwrap().len(), 1);
 
+    // 5. CLI `--notes` and `--notes-file` round-trip!
     drop(disp);
     let notes_path = paths.root_path.join("notes.md");
     fs::write(&notes_path, "## From file\n- check 1\n- check 2\n").unwrap();
@@ -995,6 +1036,7 @@ fn v12_handoff_limits_notes_secret_at_end_and_unreadable_rejection() {
         "## From file\n- check 1\n- check 2\n"
     );
 
+    // 6. MCP `engram_handoff_save` schema advertises `notes` and round-trips cleanly!
     let specs = engram::transport::mcp_schemas::enabled_tool_specs(Capabilities {
         allow_cache_refresh: false,
         allow_write: true,
@@ -1036,6 +1078,7 @@ fn v12_real_v2_to_v3_migration_and_premigration_handoff_receipt_replay() {
     let (init_v, rc) = run_cli(&root, &data, &["init"], None);
     assert_eq!(rc, 0, "{init_v}");
 
+    // Save a handoff WITHOUT notes (exact v1.1 payload) so its receipt & digest are recorded!
     let pre_req_id = "12000000-0000-4000-8000-000000000060";
     let (hs_pre, rc) = run_cli(
         &root,
@@ -1055,6 +1098,7 @@ fn v12_real_v2_to_v3_migration_and_premigration_handoff_receipt_replay() {
     );
     assert_eq!(rc, 0, "{hs_pre}");
 
+    // Downgrade DB to genuine v2 schema (drop `notes` column, remove v3 migration row, user_version=2).
     let canon = fs::canonicalize(&root).unwrap();
     let paths = build_project_paths(
         data.clone(),
@@ -1100,6 +1144,7 @@ fn v12_real_v2_to_v3_migration_and_premigration_handoff_receipt_replay() {
         conn.pragma_update(None, "application_id", LEDGER_APPLICATION_ID)
             .unwrap();
         conn.pragma_update(None, "user_version", 2).unwrap();
+        // The stored v1.1 receipt digest must equal the frozen genuine v1.1 artifact.
         let stored: Vec<u8> = conn
             .query_row(
                 "SELECT request_digest FROM requests WHERE request_id = ?1",
@@ -1110,10 +1155,12 @@ fn v12_real_v2_to_v3_migration_and_premigration_handoff_receipt_replay() {
         assert_eq!(hex::encode(&stored), FROZEN_V11_DIGEST);
     }
 
+    // Opening a v2 ledger directly must fail with `migration_required` (exit 2).
     let (need_mig, rc) = run_cli(&root, &data, &["status"], None);
     assert_eq!(rc, 2, "{need_mig}");
     assert_eq!(need_mig["error"]["code"], "migration_required");
 
+    // Run real `engram migrate --backup-dir <dir>`!
     let (mig, rc) = run_cli(
         &root,
         &data,
@@ -1124,6 +1171,7 @@ fn v12_real_v2_to_v3_migration_and_premigration_handoff_receipt_replay() {
     assert_eq!(mig["data"]["appliedMigrations"], 4);
     assert!(Path::new(mig["data"]["backupPath"].as_str().unwrap()).exists());
 
+    // Replay the exact pre-migration v1.1 `handoff_save` request -> exact receipt match!
     let (hs_replay, rc) = run_cli(
         &root,
         &data,
@@ -1142,6 +1190,7 @@ fn v12_real_v2_to_v3_migration_and_premigration_handoff_receipt_replay() {
     );
     assert_eq!(rc, 0, "{hs_replay}");
     assert_eq!(hs_replay, hs_pre);
+    // Migration must not rewrite the frozen v1.1 digest.
     {
         let conn = Connection::open(&paths.ledger_db).unwrap();
         let stored: Vec<u8> = conn
@@ -1154,6 +1203,7 @@ fn v12_real_v2_to_v3_migration_and_premigration_handoff_receipt_replay() {
         assert_eq!(hex::encode(&stored), FROZEN_V11_DIGEST);
     }
 
+    // Same requestId WITH `notes` added -> must fail with `idempotency_mismatch`!
     let (hs_mismatch, rc) = run_cli(
         &root,
         &data,
@@ -1175,6 +1225,7 @@ fn v12_real_v2_to_v3_migration_and_premigration_handoff_receipt_replay() {
     assert_eq!(rc, 3, "{hs_mismatch}");
     assert_eq!(hs_mismatch["error"]["code"], "idempotency_mismatch");
 
+    // Reading pre-migration handoff omits absent `notes` on the wire!
     let (ho_pre, rc) = run_cli(&root, &data, &["handoff", "--id", "1"], None);
     assert_eq!(rc, 0, "{ho_pre}");
     assert!(ho_pre["data"]["items"][0].get("notes").is_none());
@@ -1183,6 +1234,8 @@ fn v12_real_v2_to_v3_migration_and_premigration_handoff_receipt_replay() {
     assert_eq!(rc, 0, "{chk}");
     assert_eq!(chk["data"]["integrity"], "ok");
 
+    // Verify migration rollback leaves user_version=2 intact when a v2 DB fails mid-migration
+    // (e.g. pre-existing conflicting `notes` column causes MIGRATION_V3_SQL to error transactionally).
     let rb_tmp = TempDir::new().unwrap();
     let rb_root = rb_tmp.path().join("rbproj");
     let rb_data = rb_tmp.path().join("rbdata");
@@ -1198,6 +1251,7 @@ fn v12_real_v2_to_v3_migration_and_premigration_handoff_receipt_replay() {
         rb_canon,
     );
     {
+        // Leave `notes` column present while rolling `user_version` back to 2 so V3 ALTER TABLE fails!
         let conn = Connection::open(&rb_paths.ledger_db).unwrap();
         conn.execute("DELETE FROM schema_migrations WHERE version > 2", [])
             .unwrap();
@@ -1227,6 +1281,9 @@ fn v12_real_v2_to_v3_migration_and_premigration_handoff_receipt_replay() {
         assert_eq!(mig_rows, 0, "failed migration must not record v3 row");
     }
 
+    // Real post-DDL rollback: downgrade cleanly, then inject a failure AFTER the v3
+    // `ALTER TABLE handoffs ADD COLUMN notes` succeeds (trigger aborts the v3 migration-row
+    // INSERT). The atomic unit must roll the ALTER back: no half-applied `notes` column.
     {
         let conn = Connection::open(&rb_paths.ledger_db).unwrap();
         conn.execute_batch(
@@ -1287,6 +1344,7 @@ fn v12_real_v2_to_v3_migration_and_premigration_handoff_receipt_replay() {
             )
             .unwrap();
         assert_eq!(mig_rows, 0);
+        // Removing the injected failure lets the same DB migrate cleanly afterwards.
         conn.execute_batch("DROP TRIGGER fail_v3_insert;").unwrap();
     }
     let (rb3_mig, rc) = run_cli(
@@ -1319,6 +1377,7 @@ fn v12_real_v2_to_v3_migration_and_premigration_handoff_receipt_replay() {
 
 #[test]
 fn v12_boot_retry_hints_respect_wire_floors_through_dispatcher() {
+    // Byte-only overflow: token-cheap, byte-heavy pin overflows the 512-byte floor cap.
     let (_tmp, _p, _c, mut disp, genesis) = open_fixture(1_795_700_000);
     let (seed, rc) = send(
         &mut disp,
@@ -1346,6 +1405,7 @@ fn v12_boot_retry_hints_respect_wire_floors_through_dispatcher() {
         "byte-only overflow suggested sub-floor neededTokens={need_tok}: {err}"
     );
     assert!(need_bytes > 512);
+    // The exact suggested retry must pass wire validation AND succeed.
     let retry = json!({"v": 1, "op": "boot", "args": {}, "budget": {"tokens": need_tok, "bytes": need_bytes}});
     let req = decode_and_validate_request(&serde_json::to_vec(&retry).unwrap()).unwrap();
     let res = disp.dispatch(req);
@@ -1355,6 +1415,7 @@ fn v12_boot_retry_hints_respect_wire_floors_through_dispatcher() {
         res.json_with_lf
     );
 
+    // Token-only overflow: dense punctuation pin overflows the 128-token floor cap.
     let (_tmp2, _p2, _c2, mut disp2, genesis2) = open_fixture(1_795_700_000);
     let (seed2, rc) = send(
         &mut disp2,
@@ -1411,6 +1472,7 @@ fn dense_args_struct(pad: usize) -> engram::contract::requests::HandoffSaveArgs 
 
 #[test]
 fn v12_handoff_near_limit_resolved_paginated_row_reads_within_server_max() {
+    // Find the largest accepted pad via the exported readability guard.
     let (mut lo, mut hi) = (0usize, 512usize);
     assert!(
         engram::contract::validate_handoff_readable_within_server_max(&dense_args_struct(lo))
@@ -1442,12 +1504,14 @@ fn v12_handoff_near_limit_resolved_paginated_row_reads_within_server_max() {
         json!({"v": 1, "op": "handoff_save", "args": dense_handoff_args(lo, "12000000-0000-4000-8000-000000000093")}),
     );
     assert_eq!(rc, 0, "near-limit row must be accepted: {r2}");
+    // Resolve the near-limit row by superseding it with a small third row.
     let (r3, rc) = send(
         &mut disp,
         json!({"v": 1, "op": "handoff_save", "args": {"requestId": "12000000-0000-4000-8000-000000000094", "summary": "small third", "supersedesId": "2"}}),
     );
     assert_eq!(rc, 0, "{r3}");
 
+    // Page 1 (limit 1): newest small row + cursor.
     let (raw1, p1, rc) = send_raw(
         &mut disp,
         json!({"v": 1, "op": "handoff", "args": {"limit": 1, "includeResolved": true}, "budget": {"tokens": MAX_BUDGET_TOKENS, "bytes": MAX_BUDGET_BYTES}}),
@@ -1457,6 +1521,7 @@ fn v12_handoff_near_limit_resolved_paginated_row_reads_within_server_max() {
     let cursor = p1["data"]["nextCursor"].as_str().unwrap().to_owned();
     assert!(count_tokens(&raw1) <= MAX_BUDGET_TOKENS && raw1.len() <= MAX_BUDGET_BYTES);
 
+    // Page 2: the near-limit RESOLVED row with resolvedAt AND a paging cursor, within server max.
     let (raw2, p2, rc) = send_raw(
         &mut disp,
         json!({"v": 1, "op": "handoff", "args": {"limit": 1, "includeResolved": true, "cursor": cursor}, "budget": {"tokens": MAX_BUDGET_TOKENS, "bytes": MAX_BUDGET_BYTES}}),
@@ -1478,6 +1543,8 @@ fn v12_handoff_near_limit_resolved_paginated_row_reads_within_server_max() {
 
 #[test]
 fn v12_handoff_token_count_wire_rejects_above_i64_max() {
+    // Distinct u64 values above i64::MAX must be rejected before hashing/storing (they would
+    // otherwise collapse to the same digest and stored INTEGER).
     for bad in [9_223_372_036_854_775_808u64, u64::MAX] {
         let raw = serde_json::to_vec(&json!({
             "v": 1, "op": "handoff_save",
@@ -1490,6 +1557,7 @@ fn v12_handoff_token_count_wire_rejects_above_i64_max() {
             "tokenCount={bad} must be rejected"
         );
     }
+    // The largest wire-safe integer (2^53-1) round-trips exactly through JSON.
     let (_tmp, _p, _c, mut disp, _genesis) = open_fixture(1_795_700_000);
     let (ok, rc) = send(
         &mut disp,
@@ -1505,6 +1573,8 @@ fn v12_handoff_token_count_wire_rejects_above_i64_max() {
         ho["data"]["items"][0]["tokenCount"].as_u64().unwrap(),
         9_007_199_254_740_991u64
     );
+    // The CLI parses --token-count as u64 directly (no JSON safe-integer parse guard), so the
+    // validator itself must reject i64::MAX+1 before hashing/storing instead of collapsing it.
     let (cli_bad, rc) = run_cli(
         &_p.root_path,
         &_p.data_dir,
@@ -1530,6 +1600,9 @@ fn v12_handoff_token_count_wire_rejects_above_i64_max() {
 fn v12_byte_pruning_keeps_rich_list_and_boot_packing_fast() {
     let (_tmp, _p, _c, mut disp, genesis) = open_fixture(1_795_700_000);
 
+    // 100 rich handoff rows (~1 KiB summaries) listed under a tight 6,000-byte budget must not
+    // clone & retokenize ~100 shrinking full pages (O(N^2)); byte pruning must cut straight to
+    // the viable prefix.
     for i in 0..100 {
         let (r, rc) = send(
             &mut disp,
@@ -1554,6 +1627,8 @@ fn v12_byte_pruning_keeps_rich_list_and_boot_packing_fast() {
         "100-row rich handoff packing took {list_elapsed:?} (quadratic retokenization?)"
     );
 
+    // Nearly-full boot packet: pins fill the byte budget; 100 byte-impossible hot candidates
+    // must be skipped in O(1) each instead of retokenizing the full packet per candidate.
     let mut changes = Vec::new();
     for i in 0..3 {
         changes.push(json!({"type": "memory.put", "id": format!("PIN_{i}"), "kind": "invariant", "pinned": true, "text": "a".repeat(3_400)}));
@@ -1608,6 +1683,8 @@ fn v12_paged_list_exact_byte_boundaries_clipped_and_final_pages() {
         assert_eq!(rc, 0, "{r}");
     }
 
+    // 1. Clipped page (nextCursor set, truncated:true): budgetBytes == exact serialized length
+    //    must succeed with that exact page; budgetBytes - 1 must return a convergent retry hint.
     let (raw_clip, clip, rc) = send_raw(
         &mut disp,
         json!({"v": 1, "op": "handoff", "args": {"limit": 1}, "budget": {"tokens": 32768, "bytes": MAX_BUDGET_BYTES}}),
@@ -1644,6 +1721,8 @@ fn v12_paged_list_exact_byte_boundaries_clipped_and_final_pages() {
     );
     assert_eq!(rc, 0, "neededBytes retry must converge: {retry}");
 
+    // 2. Final page (nextCursor:null, truncated:false): budgetBytes == exact serialized length
+    //    must return ALL rows without a cursor, even though pruning once assumed a cursor.
     let (raw_final, fin, rc) = send_raw(
         &mut disp,
         json!({"v": 1, "op": "handoff", "args": {"limit": 100}, "budget": {"tokens": 32768, "bytes": MAX_BUDGET_BYTES}}),
@@ -1662,6 +1741,7 @@ fn v12_paged_list_exact_byte_boundaries_clipped_and_final_pages() {
     assert_eq!(fexact["data"]["items"].as_array().unwrap().len(), 3);
     assert!(fexact["data"]["nextCursor"].is_null());
     assert_eq!(fexact["truncated"], false);
+    // One byte less: either a smaller clipped page or a convergent BudgetTooSmall retry.
     let (raw_under, under, rc) = send_raw(
         &mut disp,
         json!({"v": 1, "op": "handoff", "args": {"limit": 100}, "budget": {"tokens": 32768, "bytes": b_final - 1}}),
@@ -1681,6 +1761,8 @@ fn v12_paged_list_exact_byte_boundaries_clipped_and_final_pages() {
         assert_eq!(rc, 0, "neededBytes retry must converge: {retry}");
     }
 
+    // 3. Single-row final page is SMALLER than any cursor-carrying page: exact bytes must still
+    //    return it, and one byte less must fail with a convergent hint (no smaller page exists).
     let (_tmp2, _p2, _c2, mut disp2, _) = open_fixture(1_795_800_100);
     let (r, rc) = send(
         &mut disp2,
@@ -1723,6 +1805,7 @@ fn v12_paged_list_exact_byte_boundaries_clipped_and_final_pages() {
 
 #[test]
 fn v12_paged_list_retry_hints_respect_wire_floors_through_dispatcher() {
+    // Byte-only overflow: token-cheap repetitive summary overflows the 512-byte floor cap.
     let (_tmp, _p, _c, mut disp, _) = open_fixture(1_795_800_200);
     let (r, rc) = send(
         &mut disp,
@@ -1754,6 +1837,7 @@ fn v12_paged_list_retry_hints_respect_wire_floors_through_dispatcher() {
         res.json_with_lf
     );
 
+    // Token-only overflow: dense punctuation summary overflows the 128-token floor cap.
     let (_tmp2, _p2, _c2, mut disp2, _) = open_fixture(1_795_800_300);
     let (r2, rc) = send(
         &mut disp2,

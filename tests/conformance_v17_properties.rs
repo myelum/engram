@@ -42,6 +42,7 @@ fn v17_heat_bounds_and_monotonicity_cover_every_table_bin() {
     for kind in KINDS {
         let (half_life_minutes, weight) = kind_decay_params(kind);
         let mut previous = u16::MAX;
+        // Every table bin r is reached with age=ceil(r*h/256); h>256 makes k exact.
         for r in 0_u128..256 {
             let age_minutes = (r * u128::from(half_life_minutes)).div_ceil(256);
             let age_secs = i64::try_from(age_minutes * 60).unwrap();
@@ -50,6 +51,7 @@ fn v17_heat_bounds_and_monotonicity_cover_every_table_bin() {
             assert!(heat <= previous, "{kind:?} bin {r}: {heat} > {previous}");
             previous = heat;
         }
+        // Exhaustive minute walk to and beyond the 16-half-life zero cutoff.
         let mut last = u16::MAX;
         let limit = half_life_minutes.saturating_mul(16) + 1_000;
         for age_minutes in 0..=limit {
@@ -67,6 +69,7 @@ fn v17_heat_bounds_and_monotonicity_cover_every_table_bin() {
             compute_heat(kind, true, t0, t0 + i64::try_from(limit * 60).unwrap()),
             engram::core::heat::PIN_HEAT
         );
+        // A backwards clock clamps to the fresh value rather than underflowing.
         assert_eq!(
             compute_heat(kind, false, t0 + 60, t0),
             compute_heat(kind, false, t0, t0)
@@ -284,6 +287,7 @@ fn v17_dag_oracle_matches_ordered_graphs_through_four_nodes() {
                     .map(|t| t.id.clone())
                     .collect();
                 let (satisfied, _) = oracle(&tickets, &edges);
+                // Exercise every transition set for n<=3; sample the even sets for n=4.
                 if n <= 3 {
                     for tmask in 0_u64..(1_u64 << n) {
                         let transitioned: BTreeSet<String> = (0..n)
@@ -487,6 +491,7 @@ fn v17_if_fits_matches_exact_lf_measurement_for_generated_text_boundaries() {
         }
 
         for budget in budgets {
+            // Independent oracle: compare the budget directly with the exact measured LF bytes.
             let oracle_fits = measured.tokens <= budget.tokens && measured.bytes <= budget.bytes;
             let context = format!("case={case} budget={budget:?} measured={measured:?}");
             match encode_envelope_if_fits(&value, budget).unwrap() {

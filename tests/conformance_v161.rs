@@ -227,6 +227,7 @@ fn v161_claim_and_heartbeat_wire_ttl_bounds_and_idempotency() {
     let t0 = 1_795_800_000i64;
     let (_tmp, clock, mut disp, _head) = open_fixture(t0);
 
+    // Out-of-bounds TTL on claim fails validation with InvalidInput naming [30, 7200].
     for bad_ttl in [-1i64, 0, 10, 29, 7201, 99_999] {
         let bytes = serde_json::to_vec(&json!({
             "v": 1, "op": "claim",
@@ -249,6 +250,7 @@ fn v161_claim_and_heartbeat_wire_ttl_bounds_and_idempotency() {
         );
     }
 
+    // Valid claim with ttlSeconds=1800 sets expiresAt = now + 1800.
     let (cl, rc) = send(
         &mut disp,
         json!({
@@ -267,6 +269,7 @@ fn v161_claim_and_heartbeat_wire_ttl_bounds_and_idempotency() {
     assert_eq!(cl["data"]["expiresAt"], format_utc_timestamp(t0 + 1800));
     let claim_id = cl["data"]["claimId"].as_str().unwrap().to_owned();
 
+    // Exact replay with same requestId and ttlSeconds succeeds; mismatched ttlSeconds fails.
     let (replay, rc) = send(
         &mut disp,
         json!({
@@ -301,6 +304,7 @@ fn v161_claim_and_heartbeat_wire_ttl_bounds_and_idempotency() {
     assert_eq!(rc, 3, "{mismatch}");
     assert_eq!(mismatch["error"]["code"], "idempotency_mismatch");
 
+    // Out-of-bounds TTL on heartbeat fails validation with InvalidInput naming [30, 7200].
     clock.0.store(t0 + 100, Ordering::SeqCst);
     for bad_ttl in [10i64, 99_999] {
         let bytes = serde_json::to_vec(&json!({
@@ -328,6 +332,7 @@ fn v161_claim_and_heartbeat_wire_ttl_bounds_and_idempotency() {
         );
     }
 
+    // Valid heartbeat with ttlSeconds=1800 extends expiry to now + 1800.
     let (hb1, rc) = send(
         &mut disp,
         json!({
@@ -348,6 +353,7 @@ fn v161_claim_and_heartbeat_wire_ttl_bounds_and_idempotency() {
         format_utc_timestamp(t0 + 100 + 1800)
     );
 
+    // Heartbeat without ttlSeconds falls back to the claim's lease_mode (event = 600s).
     clock.0.store(t0 + 200, Ordering::SeqCst);
     let (hb2, rc) = send(
         &mut disp,
@@ -362,6 +368,7 @@ fn v161_claim_and_heartbeat_wire_ttl_bounds_and_idempotency() {
             }
         }),
     );
+    // Exact boundary TTLs (30s and 7200s) succeed on heartbeat as well.
     assert_eq!(rc, 0, "{hb2}");
     assert_eq!(
         hb2["data"]["expiresAt"],
@@ -415,6 +422,7 @@ fn v161_claim_and_heartbeat_cli_ttl_and_mcp_schema() {
     let p = Project::seeded();
     let run_id = "16100000-0000-4000-8000-200000000001";
 
+    // CLI claim --ttl rejects out-of-bounds values.
     for bad in ["10", "99999"] {
         let (rc, err) = p.err(&[
             "claim",
@@ -441,6 +449,7 @@ fn v161_claim_and_heartbeat_cli_ttl_and_mcp_schema() {
         assert!(msg.contains("30") && msg.contains("7200"), "{msg}");
     }
 
+    // CLI claim --ttl 1800 sets expiresAt ~1800s from now.
     let before = jiff::Timestamp::now().as_second();
     let cl = p.ok(&[
         "claim",
@@ -472,6 +481,7 @@ fn v161_claim_and_heartbeat_cli_ttl_and_mcp_schema() {
     );
     let claim_id = cl["data"]["claimId"].as_str().unwrap().to_owned();
 
+    // CLI heartbeat --ttl 1800 extends by 1800s; out-of-bounds rejected.
     let (rc, err) = p.err(&[
         "heartbeat",
         "--story",
@@ -515,6 +525,7 @@ fn v161_claim_and_heartbeat_cli_ttl_and_mcp_schema() {
         hb_exp
     );
 
+    // Help text documents --ttl on claim and heartbeat.
     let claim_help = p.run(&["claim", "--help"]);
     assert_eq!(claim_help.code, Some(0));
     assert!(claim_help.stdout.contains("--ttl"), "{claim_help:?}");
@@ -522,6 +533,7 @@ fn v161_claim_and_heartbeat_cli_ttl_and_mcp_schema() {
     assert_eq!(hb_help.code, Some(0));
     assert!(hb_help.stdout.contains("--ttl"), "{hb_help:?}");
 
+    // MCP write schemas advertise ttlSeconds on engram_claim and engram_heartbeat.
     let specs = enabled_tool_specs(Capabilities {
         allow_cache_refresh: false,
         allow_write: true,
@@ -561,6 +573,7 @@ fn v161_inspect_kind_story_expands_story_view_by_default() {
         "event",
     ]);
 
+    // `inspect --kind story --id S1` expands story fields without requiring `--view story`.
     let expanded = p.ok(&["inspect", "--kind", "story", "--id", "S1"]);
     let item = &expanded["data"]["item"];
     assert_eq!(item["id"], "S1", "{expanded}");
@@ -570,6 +583,7 @@ fn v161_inspect_kind_story_expands_story_view_by_default() {
     assert_eq!(item["linkedMemories"][0], "F-S1", "{expanded}");
     assert_eq!(item["liveClaim"]["claim"]["harness"], "agy", "{expanded}");
 
+    // Byte-identical to explicit `--kind ticket --view story`.
     p.assert_same(
         &["inspect", "--kind", "story", "--id", "S1"],
         &[
@@ -577,6 +591,7 @@ fn v161_inspect_kind_story_expands_story_view_by_default() {
         ],
     );
 
+    // Explicit `--view default` returns the compact view without story extras.
     let compact = p.ok(&[
         "inspect", "--kind", "story", "--id", "S1", "--view", "default",
     ]);

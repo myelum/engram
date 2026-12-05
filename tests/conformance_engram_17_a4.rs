@@ -155,10 +155,12 @@ fn assert_floor_retry(cli: &Cli, args: &[&str], env: &Value, rc: i32, exact: boo
 fn task_brief_retry_hints_respect_both_floors() {
     let cli = Cli::new();
 
+    // Byte-only overflow: the exact page is 525 bytes but only 79 tokens.
     let wide = "x".repeat(470);
     let (env, rc) = cli.run(&["--budget-bytes", "512", "brief", &wide, "--format", "json"]);
     assert_floor_retry(&cli, &["brief", &wide, "--format", "json"], &env, rc, true);
 
+    // Token-only overflow: dense punctuation exceeds 128 tokens in under 512 bytes.
     let dense = "!@#$%^&*()".repeat(30);
     let (env, rc) = cli.run(&["--budget", "128", "brief", &dense, "--format", "json"]);
     assert_floor_retry(&cli, &["brief", &dense, "--format", "json"], &env, rc, true);
@@ -200,6 +202,7 @@ fn seed_read_families(cli: &Cli) -> String {
     )
     .unwrap();
 
+    // Story data long enough that story brief and resume cannot fit the 128/512 floor.
     cli.commit(
         "17000000-0000-4000-8000-0000000000a1",
         json!([
@@ -213,6 +216,7 @@ fn seed_read_families(cli: &Cli) -> String {
         ]),
     );
 
+    // The first activity row after the seed commit is a claim event with long optional fields.
     let claim = json!({"v": 1, "op": "claim", "args": {
         "story": "S-1",
         "requestId": "17000000-0000-4000-8000-0000000000a2",
@@ -223,6 +227,7 @@ fn seed_read_families(cli: &Cli) -> String {
     let (claim_env, rc) = cli.request(&claim);
     assert_eq!(rc, 0, "claim seed failed: {claim_env}");
 
+    // A second commit supplies two long-ID diff rows (one row plus its cursor exceeds 512 bytes).
     cli.commit(
         "17000000-0000-4000-8000-0000000000a4",
         json!([

@@ -200,6 +200,7 @@ pub fn pack_resume(input: ResumePackInput, budget: EffectiveBudget) -> Result<St
     };
     let mut truncated = false;
 
+    // 1. Verify mandatory core (story + drift + checks) fits.
     if try_encode(&data, true, budget).is_err() {
         // A retry must also carry every ID the final packet would omit, not just the core.
         return match encode_omission_floor(
@@ -217,10 +218,12 @@ pub fn pack_resume(input: ResumePackInput, budget: EffectiveBudget) -> Result<St
         };
     }
 
+    // 2. Pack handoff baseline with graceful notes degradation.
     if let Some(base) = input.baseline {
         pack_baseline(&mut data, base, budget, &mut truncated)?;
     }
 
+    // 3. Pack constraints (pinned invariants); record any that do not fit.
     for item in input.constraints {
         let id = item.id.clone();
         data.constraints.push(item);
@@ -231,6 +234,7 @@ pub fn pack_resume(input: ResumePackInput, budget: EffectiveBudget) -> Result<St
         }
     }
 
+    // 4. Pack story-linked evidence memories in descending heat order.
     for mem in input.memories {
         let id = mem.id.clone();
         data.memories.push(mem);

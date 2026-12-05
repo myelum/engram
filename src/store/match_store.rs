@@ -88,6 +88,7 @@ where
     if anchored {
         return Some((MatchReason::Anchor, None));
     }
+    // An unscoped memory applies everywhere, so it says nothing about this one file.
     let scoped = !m.scope_paths.is_empty()
         && scope_matches_story_paths(&m.scope_paths, &BTreeSet::from([path.to_owned()]));
     scoped.then_some((MatchReason::Scope, None))

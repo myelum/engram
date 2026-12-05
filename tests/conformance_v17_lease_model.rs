@@ -87,6 +87,7 @@ fn v17_lease_oracle_explores_every_action_trace_to_depth_five() {
         }
     }
 
+    // A non-vacuous run: every decision family must be reachable within the horizon.
     for required in [
         "time",
         "grant-fresh",

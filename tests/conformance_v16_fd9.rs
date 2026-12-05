@@ -146,6 +146,7 @@ fn v16_memory_put_new_fields_roundtrip() {
 
     let (receipt, rc) = proj.request(&request);
     assert_eq!(rc, 0, "put with v1.6 fields must commit: {receipt}");
+    // Emits: none — the successful commit envelope keeps its 1.5 key set.
     let mut keys: Vec<&str> = receipt["data"]
         .as_object()
         .unwrap()
@@ -155,6 +156,7 @@ fn v16_memory_put_new_fields_roundtrip() {
     keys.sort_unstable();
     assert_eq!(keys, ["applied", "parent", "snapshot"]);
 
+    // The stored revision carries every new field and re-hashes to the exact preimage.
     let conn = Connection::open(&proj.db).unwrap();
     let rev_bytes: Vec<u8> = conn
         .query_row(
@@ -186,6 +188,7 @@ fn v16_memory_put_new_fields_roundtrip() {
         "stored row must re-hash to its revision"
     );
 
+    // The wire fields land in the preimage exactly as supplied (not just self-consistent).
     let expected = MemoryRevPreimage {
         id: "INV-FD9".to_owned(),
         kind: MemoryKind::Invariant,
@@ -237,10 +240,12 @@ fn v16_memory_put_new_fields_roundtrip() {
     );
     drop(conn);
 
+    // Idempotent replay returns the identical receipt.
     let (replay, rc) = proj.request(&request);
     assert_eq!(rc, 0, "{replay}");
     assert_eq!(replay["data"], receipt["data"]);
 
+    // Every new key enters the request digest: same requestId + changed value = mismatch.
     let mutations = [
         json!({"title": "Other title"}),
         json!({"extraEvidence": []}),
@@ -270,6 +275,7 @@ fn v16_memory_put_new_fields_roundtrip() {
         assert_eq!(rejected["error"]["code"], "idempotency_mismatch");
     }
 
+    // Explicit defaults digest exactly like the bare 1.5-shaped put (D2: non-default only).
     let bare = json!({"type": "memory.put", "id": "INV-FD9", "kind": "invariant", "text": TEXT});
     let mut defaulted = bare.clone();
     defaulted.as_object_mut().unwrap().extend(
@@ -299,13 +305,16 @@ fn v16_new_memory_change_ops_decode() {
             &format!("16000000-0000-4000-8000-0000000000a{i}"),
             op.clone(),
         );
+        // Decode + validation accept the new change types.
         let args = commit_args(&request);
         digests.push(hex::encode(hash_changes(&args.changes)));
+        // All three apply (AW3a, AW6a); this project has no such memory.
         let (rejected, rc) = proj.request(&request);
         assert_ne!(rc, 0, "{rejected}");
         assert_eq!(rejected["error"]["code"], "not_found", "{rejected}");
         assert_eq!(rejected["error"]["message"], "active memory not found");
     }
+    // Canonicals are distinct per type and per pinned flag.
     digests.push(hex::encode(hash_changes(&[ChangeOp::MemoryTouch {
         id: "INV-FD9".to_owned(),
     }])));
@@ -327,12 +336,14 @@ fn v16_new_memory_change_ops_decode() {
         "16000000-0000-4000-8000-0000000000b2",
         json!({"type": "memory.pin", "id": "INV-FD9", "pinned": true}),
     );
+    // Same hash function on both sides: fails when `pinned` is left out of the canonical.
     assert_ne!(
         digest(&pin_false),
         digest(&pin_true),
         "pinned must enter the digest"
     );
 
+    // Invalid ids and outcomes are rejected at decode/validation time.
     for bad in [
         json!({"type": "memory.pin", "id": "bad id", "pinned": true}),
         json!({"type": "memory.outcome", "id": "INV-FD9", "outcome": "bogus"}),
@@ -367,6 +378,7 @@ fn v16_expires_at_leap_spelling_replays_one_expiry() {
     let (receipt, rc) = proj.request(&request);
     assert_eq!(rc, 0, "{receipt}");
 
+    // Jiff clamps a :60 leap second to :59, so both spellings store one expiry.
     let conn = Connection::open(&proj.db).unwrap();
     let stored: i64 = conn
         .query_row(

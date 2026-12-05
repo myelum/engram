@@ -109,6 +109,7 @@ impl Project {
             .stderr(Stdio::piped())
             .spawn()
             .expect("engram spawn");
+        // A command that never reads stdin may exit first; that broken pipe is not a failure.
         let _ = child
             .stdin
             .take()
@@ -280,6 +281,7 @@ fn v16_cmdlog_names_commands_and_errors() {
     assert_eq!(line["code"], "unregistered_root");
     assert_eq!(line["root"], canonical(outside.path()));
 
+    // A command line clap rejects is still filed under the root it named.
     for args in [
         &["--root", outside_path, "zqxbadcommand"][..],
         &["--root", outside_path, "admin"],
@@ -288,9 +290,11 @@ fn v16_cmdlog_names_commands_and_errors() {
         assert_eq!(line["root"], canonical(outside.path()), "{args:?}");
     }
 
+    // A root that does not resolve is only an argument string, so it is never stored.
     let (_, line) = project.logged(&[], &["--root", "/zqxnowhere", "status"], "");
     assert_eq!(line["root"], Value::Null);
 
+    // Values that are not plain labels (free text, credentials) are dropped.
     let unsafe_who = [
         ("ENGRAM_HARNESS", "zqx free text"),
         (
@@ -330,6 +334,7 @@ fn v16_cmdlog_failure_keeps_result() {
     ];
     let on = [("ENGRAM_CMDLOG", "on")];
 
+    // A working log changes nothing either (positive control: it did write).
     for args in cases {
         assert_eq!(project.exec(&[], args, ""), project.exec(&on, args, ""));
     }
@@ -345,6 +350,7 @@ fn v16_cmdlog_failure_keeps_result() {
         "not a directory"
     );
 
+    // A stdout that refuses the response keeps its exit code, and the line says not ok.
     #[cfg(target_os = "linux")]
     {
         fs::remove_file(project.logs_dir()).expect("drop logs file");
@@ -370,6 +376,7 @@ fn v16_cmdlog_failure_keeps_result() {
         fs::write(project.logs_dir(), "not a directory").expect("logs path is a file");
     }
 
+    // The log file path itself is unusable.
     fs::remove_file(project.logs_dir()).expect("drop logs file");
     project.succeed(&on, &boot);
     let file = project.logs_dir().join("commands.jsonl");

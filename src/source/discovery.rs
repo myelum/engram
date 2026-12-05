@@ -113,6 +113,7 @@ pub fn run_bounded_discovery(
     } else {
         cursor = state.last_examined;
     }
+    // A commit per restamp spent the reserve, so the watermark commit carries them all.
     let _ = cache.update_discovery_watermark(&phase, &cursor, &baseline, &state.restamps)?;
     Ok(report)
 }
@@ -275,6 +276,7 @@ fn visit_discovery_candidate(
         st.last_examined = rel_path.to_owned();
         return Ok(true);
     }
+    // Reserve input bytes BEFORE reading/parsing so discovery never exceeds 256 KiB.
     if st.reserved_bytes.saturating_add(size_if_dirty) > MAX_DISCOVERY_INPUT_BYTES {
         report.exhausted = true;
         st.wrapped = false;
