@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import contextExtension from "./engram-context";
-import matchExtension from "./engram-match";
+import matchExtension, { runHookCommand } from "./engram-match";
 
 const envKeys = [
 	"ENGRAM_AUTO_CHECKPOINT", "ENGRAM_BIN", "ENGRAM_CMDLOG", "ENGRAM_CONTEXT", "ENGRAM_DATA_DIR",
@@ -67,6 +67,15 @@ function stubScript(key: "ENGRAM_MATCH_SCRIPT" | "ENGRAM_BIN", body: string) {
 	writeFileSync(path, `#!/bin/bash\nset -euo pipefail\n${body}\n`, { mode: 0o700 });
 	process.env[key] = path;
 }
+
+test("foreground timeout keeps one kill-after option and supplies a default", async () => {
+	writeFileSync(join(cwd, "timeout"), '#!/bin/sh\nprintf "%s\\n" "$*"\n', { mode: 0o700 });
+	const options = { cwd, env: { PATH: `${cwd}:${process.env.PATH}` }, signal: AbortSignal.timeout(3_000) };
+	const run = (...args: string[]) => runHookCommand("bash", ["-c", 'timeout "$@"', "timeout-test", ...args], options);
+	expect(await run("-k", "1", "3", "true")).toBe("--foreground -k 1 3 true\n");
+	expect(await run("--kill-after=1", "3", "true")).toBe("--foreground --kill-after=1 3 true\n");
+	expect(await run("3", "true")).toBe("--foreground --kill-after=0.25 3 true\n");
+});
 
 const content = [{ type: "text", text: "original result" }];
 const structuredContent = { kept: true };

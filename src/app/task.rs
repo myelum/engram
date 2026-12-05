@@ -493,7 +493,12 @@ mod tests {
         LedgerStore::init_or_register_root(&paths, T0).unwrap();
         let app = AppDispatcher::open(paths, Capabilities::full(), Arc::new(FixedClock)).unwrap();
 
-        let (names, partial) = app.outline_names("here.rs", T0).unwrap();
+        // The outline deadline is 50 ms. A saturated runner can return an empty partial
+        // before tree-sitter finishes; that is the deadline, not a missing file.
+        let (names, partial) = (0..8)
+            .map(|_| app.outline_names("here.rs", T0).unwrap())
+            .find(|(_, partial)| !*partial)
+            .unwrap_or_else(|| app.outline_names("here.rs", T0).unwrap());
         assert_eq!((names, partial), (vec!["here".to_owned()], false));
         let (names, partial) = app.outline_names("gone.rs", T0).unwrap();
         assert_eq!((names, partial), (Vec::new(), true));

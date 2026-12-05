@@ -15,10 +15,22 @@ const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 type HookOptions = { cwd: string; signal: AbortSignal; env?: NodeJS.ProcessEnv; input?: string };
 
-// Change directory in the child so a stalled mount cannot block spawn in Pi. GNU timeout
-// otherwise starts its own group, hiding the shared scripts' subprocesses from group kill.
+// Change directory in the child so a stalled mount cannot block spawn in Pi.
 const RUN_IN_CWD = 'cd -- "$1" || exit; shift; exec -- "$@"';
-const FOREGROUND_TIMEOUT = '() { command timeout --foreground --kill-after=0.25 "$@"; }';
+// Keep timeout in the hook's process group. Only supply a grace period if the script omitted
+// one: uutils timeout rejects duplicate --kill-after options (GNU accepts the last one).
+const FOREGROUND_TIMEOUT = `() {
+	local arg
+	for arg; do
+		case "$arg" in
+			-k|-k?*|--kill-after|--kill-after=*) command timeout --foreground "$@"; return ;;
+			--) break ;;
+			-*) ;;
+			*) break ;;
+		esac
+	done
+	command timeout --foreground --kill-after=0.25 "$@";
+}`;
 
 /** Runs an isolated hook process group with bounded output and best-effort cancellation. */
 export function runHookCommand(command: string, args: string[], options: HookOptions): Promise<string | null> {

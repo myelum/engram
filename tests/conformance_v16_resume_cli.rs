@@ -18,6 +18,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use serde_json::Value;
+
+mod alias_out;
 use tempfile::TempDir;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -164,16 +166,23 @@ impl Project {
         (code, v["error"].clone())
     }
 
-    /// Asserts two CLI forms yield byte-identical output, retrying across second boundaries.
+    /// Asserts two CLI forms yield the same result. Raw bytes are the fast path; `observedAt`
+    /// and `asOf` are removed before the JSON compare.
     fn assert_same(&self, a: &[&str], b: &[&str]) {
-        let mut pair = (self.run(a), self.run(b));
-        for _ in 0..4 {
-            if pair.0 == pair.1 {
-                break;
-            }
-            pair = (self.run(a), self.run(b));
-        }
-        assert_eq!(pair.0, pair.1, "{a:?} differs from {b:?}");
+        let pair = (self.run(a), self.run(b));
+        alias_out::assert_equivalent(
+            alias_out::CliOutput {
+                code: pair.0.code,
+                stdout: &pair.0.stdout,
+                stderr: &pair.0.stderr,
+            },
+            alias_out::CliOutput {
+                code: pair.1.code,
+                stdout: &pair.1.stdout,
+                stderr: &pair.1.stderr,
+            },
+            &format!("{a:?} differs from {b:?}"),
+        );
         assert_eq!(pair.0.code, Some(0), "{a:?}: {:?}", pair.0);
     }
 }

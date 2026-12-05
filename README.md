@@ -6,13 +6,42 @@
 
 One Rust binary. One auditable SQLite Merkle ledger (`engram.db`) and one disposable per-worktree code index (`cache.db`). No embeddings, no vector DB, no account, no cloud service, and no background daemon.
 
-**v1.7.0 release candidate** · [1.7 results and token experiments](docs/ENGRAM-1.7-EVIDENCE.md) · [Live showcase & benchmarks](https://engram.erzago.duckdns.org/) · [Benchmark report](docs/BENCHMARK-REPORT.md) · [Architecture](docs/ARCHITECTURE.md)
+**v1.7.0** · [1.7 results and token experiments](docs/ENGRAM-1.7-EVIDENCE.md) · [Live showcase & benchmarks](https://engram.erzago.duckdns.org/) · [Benchmark report](docs/BENCHMARK-REPORT.md) · [Architecture](docs/ARCHITECTURE.md)
+
+## Install
+
+Rust **1.99** or newer. From this checkout:
+
+```sh
+cargo install --path .
+engram admin init
+engram admin index --all
+```
+
+`cargo install --path .` puts `engram` on `PATH`. `engram admin` lists the operator commands, including `init`, `index` and `mcp`. Those three still run as hidden top-level aliases (`engram init`, `engram mcp`); `engram --help` shows the everyday verbs (`brief`, `recall`, `remember`, `handoff`, `ticket`, `admin`).
+
+```sh
+engram admin boot
+engram brief
+engram brief "fix the retry loop"
+engram remember --kind invariant --title "Atomic NTFS replace" \
+  --text "Use ReplaceFileW to preserve ADS and explicit DACLs." \
+  --scope crates/my-fs/ --pin
+engram brief --story S42 --resume
+engram admin check
+```
+
+Hook up one harness. [Grok Build](#works-with-grok-build) is the short path below. Claude Code, Pi and Antigravity adapters are in [adapters/README.md](adapters/README.md). Codex has no adapter: point it at the same CLI or at stdio MCP.
+
+```sh
+grok mcp add engram -- engram admin mcp --allow-cache-refresh
+```
 
 ---
 
 ## Why we built this
 
-We build large multi-crate software across long sessions and multiple agent harnesses (Claude Code, Codex, Pi, Antigravity). Every handoff between sessions kept failing in the same three ways:
+We build large multi-crate software across long sessions and multiple agent harnesses (Claude Code, Codex, Pi, Antigravity, Grok Build). Every handoff between sessions kept failing in the same three ways:
 
 1. **Starting from scratch burns context.** Re-reading a 40-crate workspace to orient a fresh agent routinely costs 45k–440k prompt tokens and triggers exploration timeouts before a single line is edited.
 2. **Prose handoffs silently go stale.** A markdown note looks cheap until someone edits a file locally, closes an upstream dependency, or runs a check on Linux while Windows stays untested. The next agent either trusts stale prose or spends 50k–190k tokens re-verifying git state by hand.
@@ -99,7 +128,32 @@ Not everything stays worth reading. Each memory kind loses half its heat on its 
 
 ### Code by verified reference, across every harness
 
-In-process `gix` + `tree-sitter` indexes declarations and call sites into SQLite FTS5 (`4,593` files in `5.88 s` cold, `0.47 s` median warm on a 40-crate Rust workspace). Claude Code, Codex, Pi, Antigravity, and CI all share the exact same **JSON CLI and stdio MCP** interface; linked Git worktrees share one ledger while keeping isolated code caches.
+In-process `gix` + `tree-sitter` indexes declarations and call sites into SQLite FTS5 (`4,593` files in `5.88 s` cold, `0.47 s` median warm on a 40-crate Rust workspace). Claude Code, Pi, Antigravity and Grok Build share that **JSON CLI and stdio MCP** through opt-in adapters. Codex uses the same CLI and MCP and has no adapter. CI can call the CLI. Linked Git worktrees share one ledger while keeping isolated code caches.
+
+---
+
+## Works with Grok Build
+
+Grok Build (the `grok` CLI, and the Agents Window) uses the same binary as every other harness. `ENGRAM_HARNESS=grok-build`. Nothing runs until you register it. Full notes, including leases, are in [adapters/README.md](adapters/README.md).
+
+**MCP.** `grok mcp add` writes `~/.grok/config.toml`. `--scope project` writes `.grok/config.toml` in the repo instead.
+
+```sh
+grok mcp add engram -- engram admin mcp --allow-cache-refresh
+```
+
+```toml
+[mcp_servers.engram]
+command = "engram"
+args = ["admin", "mcp", "--allow-cache-refresh"]
+```
+
+Add `--allow-write` only when the model should change the ledger. Omit it for a read-only reviewer.
+
+**Hooks.** The two surfaces do not share a config file.
+
+- **Terminal UI.** Copy [adapters/grok-build/hooks.tui.json](adapters/grok-build/hooks.tui.json) to `~/.grok/hooks/engram.json`, or to `<repo>/.grok/hooks/engram.json`, and replace `/path/to/engram` with your checkout. A project hook needs `/hooks-trust` (or `grok --trust`) the first time. `SessionEnd` defaults to a **1.5s** timeout and clips anything above 60s, so the file sets **15s**: long enough for the auto checkpoint, inside the clip. The Terminal UI ignores stdout on passive events (`SessionStart`, `PostToolUse`, `SessionEnd`), so this file does not register the boot block or the file notes. It does save the checkpoint, and it keeps a story lease when `ENGRAM_STORY` is set.
+- **Agents Window.** Copy [adapters/grok-build/hooks.agents.json](adapters/grok-build/hooks.agents.json) to `~/.cursor/hooks.json` or `<repo>/.cursor/hooks.json` (the Agents Window paths), with the same path edit. One `sessionStart` command returns a single `additional_context` (boot block, then the whole handoff) and sets `env.ENGRAM_HARNESS=grok-build`. `postToolUse` on `Read` or `Write` returns file notes the same way. `sessionEnd` uses the same 15s timeout.
 
 ---
 
@@ -142,42 +196,13 @@ Explore both interactive suites (read-only + end-to-end coding) and Pareto front
 
 ---
 
-## Quick start
+## Upgrading from 1.5
 
-```sh
-cargo build --release
-engram init
-engram admin index --all
+1.6 answers `migration_required` until you run `engram admin migrate --backup-dir <dir>` once per project (ledger schema v6). `<dir>` must be owner-only (`chmod 700`). Then run `engram admin index --all` in each worktree. A 1.5 binary refuses a v6 ledger.
 
-# Orient a fresh session
-engram admin boot
-engram brief                        # the dirty worktree
-engram brief "fix the retry loop"   # symbols, memories and one test
+To go back to 1.5, stop every engram client. On Linux the ledger is `~/.local/share/engram/projects/<key>/engram.db`, and `~/.local/share/engram/roots.json` maps each root to its key. Move `engram.db`, `engram.db-wal` and `engram.db-shm` aside, copy the `pre-migrate-*.db` in as `engram.db`, reinstall 1.5 and run `engram admin check`. Do not use `restore` for this. Writes made after the migration are lost.
 
-# Save a scoped invariant for one subsystem
-engram remember --kind invariant --title "Atomic NTFS replace" \
-  --text "Use ReplaceFileW to preserve ADS and explicit DACLs." \
-  --scope crates/my-fs/ --pin
-
-# Resume or delegate a story with live drift & check staleness
-engram brief --story S42 --resume
-engram brief --story S42 --format md
-
-# Verify ledger integrity
-engram admin check
-```
-
-To give an agent the tools over MCP (in an unregistered folder the server connects but lists none):
-
-```bash
-claude mcp add --scope user engram -- engram mcp --allow-cache-refresh
-```
-
-[adapters/README.md](adapters/README.md) covers the Claude Code, Pi and Antigravity adapters and MCP write access. [docs/AGENTS-SNIPPET.md](docs/AGENTS-SNIPPET.md) is a short block to paste into a project’s `AGENTS.md`.
-
-**Upgrading from 1.5:** 1.6 answers `migration_required` until you run `engram migrate --backup-dir <dir>` once per project (ledger schema v6). `<dir>` must be owner-only (`chmod 700`). Then run `engram admin index --all` in each worktree. A 1.5 binary refuses a v6 ledger.
-
-To go back to 1.5, stop every engram client. On Linux the ledger is `~/.local/share/engram/projects/<key>/engram.db`, and `~/.local/share/engram/roots.json` maps each root to its key. Move `engram.db`, `engram.db-wal` and `engram.db-shm` aside, copy the `pre-migrate-*.db` in as `engram.db`, reinstall 1.5 and run `engram check`. Do not use `restore` for this. Writes made after the migration are lost.
+[adapters/README.md](adapters/README.md) covers the Claude Code, Pi, Antigravity and Grok Build adapters and MCP write access. [docs/AGENTS-SNIPPET.md](docs/AGENTS-SNIPPET.md) is a short block to paste into a project’s `AGENTS.md`.
 
 ---
 
@@ -192,7 +217,7 @@ To go back to 1.5, stop every engram client. On Linux the ledger is `~/.local/sh
 | `ticket` | `ready`, `show`, `new`, `set`, `link`, `unlink`. |
 | `admin` | Maintenance (`engram admin` lists it) and the operator commands below. |
 
-Every v1.0–1.5 spelling (`boot`, `resume`, `memory-search`, `outline`, `commit`, `claim`, …) still works as a hidden alias with identical output. `engram match --path <file>` (memories for one file) and `engram impact <path>...` (suggested test commands) serve hooks and tools. engram never runs the commands `impact` prints; running one runs repository code, like any test run.
+Every v1.0–1.5 spelling (`boot`, `resume`, `memory-search`, `outline`, `commit`, `claim`, …) still works as a hidden alias with identical output. `init` and `mcp` are listed by `engram admin`; `engram init` and `engram mcp` are the same hidden aliases. `engram match --path <file>` (memories for one file) and `engram impact <path>...` (suggested test commands) serve hooks and tools. engram never runs the commands `impact` prints; running one runs repository code, like any test run.
 
 A dirty-tree `brief` reads changes only in ignored, excluded or secret-named files as clean. File discovery has a 50 ms deadline, so a loaded machine can report `truncated`. The dirty probe stops at 64 MiB of hashing or 2 s.
 
@@ -215,7 +240,7 @@ A dirty-tree `brief` reads changes only in ignored, excluded or secret-named fil
 
 | Variable | Effect |
 | --- | --- |
-| `ENGRAM_AUTO_INIT` | `on`: the context and Antigravity adapters register an eligible Git repository. `off`: `engram init --auto` skips. |
+| `ENGRAM_AUTO_INIT` | `on`: the context and Antigravity adapters register an eligible Git repository. `off`: `engram admin init --auto` skips. |
 | `ENGRAM_HANDOFF_START` | `on`: the Claude Code boot block only points to the whole-handoff block. `off`: no whole-handoff block. |
 | `ENGRAM_MATCH` | `off`: no per-file notes (Antigravity also skips auto-init). |
 | `ENGRAM_AUTO_CHECKPOINT` | `off`: no checkpoint at session end. Otherwise the registered hooks save one, **also without `ENGRAM_STORY`**. |
@@ -246,4 +271,15 @@ What started as a weekend experiment to stop agents from forgetting yesterday’
 
 ---
 
-[Live Showcase](https://engram.erzago.duckdns.org/) · [Architecture](docs/ARCHITECTURE.md) · [Benchmark Report](docs/BENCHMARK-REPORT.md) · [Roadmap](docs/ROADMAP.md) · [Original RECON notes](docs/archive/recon/README.md)
+## License
+
+Engram is dual-licensed under your choice of:
+
+- the MIT license ([LICENSE-MIT](LICENSE-MIT))
+- the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+
+Copyright 2026 Claudiu Tancau / trykA. The `license` field in `Cargo.toml` is `MIT OR Apache-2.0`.
+
+---
+
+[Live Showcase](https://engram.erzago.duckdns.org/) · [Architecture](docs/ARCHITECTURE.md) · [Benchmark Report](docs/BENCHMARK-REPORT.md) · [Roadmap](docs/ROADMAP.md) · [License](#license) · [Original RECON notes](docs/archive/recon/README.md)
