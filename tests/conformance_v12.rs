@@ -215,6 +215,20 @@ fn v12_budget_defaults_independent_clamps_and_floor() {
     );
 }
 
+/// True when `outline` missed the 50 ms interactive deadline and returned an empty partial.
+/// `truncated` stays false on that path; the miss is `skipped.busy` or `skipped.discoveryLimit`.
+fn outline_needs_deadline_retry(out: &Value, symbols: usize) -> bool {
+    let got = out["data"]["items"]
+        .as_array()
+        .map(|items| items.len())
+        .unwrap_or(0);
+    if got == symbols {
+        return false;
+    }
+    let skipped = &out["data"]["skipped"];
+    skipped["busy"].as_u64().unwrap_or(0) > 0 || skipped["discoveryLimit"].as_u64().unwrap_or(0) > 0
+}
+
 #[test]
 fn v12_outline_over_16kib_payload_and_mcp_escaped_outer_frame() {
     let (_tmp, paths, _clock, mut disp, _genesis) = open_fixture(1_795_700_000);
@@ -236,10 +250,17 @@ fn v12_outline_over_16kib_payload_and_mcp_escaped_outer_frame() {
     }
     fs::write(paths.root_path.join("src/big_outline.rs"), &src).unwrap();
 
-    let (raw, out, rc) = send_raw(
-        &mut disp,
-        json!({"v": 1, "op": "outline", "args": {"path": "src/big_outline.rs"}}),
-    );
+    // A saturated runner can spend the 50 ms outline deadline before tree-sitter finishes.
+    // Retry that partial only; any other empty result still fails the assertions below.
+    let outline_req = json!({"v": 1, "op": "outline", "args": {"path": "src/big_outline.rs"}});
+    let mut attempt = send_raw(&mut disp, outline_req.clone());
+    for _ in 0..7 {
+        if attempt.2 != 0 || !outline_needs_deadline_retry(&attempt.1, 60) {
+            break;
+        }
+        attempt = send_raw(&mut disp, outline_req.clone());
+    }
+    let (raw, out, rc) = attempt;
     assert_eq!(rc, 0, "{out}");
     assert_eq!(
         out["truncated"], false,
@@ -280,14 +301,26 @@ fn v12_outline_over_16kib_payload_and_mcp_escaped_outer_frame() {
         .unwrap();
     stdin.flush().unwrap();
 
-    let mcp_out = send_mcp(
-        &mut stdin,
-        &mut stdout,
-        json!({
-            "jsonrpc":"2.0","id":2,"method":"tools/call",
-            "params":{"name":"engram_outline","arguments":{"args":{"path":"src/big_outline.rs"}}}
-        }),
-    );
+    let mcp_req = json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"engram_outline","arguments":{"args":{"path":"src/big_outline.rs"}}}
+    });
+    let mut mcp_out = send_mcp(&mut stdin, &mut stdout, mcp_req.clone());
+    for _ in 0..7 {
+        let text = mcp_out["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("");
+        if text == raw.trim_end_matches('\n') {
+            break;
+        }
+        let Ok(parsed) = serde_json::from_str::<Value>(text) else {
+            break;
+        };
+        if !outline_needs_deadline_retry(&parsed, 60) {
+            break;
+        }
+        mcp_out = send_mcp(&mut stdin, &mut stdout, mcp_req.clone());
+    }
     assert!(
         mcp_out["error"].is_null(),
         "MCP frame must carry >16 KiB escaped outline cleanly: {mcp_out}"
