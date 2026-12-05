@@ -133,7 +133,6 @@ mod tests {
 
     #[test]
     fn each_kind_reads_only_its_own_fact() {
-        // Path kinds must not consult symbol/literal facts and vice versa.
         let only_path = facts(Some(false), None, None);
         assert_eq!(
             evaluate(&pred(PredicateKind::PathExists), &only_path),

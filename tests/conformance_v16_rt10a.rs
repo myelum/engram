@@ -150,14 +150,12 @@ fn v16_quirks_add_list_remove() {
         assert_eq!(mode.mode() & 0o777, 0o600);
     }
 
-    // The read op works through the real binary, including under --read-only.
     for flags in [&[][..], &["--read-only"][..]] {
         let listed = cli_request(&paths, flags, &list_req());
         assert_eq!(listed_texts(&listed), [ZSH, RG], "{listed}");
         assert_eq!(listed["data"]["items"][0], expected, "{listed}");
     }
 
-    // Idempotent by value: same text and tags rewrite nothing; other tags are a conflict.
     let before = fs::read(machine.quirks_file()).unwrap();
     let again = run(&mut op, &add_req(ZSH, &["zsh", "shell"]));
     assert_eq!(again["data"], expected, "{again}");
@@ -165,7 +163,6 @@ fn v16_quirks_add_list_remove() {
     assert_eq!(retagged["error"]["code"], "conflict", "{retagged}");
     assert_eq!(fs::read(machine.quirks_file()).unwrap(), before);
 
-    // Remove returns the deleted record, so the owner can add it back.
     let removed = run(&mut op, &remove_req(&quirk_id(ZSH)));
     assert_eq!(removed["data"], expected, "{removed}");
     assert_eq!(listed_texts(&run(&mut op, &list_req())), [RG]);
@@ -178,7 +175,6 @@ fn v16_quirk_writes_require_operator() {
     let machine = Machine::new();
     let paths = machine.project("repo");
 
-    // `engram request` has full caps but is never the operator channel (D4).
     for (req, message) in [
         (
             add_req(ZSH, &[]),
@@ -223,7 +219,6 @@ fn v16_quirks_refuse_secrets_and_a_65th_item() {
     let paths = machine.project("repo");
     let mut op = open_app(&paths, Capabilities::operator());
 
-    // Tags are not screened at the wire boundary; the store blocks them.
     let secret = run(&mut op, &add_req(ZSH, &["npm_abcdefghijklmnop"]));
     assert_eq!(secret["error"]["code"], "secret_blocked", "{secret}");
     assert_eq!(
@@ -253,7 +248,6 @@ fn v16_quirks_respect_the_output_budget() {
     let paths = machine.project("repo");
     let mut op = open_app(&paths, Capabilities::operator());
 
-    // An over-budget receipt must leave the file untouched.
     let mut long = add_req(&"zq9 ".repeat(75), &[]);
     long["budget"] = json!({ "tokens": 128 });
     let over = run(&mut op, &long);

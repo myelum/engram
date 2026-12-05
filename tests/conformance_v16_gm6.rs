@@ -40,7 +40,6 @@ impl Project {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        // A parse error exits before stdin is read, which can break the pipe.
         if let Err(err) = child.stdin.take().unwrap().write_all(stdin.as_bytes()) {
             assert_eq!(err.kind(), ErrorKind::BrokenPipe, "{args:?}: {err}");
         }
@@ -100,7 +99,6 @@ fn v16_gm6_stdin_json_supersedes_and_pre_16_flags_stay_ignored() {
         "summary": "two",
         "supersedeLatest": true,
     });
-    // 1.5 accepted and ignored a content flag beside --stdin; that does not change.
     let saved = p.ok(
         &["handoff", "save", "--stdin", "--summary", "ignored"],
         &body.to_string(),

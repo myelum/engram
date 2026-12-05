@@ -133,7 +133,6 @@ fn v11_cache_v3_normalized_call_sites_pagination_and_v2_auto_rebuild() {
     assert_eq!(rc, 0, "{idx_v}");
     assert_eq!(idx_v["data"]["indexed"], 4);
 
-    // Inspect raw cache.db: v4 schema, declarations ONLY in `symbols`/`symbol_fts`, calls ONLY in `call_sites`!
     {
         let conn = Connection::open(&paths.cache_db).unwrap();
         let ver: i32 = conn
@@ -162,7 +161,6 @@ fn v11_cache_v3_normalized_call_sites_pagination_and_v2_auto_rebuild() {
         assert!(call_count >= 8, "expected >=8 call_sites, got {call_count}");
     }
 
-    // `recall` with includeCalls:false returns ONLY declarations.
     let (decl_only, rc) = send(
         &mut disp,
         json!({"v":1,"op":"recall","args":{"query":"compute_token_0","includeCalls":false}}),
@@ -172,8 +170,6 @@ fn v11_cache_v3_normalized_call_sites_pagination_and_v2_auto_rebuild() {
     assert_eq!(decl_items.len(), 4);
     assert_eq!(decl_items[0]["kind"], "fn");
 
-    // `recall` with includeCalls:true returns exact decls + exact calls
-    // and paginates deterministically with limit=2 across both tables with zero duplicates!
     let mut cursor: Option<String> = None;
     let mut seen_locs: BTreeSet<(String, String, u64)> = BTreeSet::new();
     let mut saw_decl = false;
@@ -220,7 +216,6 @@ fn v11_cache_v3_normalized_call_sites_pagination_and_v2_auto_rebuild() {
         seen_locs.len()
     );
 
-    // Non-exact call recall (`compute_token_helper` matches `compute_token_helper_v2` calls)!
     let (nonexact_calls, rc) = send(
         &mut disp,
         json!({"v":1,"op":"recall","args":{"query":"compute_token_helper","includeCalls":true,"limit":10}}),
@@ -228,7 +223,6 @@ fn v11_cache_v3_normalized_call_sites_pagination_and_v2_auto_rebuild() {
     assert_eq!(rc, 0, "{nonexact_calls}");
     assert_eq!(nonexact_calls["data"]["items"].as_array().unwrap().len(), 4);
 
-    // Verify query_nonexact_calls uses indexed ordered scan without TEMP B-TREE sort!
     {
         let conn = Connection::open(&paths.cache_db).unwrap();
         let mut stmt = conn
@@ -252,7 +246,6 @@ fn v11_cache_v3_normalized_call_sites_pagination_and_v2_auto_rebuild() {
         );
     }
 
-    // Simulate legacy v3 cache.db -> index automatically rebuilds to v4 without disturbing ledger!
     drop(disp);
     {
         let conn = Connection::open(&paths.cache_db).unwrap();
@@ -279,7 +272,6 @@ fn v11_cache_v3_normalized_call_sites_pagination_and_v2_auto_rebuild() {
 fn v11_ticket_patch_dry_run_and_applied_summary() {
     let (_tmp, paths, _clock, mut disp, genesis) = open_fixture(1_795_700_000);
 
-    // Seed Epic E1 + Story S1 (todo) + Story S2 (todo)
     let (seed, rc) = send(
         &mut disp,
         json!({
@@ -304,7 +296,6 @@ fn v11_ticket_patch_dry_run_and_applied_summary() {
     assert!(seed["data"].get("dryRun").is_none());
     let head1 = seed["data"]["snapshot"].as_str().unwrap().to_owned();
 
-    // Acquire live claim on S1 to test dryRun with releaseClaim.
     let (cl, rc) = send(
         &mut disp,
         json!({
@@ -320,7 +311,6 @@ fn v11_ticket_patch_dry_run_and_applied_summary() {
     assert_eq!(rc, 0, "{cl}");
     let claim_id = cl["data"]["claimId"].as_str().unwrap().to_owned();
 
-    // Dry-run commit (NO requestId!) with ticket.patch + memory.put + edge.add + releaseClaim.
     let (dry, rc) = send(
         &mut disp,
         json!({
@@ -352,7 +342,6 @@ fn v11_ticket_patch_dry_run_and_applied_summary() {
     assert_eq!(dry["data"]["applied"]["tickets"][0]["status"], "doing");
     assert!(dry["data"].get("releasedEventId").is_none());
 
-    // Prove ZERO side effects after dry-run: HEAD is still head1, claim is still active, D1 does not exist!
     let (boot_v, _) = send(&mut disp, json!({"v":1,"op":"boot","args":{}}));
     assert_eq!(boot_v["data"]["snapshot"], head1);
     let (claims_v, _) = send(&mut disp, json!({"v":1,"op":"claims","args":{}}));
@@ -364,7 +353,6 @@ fn v11_ticket_patch_dry_run_and_applied_summary() {
     assert_eq!(rc, 2);
     assert_eq!(insp_missing["error"]["code"], "not_found");
 
-    // Reject invalid ticket.patch cases: empty patch, epic status patch, doing without owner, done without acceptance.
     let bad_empty = serde_json::to_vec(&json!({
         "v": 1, "op": "commit",
         "args": {"expectHead": head1, "message": "bad", "dryRun": true, "changes": [{"type":"ticket.patch","id":"S1"}]}
@@ -388,7 +376,6 @@ fn v11_ticket_patch_dry_run_and_applied_summary() {
     assert_eq!(rc, 3);
     assert_eq!(bad_owner["error"]["code"], "invalid_transition");
 
-    // Real commit via ticket.patch: S1 todo -> doing -> done, plus epic title patch!
     let (c2, rc) = send(
         &mut disp,
         json!({
@@ -407,7 +394,6 @@ fn v11_ticket_patch_dry_run_and_applied_summary() {
     assert_eq!(rc, 0, "{c2}");
     let head2 = c2["data"]["snapshot"].as_str().unwrap().to_owned();
 
-    // Verify S1 retained epic/title/priority while updating status+owner!
     let (insp_s1, rc) = send(
         &mut disp,
         json!({"v":1,"op":"inspect","args":{"kind":"ticket","id":"S1"}}),
@@ -419,7 +405,6 @@ fn v11_ticket_patch_dry_run_and_applied_summary() {
     assert_eq!(insp_s1["data"]["item"]["status"], "doing");
     assert_eq!(insp_s1["data"]["item"]["owner"], "worker-1");
 
-    // Finish S1 via ticket.patch (only id + status + acceptance!).
     let (c3, rc) = send(
         &mut disp,
         json!({
@@ -436,7 +421,6 @@ fn v11_ticket_patch_dry_run_and_applied_summary() {
     assert_eq!(c3["data"]["applied"]["claimsRevoked"], 1);
     assert!(disp.ledger().unwrap().deep_check().is_ok());
 
-    // CLI `--dry-run` works cleanly without `--request-id`!
     let cli_changes = serde_json::to_vec(&json!([
         {"type": "ticket.patch", "id": "S2", "priority": 0}
     ]))
@@ -464,7 +448,6 @@ fn v11_ticket_patch_dry_run_and_applied_summary() {
 fn v11_terminal_lease_heartbeat_audit_and_real_v1_to_v2_migration() {
     let (_tmp, paths, clock, mut disp, genesis) = open_fixture(1_795_700_000);
 
-    // Seed E1 + S1 + S2
     let (seed, rc) = send(
         &mut disp,
         json!({
@@ -483,7 +466,6 @@ fn v11_terminal_lease_heartbeat_audit_and_real_v1_to_v2_migration() {
     );
     assert_eq!(rc, 0, "{seed}");
 
-    // Path A: claim -> 2 heartbeats -> release => released event carries lastHeartbeatAt + beatCount=2.
     let (c1, _) = send(
         &mut disp,
         json!({
@@ -515,7 +497,6 @@ fn v11_terminal_lease_heartbeat_audit_and_real_v1_to_v2_migration() {
     );
     assert_eq!(rc, 0);
 
-    // Path B: claim S2 -> 1 heartbeat -> expire -> takeover => expired event carries beatCount=1 + lastHeartbeatAt.
     clock.set(1_795_700_100);
     let (c2, _) = send(
         &mut disp,
@@ -535,7 +516,7 @@ fn v11_terminal_lease_heartbeat_audit_and_real_v1_to_v2_migration() {
         json!({"v":1,"op":"heartbeat","args":{"story":"S2","claimId":cid2,"run":"44440000-0000-4000-8000-000000000002","beatSeq":1,"model":"qwen4-max"}}),
     );
     assert_eq!(rc, 0);
-    clock.set(1_795_700_300); // > 120 + 90
+    clock.set(1_795_700_300);
     let (c3, rc) = send(
         &mut disp,
         json!({
@@ -549,7 +530,6 @@ fn v11_terminal_lease_heartbeat_audit_and_real_v1_to_v2_migration() {
     );
     assert_eq!(rc, 0, "{c3}");
     let cid3: i64 = c3["data"]["claimId"].as_str().unwrap().parse().unwrap();
-    // Path C: operator revoke on c3 with 0 heartbeats => revoked event carries beatCount=0 + lastHeartbeatAt.
     disp.ledger_mut()
         .unwrap()
         .operator_revoke("S2", cid3, &|| 1_795_700_310)
@@ -580,7 +560,6 @@ fn v11_terminal_lease_heartbeat_audit_and_real_v1_to_v2_migration() {
         engram::contract::format_utc_timestamp(1_795_700_300)
     );
 
-    // Real v1.0 -> v2 migration test via CLI `engram migrate`!
     drop(disp);
     let mig_tmp = TempDir::new().unwrap();
     let mig_root = mig_tmp.path().join("v1proj");
@@ -596,7 +575,6 @@ fn v11_terminal_lease_heartbeat_audit_and_real_v1_to_v2_migration() {
         compute_root_id(&canon),
         canon,
     );
-    // Downgrade the freshly initialized DB to a genuine v1.0 schema (exact MIGRATION_V1_SQL layout)!
     {
         let conn = Connection::open(&mig_paths.ledger_db).unwrap();
         let v1_checksum = migration_checksum(LEDGER_MIGRATIONS[0].sql);
@@ -628,12 +606,10 @@ fn v11_terminal_lease_heartbeat_audit_and_real_v1_to_v2_migration() {
             .unwrap();
         conn.pragma_update(None, "user_version", 1).unwrap();
     }
-    // Opening a v1 ledger directly must fail with `migration_required` (exit 2).
     let (need_mig, rc) = run_cli(&mig_root, &mig_data, &["status"], None);
     assert_eq!(rc, 2, "{need_mig}");
     assert_eq!(need_mig["error"]["code"], "migration_required");
 
-    // Run real `engram migrate --backup-dir <dir>` (upgrades v1 -> v6 = 5 migrations)!
     let (mig_out, rc) = run_cli(
         &mig_root,
         &mig_data,
@@ -687,7 +663,6 @@ fn v11_outline_default_budget_and_limit_fit_300_line_rust_file_untruncated() {
 fn v11_structured_handoff_clean_session_250k_loop_and_auto_resolve() {
     let (_tmp, paths, clock, mut disp, genesis) = open_fixture(1_795_700_000);
 
-    // Seed Epic E1 + Story S1 (doing)
     let (seed, rc) = send(
         &mut disp,
         json!({
@@ -706,7 +681,6 @@ fn v11_structured_handoff_clean_session_250k_loop_and_auto_resolve() {
     assert_eq!(rc, 0, "{seed}");
     let head1 = seed["data"]["snapshot"].as_str().unwrap().to_owned();
 
-    // Save handoff #1 at ~248k tokens.
     let (hs1, rc) = send(
         &mut disp,
         json!({
@@ -732,7 +706,6 @@ fn v11_structured_handoff_clean_session_250k_loop_and_auto_resolve() {
     assert_eq!(hs1["data"]["handoffId"], "1");
     assert_eq!(hs1["data"]["snapshot"], head1);
 
-    // Idempotent replay returns exact same receipt; mismatched payload fails with IdempotencyMismatch!
     let (hs1_replay, rc) = send(
         &mut disp,
         json!({
@@ -769,7 +742,6 @@ fn v11_structured_handoff_clean_session_250k_loop_and_auto_resolve() {
     assert_eq!(rc, 3);
     assert_eq!(hs_mismatch["error"]["code"], "idempotency_mismatch");
 
-    // Secret screening rejects credentials in handoff summary AND touchedFiles!
     let bad_sec = serde_json::to_vec(&json!({
         "v": 1, "op": "handoff_save",
         "args": {
@@ -796,7 +768,6 @@ fn v11_structured_handoff_clean_session_250k_loop_and_auto_resolve() {
         engram::contract::ErrorCode::SecretBlocked
     );
 
-    // Reject combining `handoff.id` with list filters (`story`, `includeResolved`, `cursor`).
     let bad_combo = serde_json::to_vec(&json!({
         "v": 1, "op": "handoff",
         "args": {"id": "1", "story": "S1"}
@@ -807,7 +778,6 @@ fn v11_structured_handoff_clean_session_250k_loop_and_auto_resolve() {
         engram::contract::ErrorCode::InvalidInput
     );
 
-    // Fresh clean session runs `boot` (strictly <= 499 tokens) -> sees `latestHandoff` pointer!
     let (boot_live, rc) = send(&mut disp, json!({"v":1,"op":"boot","args":{"story":"S1"}}));
     assert_eq!(rc, 0, "{boot_live}");
     assert_eq!(boot_live["data"]["latestHandoff"]["id"], "1");
@@ -816,7 +786,6 @@ fn v11_structured_handoff_clean_session_250k_loop_and_auto_resolve() {
         "feat/clean-loop"
     );
 
-    // Historical snapshot `boot` stays snapshot-pure (no live `latestHandoff`).
     let (boot_hist, rc) = send(
         &mut disp,
         json!({"v":1,"op":"boot","args":{"snapshot":genesis}}),
@@ -824,7 +793,6 @@ fn v11_structured_handoff_clean_session_250k_loop_and_auto_resolve() {
     assert_eq!(rc, 0, "{boot_hist}");
     assert!(boot_hist["data"].get("latestHandoff").is_none());
 
-    // Read full handoff via `handoff` op -> snapshotDrifted:false, all arrays intact!
     let (ho, rc) = send(
         &mut disp,
         json!({"v":1,"op":"handoff","args":{"story":"S1"}}),
@@ -837,7 +805,6 @@ fn v11_structured_handoff_clean_session_250k_loop_and_auto_resolve() {
     assert_eq!(item["nextSteps"][0], "Wire CLI flags");
     assert_eq!(item["touchedFiles"][0], "src/store/handoff_store.rs");
 
-    // Supersede handoff #1 with handoff #2 -> #1 auto-resolved, #2 becomes active!
     clock.set(1_795_700_600);
     let (hs2, rc) = send(
         &mut disp,
@@ -859,7 +826,6 @@ fn v11_structured_handoff_clean_session_250k_loop_and_auto_resolve() {
     let (boot_after_sup, _) = send(&mut disp, json!({"v":1,"op":"boot","args":{"story":"S1"}}));
     assert_eq!(boot_after_sup["data"]["latestHandoff"]["id"], "2");
 
-    // Complete S1 via ticket.patch -> handoff #2 auto-resolves, boot is clean, drift detected on old ID!
     clock.set(1_795_701_200);
     let (done_c, rc) = send(
         &mut disp,
@@ -883,7 +849,6 @@ fn v11_structured_handoff_clean_session_250k_loop_and_auto_resolve() {
     assert_eq!(ho_hist["data"]["items"][0]["snapshotDrifted"], true);
     assert!(ho_hist["data"]["items"][0]["resolvedAt"].is_string());
 
-    // CLI handoff-save + handoff smoke test!
     let (cli_hs, rc) = run_cli(
         &paths.root_path,
         &paths.data_dir,
@@ -910,7 +875,6 @@ fn v11_structured_handoff_clean_session_250k_loop_and_auto_resolve() {
     assert_eq!(rc, 0, "{st}");
     assert_eq!(st["data"]["openHandoffs"], 1);
 
-    // Cross-epoch fencing: rollback increments epoch (1 -> 2), so superseding epoch-1 handoff #3 fails!
     let cli_ho_id = cli_hs["data"]["handoffId"].as_str().unwrap().to_owned();
     let head_done = done_c["data"]["snapshot"].as_str().unwrap().to_owned();
     let (rb, rc) = run_cli(
@@ -944,7 +908,6 @@ fn v11_structured_handoff_clean_session_250k_loop_and_auto_resolve() {
     );
     assert_eq!(rc, 2, "{cross_ep}");
     assert_eq!(cross_ep["error"]["code"], "not_found");
-    // Epoch-1 handoff remains untouched (still unresolved)!
     let (old_ho, rc) = run_cli(
         &paths.root_path,
         &paths.data_dir,
@@ -966,7 +929,6 @@ fn v11_index_all_sweeps_over_64_files_prunes_deleted_and_rejects_conflicts() {
         .unwrap();
     }
 
-    // `index --all` via JSON RequestV1 indexes all 75 files (> INDEX_PAGE_SIZE=64) in ONE call!
     let (res_all, rc) = send(&mut disp, json!({"v":1,"op":"index","args":{"all":true}}));
     assert_eq!(rc, 0, "{res_all}");
     assert_eq!(res_all["data"]["checked"], 75, "{res_all}");
@@ -974,7 +936,6 @@ fn v11_index_all_sweeps_over_64_files_prunes_deleted_and_rejects_conflicts() {
     assert!(res_all["data"]["nextCursor"].is_null(), "{res_all}");
     assert_eq!(res_all["truncated"], false, "{res_all}");
 
-    // Verify last file (#74, beyond page 1) is searchable via recall immediately!
     let (rec_last, rc) = send(
         &mut disp,
         json!({"v":1,"op":"recall","args":{"query":"sweep_fn_074"}}),
@@ -983,7 +944,6 @@ fn v11_index_all_sweeps_over_64_files_prunes_deleted_and_rejects_conflicts() {
     assert_eq!(rec_last["data"]["items"].as_array().unwrap().len(), 1);
     assert_eq!(rec_last["data"]["items"][0]["name"], "sweep_fn_074");
 
-    // Delete 3 files and run CLI `engram index --all` -> prunes deleted rows from cache.db!
     for idx in [0_u32, 35, 74] {
         fs::remove_file(paths.root_path.join(format!("src/file_{idx:03}.rs"))).unwrap();
     }
@@ -1000,7 +960,6 @@ fn v11_index_all_sweeps_over_64_files_prunes_deleted_and_rejects_conflicts() {
         assert_eq!(count, 72, "deleted files must be pruned after index --all");
     }
 
-    // Mutually exclusive: all + path and all + cursor must fail with InvalidInput!
     let err_path = decode_and_validate_request(
         br#"{"v":1,"op":"index","args":{"all":true,"path":"src/file_001.rs"}}"#,
     )
@@ -1031,8 +990,6 @@ fn v11_index_all_sweeps_over_64_files_prunes_deleted_and_rejects_conflicts() {
     assert_eq!(rc_c, 2, "{cli_conflict_c}");
     assert_eq!(cli_conflict_c["error"]["code"], "invalid_input");
 
-    // Verify paged `index` across 2 pages (72 -> delete 1 -> 71 files: 64 + 7) keeps page 1 rows
-    // intact AND prunes the deleted file on page 2 while reusing the single enumeration!
     fs::remove_file(paths.root_path.join("src/file_005.rs")).unwrap();
     let (p1, rc1) = send(&mut disp, json!({"v":1,"op":"index","args":{}}));
     assert_eq!(rc1, 0, "{p1}");
@@ -1059,7 +1016,6 @@ fn v11_index_all_sweeps_over_64_files_prunes_deleted_and_rejects_conflicts() {
         );
     }
 
-    // Verify MCP tool schema exposes boolean `all` property on `engram_index`!
     let specs = engram::transport::mcp_schemas::enabled_tool_specs(Capabilities {
         allow_cache_refresh: true,
         allow_write: false,
@@ -1111,13 +1067,11 @@ fn v11_non_racy_stat_skip_and_explicit_path_always_rehashes() {
         .set_modified(same_sec_mtime)
         .unwrap();
 
-    // First full sweep indexes both files.
     let (idx1, rc1) = send(&mut disp, json!({"v":1,"op":"index","args":{"all":true}}));
     assert_eq!(rc1, 0, "{idx1}");
     assert_eq!(idx1["data"]["checked"], 2);
     assert_eq!(idx1["data"]["indexed"], 2);
 
-    // Direct check of `can_stat_skip_bulk_file`: old file (< now_secs) skips, same-sec does NOT!
     {
         let root_fs_id = engram::store::path_fs_identity(&paths.root_path).unwrap();
         let root_handle =
@@ -1164,9 +1118,6 @@ fn v11_non_racy_stat_skip_and_explicit_path_always_rehashes() {
         );
     }
 
-    // Same-size, same-mtime edit on BOTH files:
-    // - `old_file.rs` keeps mtime = now_secs - 60 -> bulk sweep stat-skips it without hashing!
-    // - `fresh_file.rs` keeps mtime = now_secs -> bulk sweep MUST re-hash and re-index it!
     fs::write(&old_path, old_v2).unwrap();
     File::options()
         .write(true)
@@ -1213,7 +1164,6 @@ fn v11_non_racy_stat_skip_and_explicit_path_always_rehashes() {
         );
     }
 
-    // Explicit `index --path src/old_file.rs` MUST NEVER stat-skip: always hashes live bytes!
     let (idx_path, rc_path) = send(
         &mut disp,
         json!({"v":1,"op":"index","args":{"path":"src/old_file.rs"}}),
@@ -1303,7 +1253,6 @@ fn v11_batched_publish_fences_per_row_and_advances_generation_once() {
     let fg_c = cache.get_file("src/c.rs").unwrap().unwrap().file_gen;
     assert!(fg_a < fg_b && fg_b < fg_c, "file_gen must be monotonic");
 
-    // Batch 2: valid update on a.rs, stale/raced fence on b.rs, duplicate on a.rs, new d.rs!
     let batch2 = vec![
         make_item("src/a.rs", "sha256:aaa2", "fn_a2", Some(fg_a)),
         make_item(
@@ -1403,7 +1352,6 @@ fn v11_stat_skip_rejects_intermediate_symlink_swap_and_evicts() {
         "intermediate symlink swap must NEVER stat-skip even when leaf inode/mtime match"
     );
 
-    // Explicit path index must report `denied` and evict the stale cached row!
     let (idx_denied, rc_d) = send(
         &mut disp,
         json!({"v":1,"op":"index","args":{"path":"src/sub/mod.rs"}}),
@@ -1447,7 +1395,6 @@ fn v11_racy_same_second_edit_not_skipped_after_clock_advances() {
     assert_eq!(rc1, 0, "{idx1}");
     assert_eq!(idx1["data"]["indexed"], 1);
 
-    // Same-second in-place edit preserving exact byte length and mtime == t0.
     fs::write(&racy_path, v2).unwrap();
     File::options()
         .write(true)
@@ -1456,7 +1403,6 @@ fn v11_racy_same_second_edit_not_skipped_after_clock_advances() {
         .set_modified(t0_mtime)
         .unwrap();
 
-    // Advance clock to t0 + 60: mtime_secs < now_secs is NOW true, BUT mtime_secs == row.indexed_at!
     let t1 = t0 + 60;
     clock.set(t1);
 

@@ -61,7 +61,6 @@ pub fn run_stdio_loop<R: BufRead, W: Write>(
         if n == 0 {
             break;
         }
-        // Reject frames exceeding 2 MiB (including trailing LF) or unterminated EOF framing loss.
         if n > MAX_MCP_FRAME_BYTES {
             write_rpc_frame(
                 &mut writer,
@@ -132,7 +131,6 @@ pub fn handle_mcp_frame_with_state(
         return rpc_id.map(|id| rpc_error(id, -32600, "unknown JSON-RPC envelope field"));
     }
 
-    // Notifications (no `id`) update lifecycle state and emit no response.
     let Some(id) = rpc_id else {
         if method == "notifications/initialized"
             && session.phase == McpSessionPhase::AwaitingInitialized
@@ -260,5 +258,55 @@ fn read_bounded_line<R: BufRead>(
         if total >= max_bytes {
             return Ok(total);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+    use std::path::PathBuf;
+
+    use super::{
+        MAX_MCP_FRAME_BYTES, McpBinding, McpSessionPhase, McpSessionState,
+        handle_mcp_frame_with_state, run_stdio_loop,
+    };
+
+    #[test]
+    fn frame_over_the_cap_is_rejected_before_parse() {
+        let mut binding = McpBinding::Unbound {
+            cwd: PathBuf::from("."),
+        };
+        let frame = vec![b'x'; MAX_MCP_FRAME_BYTES + 1];
+        let mut out = Vec::new();
+        run_stdio_loop(&mut binding, Cursor::new(frame), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("Frame exceeds 2 MiB limit"), "{text}");
+        assert!(text.ends_with('\n'), "{text}");
+    }
+
+    #[test]
+    fn frame_at_the_cap_is_not_rejected_as_too_large() {
+        let mut binding = McpBinding::Unbound {
+            cwd: PathBuf::from("."),
+        };
+        let mut frame = vec![b'{'; MAX_MCP_FRAME_BYTES - 1];
+        frame.push(b'\n');
+        let mut out = Vec::new();
+        run_stdio_loop(&mut binding, Cursor::new(frame), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(!text.contains("exceeds 2 MiB"), "{text}");
+    }
+
+    #[test]
+    fn notification_without_id_updates_lifecycle_and_emits_nothing() {
+        let mut binding = McpBinding::Unbound {
+            cwd: PathBuf::from("."),
+        };
+        let mut session = McpSessionState {
+            phase: McpSessionPhase::AwaitingInitialized,
+        };
+        let raw = br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+        assert!(handle_mcp_frame_with_state(&mut binding, &mut session, raw).is_none());
+        assert_eq!(session.phase, McpSessionPhase::Ready);
     }
 }

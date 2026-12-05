@@ -478,7 +478,6 @@ mod tests {
     fn budget_drops_bodies_then_graphs_then_memories_then_symbols() {
         let mut budget = ROOMY;
         let mut seen = Vec::new();
-        // Each round allows one byte less than the last page, forcing exactly the next drop.
         let floor = loop {
             match pack_task_brief(brief(5, 5), false, RelaxedReads::default(), budget) {
                 Ok(page) => {

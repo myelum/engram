@@ -498,7 +498,6 @@ mod tests {
             |dispatcher| {
                 let head = dispatcher.head_hash()?;
                 reads += 1;
-                // The rival lands between this read and the write that uses it.
                 if reads == 1 {
                     assert!(commit(&mut rival, &new_epic("E2")).ok);
                 }
@@ -644,7 +643,6 @@ mod tests {
             },
         )
         .unwrap();
-        // The lookup's own error comes back; the commit, which would name `currentHead`, never ran.
         assert!(!res.ok, "{res:?}");
         assert!(!is_stale_head(&res.json_with_lf), "{res:?}");
         assert_eq!(reads, 1);

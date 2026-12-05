@@ -136,7 +136,6 @@ fn v16_quirk_order_follows_the_paths_of_the_answer() {
     add_quirks(&proj);
     enable(&proj, "on");
 
-    // The nearest manifest makes this a cargo file with a `py` extension.
     let python = proj.run("match", json!({"path": "tools/gen.py"}));
     assert_eq!(
         texts(&python)[..3],
@@ -144,7 +143,6 @@ fn v16_quirk_order_follows_the_paths_of_the_answer() {
         "{python}"
     );
 
-    // A clean tree names no path: newest first.
     let clean = proj.brief();
     assert_eq!(clean["data"]["clean"], true, "{clean}");
     assert_eq!(
@@ -159,7 +157,6 @@ fn v16_quirk_order_follows_the_paths_of_the_answer() {
         "{clean}"
     );
 
-    // Reads need no write capability.
     let mut read_only = proj.read_only();
     let raw = br#"{"v":1,"op":"match","args":{"path":"src/lib.rs"}}"#;
     let res = read_only.dispatch(decode_and_validate_request(raw).unwrap());
@@ -204,7 +201,6 @@ fn v16_unreadable_quirks_file_never_fails_the_call() {
     fs::create_dir(&file).unwrap();
     unreadable(&mut proj);
 
-    // A corrupt quirks file is no ledger fault: the handle stays usable.
     let found = proj.run("match", json!({"path": "src/lib.rs"}));
     assert_eq!(found["data"]["items"][0]["id"], "SCOPE", "{found}");
 
@@ -286,7 +282,6 @@ fn v16_quirks_go_before_any_memory_when_the_budget_is_short() {
         let full = proj.run(op, args.clone());
         assert_eq!(texts(&full), FOR_RUST, "{full}");
         assert_eq!(full["truncated"], false, "{full}");
-        // One byte short of the full page, minus what the zero-arg brief drops before quirks.
         let mut bytes = serde_json::to_string(&full).unwrap().len();
         let env = loop {
             let request = json!({"v": 1, "op": op, "args": args,

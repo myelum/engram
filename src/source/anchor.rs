@@ -231,7 +231,6 @@ mod tests {
         for (is_still_live, deadline, says) in [
             (true, expired, "timed out"),
             (false, open, "source changed"),
-            // A changed file is named as such even when the budget also ran out.
             (false, expired, "source changed"),
         ] {
             let err = confirm_anchor_read(is_still_live, deadline).unwrap_err();

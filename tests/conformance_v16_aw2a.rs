@@ -102,7 +102,6 @@ fn v16_settings_set_requires_operator() {
     let (_tmp, paths, clock) = setup();
     let denied_exit = ErrorCode::PermissionDenied.exit_code();
 
-    // Full CLI caps (`engram request`) are NOT the operator channel (D4).
     let mut app = open_app(&paths, Capabilities::full(), &clock);
     let (resp, code) = run_json(&mut app, settings_set_req(R1, "agentWrites", "provisional"));
     assert_eq!(
@@ -123,14 +122,12 @@ fn v16_settings_set_requires_operator() {
     );
     drop(app);
 
-    // Read-only caps deny the write at the existing 1.5 gate.
     let mut ro = open_app(&paths, Capabilities::read_only(), &clock);
     let (ro_resp, ro_code) = run_json(&mut ro, settings_set_req(R1, "agentWrites", "provisional"));
     assert_eq!(ro_code, denied_exit, "{ro_resp}");
     assert_eq!(ro_resp["error"]["code"], "permission_denied", "{ro_resp}");
     drop(ro);
 
-    // The operator channel (engram admin after TTY confirmation, AW2b) may write.
     let mut op = open_app(&paths, Capabilities::operator(), &clock);
     let (ok_resp, ok_code) = run_json(&mut op, settings_set_req(R1, "agentWrites", "provisional"));
     assert_eq!(ok_code, 0, "{ok_resp}");
@@ -147,7 +144,6 @@ fn v16_settings_defaults_idempotent_and_policy_event() {
     let (_tmp, paths, clock) = setup();
     let mut op = open_app(&paths, Capabilities::operator(), &clock);
 
-    // D5 defaults equal v1.5 behaviour on a fresh ledger.
     let (defaults, code) = run_json(&mut op, settings_req());
     assert_eq!(code, 0, "{defaults}");
     let s = &defaults["data"]["settings"];
@@ -158,7 +154,6 @@ fn v16_settings_defaults_idempotent_and_policy_event() {
     assert_eq!(s["draftTtlDays"], 14, "{defaults}");
     assert_eq!(s["machineQuirks"], "off", "{defaults}");
 
-    // A change logs one policy event at the current head with the request's timestamp.
     let head = op.head_hash().unwrap();
     clock.0.store(T0 + 5, Ordering::SeqCst);
     let (set1, code) = run_json(&mut op, settings_set_req(R1, "pinPolicy", "owner"));
@@ -176,7 +171,6 @@ fn v16_settings_defaults_idempotent_and_policy_event() {
     assert_eq!(policy[0]["snapshot"], head.as_str());
     assert_eq!(policy[0]["at"], format_utc_timestamp(T0 + 5).as_str());
 
-    // Idempotent by value: a new requestId with the same value changes nothing, logs nothing.
     clock.0.store(T0 + 9, Ordering::SeqCst);
     let (set2, code) = run_json(&mut op, settings_set_req(R2, "pinPolicy", "owner"));
     assert_eq!(code, 0, "{set2}");
@@ -190,7 +184,6 @@ fn v16_settings_defaults_idempotent_and_policy_event() {
         .count();
     assert_eq!(count, 1, "unchanged set must not log: {activity}");
 
-    // Reads stay side-effect free; a real change logs again.
     let (_, code) = run_json(&mut op, settings_req());
     assert_eq!(code, 0);
     let (set3, code) = run_json(&mut op, settings_set_req(R3, "pinPolicy", "open"));
@@ -205,7 +198,6 @@ fn v16_settings_defaults_idempotent_and_policy_event() {
         .count();
     assert_eq!(count, 2, "{activity}");
 
-    // D4/D8: settings ops are never MCP tools, even under operator capabilities.
     assert_eq!(
         resolve_enabled_tool_op("engram_settings", Capabilities::operator()),
         None
@@ -225,7 +217,6 @@ fn v16_settings_ops_over_cli_request() {
     let (init_val, init_code) = run_cli(&root, &data, &["init"], None);
     assert_eq!(init_code, 0, "init failed: {init_val}");
 
-    // `engram request` settings returns the effective v1.5 defaults.
     let req = settings_req().to_string();
     let (resp, code) = run_cli(&root, &data, &["request"], Some(req.as_bytes()));
     assert_eq!(code, 0, "{resp}");
@@ -233,7 +224,6 @@ fn v16_settings_ops_over_cli_request() {
     assert_eq!(resp["data"]["settings"]["agentWrites"], "legacy", "{resp}");
     assert_eq!(resp["data"]["settings"]["pinPolicy"], "open", "{resp}");
 
-    // `engram request` is not the operator channel: settings_set is permission_denied, exit 2.
     let set_req = settings_set_req(R1, "pinPolicy", "owner").to_string();
     let (resp, code) = run_cli(&root, &data, &["request"], Some(set_req.as_bytes()));
     assert_eq!(
@@ -250,13 +240,11 @@ fn v16_policy_request_id_blocks_other_writers() {
     let (_tmp, paths, clock) = setup();
     let mut op = open_app(&paths, Capabilities::operator(), &clock);
 
-    // A successful policy change records R1 only in activity_events (no requests receipt).
     let (set, code) = run_json(&mut op, settings_set_req(R1, "pinPolicy", "owner"));
     assert_eq!(code, 0, "{set}");
     assert_eq!(set["data"]["changed"], true);
     let head_before = op.head_hash().unwrap();
 
-    // A commit reusing R1 must be rejected: HEAD unchanged, no receipt saved.
     let commit_req = json!({
         "v": 1, "op": "commit",
         "args": {
@@ -291,7 +279,6 @@ fn v16_policy_request_id_blocks_other_writers() {
     assert_eq!(receipts, 0, "rejected commit must not save a receipt");
     drop(ro);
 
-    // A handoff save reusing R1 must also be rejected.
     let handoff_req = json!({
         "v": 1, "op": "handoff_save",
         "args": { "requestId": R1, "summary": "reuse policy id" }
@@ -303,7 +290,6 @@ fn v16_policy_request_id_blocks_other_writers() {
     );
     assert_eq!(resp["error"]["code"], "idempotency_mismatch", "{resp}");
 
-    // Settings keeps value-based idempotency: replaying the same settings_set is a successful no-op.
     let (replay, code) = run_json(&mut op, settings_set_req(R1, "pinPolicy", "owner"));
     assert_eq!(code, 0, "{replay}");
     assert_eq!(replay["data"]["changed"], false);

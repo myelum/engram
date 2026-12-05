@@ -116,8 +116,6 @@ fn v16_predicate_violated_after_symbol_removed() {
     );
     assert_eq!(proj.predicate_status("INV-RT3A"), "holds");
 
-    // Remove the symbol from the live file; the predicate must flip to violated
-    // without any reindex (facts come from live confined bytes).
     fs::write(proj.root.join("src/p.rs"), "fn rt3a_other() {}\n").unwrap();
     assert_eq!(proj.predicate_status("INV-RT3A"), "violated");
 }
@@ -136,7 +134,6 @@ fn v16_predicate_symbol_absent_and_missing_file() {
     fs::write(proj.root.join("src/p.rs"), "fn rt3a_other() {}\n").unwrap();
     assert_eq!(proj.predicate_status("INV-ABSENT"), "holds");
 
-    // A missing file cannot contain the symbol: exists violated, absent holds.
     proj.put_invariant(
         "16000000-0000-4000-8000-0000000000d3",
         "INV-GONE",
@@ -177,7 +174,6 @@ fn v16_predicate_path_and_literal_kinds() {
     assert_eq!(proj.predicate_status("INV-LIT"), "violated");
     fs::remove_file(proj.root.join("src/p.rs")).unwrap();
     assert_eq!(proj.predicate_status("INV-PATH"), "violated");
-    // A missing file cannot contain the literal either.
     assert_eq!(proj.predicate_status("INV-LIT"), "holds");
 }
 
@@ -185,9 +181,7 @@ fn v16_predicate_path_and_literal_kinds() {
 fn v16_predicate_unknown_when_unverifiable() {
     let proj = Project::init();
     fs::create_dir_all(proj.root.join("src")).unwrap();
-    // Oversize file (> 1 MiB): the literal scan refuses, verdict unknown.
     fs::write(proj.root.join("src/big.rs"), "a".repeat(1_048_577)).unwrap();
-    // Unsupported language: no outline facts for a plain text file.
     fs::write(proj.root.join("src/notes.txt"), "rt3a_guard\n").unwrap();
     proj.put_invariant(
         "16000000-0000-4000-8000-0000000000d7",
@@ -208,7 +202,6 @@ fn v16_predicate_unknown_when_unverifiable() {
     assert_eq!(proj.predicate_status("INV-TXT"), "unknown");
     assert_eq!(proj.predicate_status("INV-EXCL"), "unknown");
 
-    // Without verifyEvidence no live verdict is emitted at all.
     let item = proj.inspect("INV-BIG", false);
     assert!(item.get("predicateStatus").is_none(), "{item}");
 }

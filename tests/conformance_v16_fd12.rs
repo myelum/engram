@@ -55,7 +55,6 @@ fn v16_review_limit_is_validated_before_dispatch() {
     let (init_val, init_code) = run_cli(&root, &data, &["init"], None);
     assert_eq!(init_code, 0, "init failed: {init_val}");
 
-    // Invalid review input is rejected at the wire boundary before dispatch (AW7 implemented it).
     let bad_review = json!({ "v": 1, "op": "review", "args": { "limit": 201 } }).to_string();
     let (bad_resp, bad_code) = run_cli(&root, &data, &["request"], Some(bad_review.as_bytes()));
     assert_eq!(bad_code, 2);

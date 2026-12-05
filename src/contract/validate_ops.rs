@@ -436,7 +436,6 @@ mod tests {
             validate_change_op(&mut op).unwrap_err().code,
             ErrorCode::InvalidInput
         );
-        // FD7 evidence span rules apply to extraEvidence items too.
         let mut bad = ev("src/x.rs");
         bad.span_hash = Some("a".repeat(64));
         if let ChangeOp::MemoryPut { extra_evidence, .. } = &mut op {

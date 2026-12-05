@@ -207,7 +207,6 @@ fn v16_gm9_ticket_ready_pages_and_filters() {
     let at_before: Value = serde_json::from_slice(&through_ticket.stdout).unwrap();
     assert_eq!(ids(&at_before), ["S1", "S2", "S3"], "{at_before}");
 
-    // A dropped `--depth` would list stories here instead of refusing like `ready`.
     let too_deep = p.error(&["ticket", "ready", "--depth", "3"], "");
     assert_eq!(too_deep["code"], "invalid_input", "{too_deep}");
 }

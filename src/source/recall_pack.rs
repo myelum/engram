@@ -388,7 +388,6 @@ impl SourceEngine {
         literal: VerifiedRecallOutcome,
         skipped: &mut SkippedCounts,
     ) -> Result<VerifiedRecallOutcome, DomainError> {
-        // An unfinished literal page keeps its continuation cursor.
         if literal.has_unexamined {
             return Ok(literal);
         }
@@ -628,7 +627,6 @@ mod clock_tests {
             late.extend(spent.map(|(name, _)| format!("{name}, refresh={refresh}")));
         }
 
-        // A global page shows a spent deadline as a missing body. Read-only: no watermark commit.
         let global = json!({ "query": "demo_target", "body": true });
         let global: RecallArgs = serde_json::from_value(global).unwrap();
         let json = engine(&tmp).recall(&global, false, 200, BUDGET).unwrap();

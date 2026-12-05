@@ -118,7 +118,6 @@ fn head_target(repo: &gix::Repository) -> Option<gix::ObjectId> {
 fn walk_first_parent(repo: &gix::Repository, limit: usize, bounds: WalkBounds) -> CommitWalk {
     let mut walk = CommitWalk::default();
     let mut next = head_target(repo);
-    // A parent's file map is the next commit's own map, so each tree is read once.
     let mut carried: Option<FileMap> = None;
     while walk.facts.len() < limit {
         let Some(id) = next else {
@@ -360,7 +359,6 @@ mod tests {
         assert_eq!(summary_line(b"fix:\ttabs\r\nbody"), "fix: tabs");
         assert_eq!(summary_line(b""), "(no subject)");
         assert_eq!(summary_line(b"bad \xff byte"), "bad \u{fffd} byte");
-        // The fake credential starts before byte 120 and ends after it.
         let long = format!("{} ghp_{}", "x".repeat(100), "0a".repeat(18));
         assert_eq!(summary_line(long.as_bytes()), WITHHELD);
     }
@@ -397,7 +395,6 @@ mod tests {
         let (tmp, _) = two_commit_repo();
         let dir = tmp.path();
         let blob = git_pipe(dir, &["rev-parse", "HEAD:one.txt"], "");
-        // 1 KiB per entry: the 2 MiB tree is under its cap, the 20 MiB one over the ceiling.
         let tree = |entries: usize| {
             let listing: String = (0..entries)
                 .map(|n| format!("100644 blob {blob}\t{n:0>996}\n"))
@@ -484,7 +481,6 @@ mod tests {
         };
         let facts = walk_first_parent(&repo, 20, bounds).facts;
         assert_eq!(facts.len(), 2);
-        // HEAD's tree has two entries (over the bound); the root commit's tree has one.
         assert_eq!(facts[0].omitted_paths, None);
         assert!(facts[0].item.truncated && facts[0].item.paths.is_empty());
         assert_eq!(facts[1].omitted_paths, Some(0));

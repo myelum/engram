@@ -120,8 +120,6 @@ fn v16_v5_to_v6_migrate_keeps_hashes() {
     let (idx_v, rc) = run_cli(&root, &data, &["index"], None);
     assert_eq!(rc, 0, "{idx_v}");
 
-    // Seed diverse pre-v6 memories: scoped pinned invariant, decision with blob-only evidence,
-    // finding with symbol evidence + supersedes link, and an archived blocker.
     let (st0, rc) = run_cli(&root, &data, &["status"], None);
     assert_eq!(rc, 0, "{st0}");
     let head0 = st0["data"]["head"].as_str().unwrap().to_owned();
@@ -241,7 +239,6 @@ fn v16_v5_to_v6_migrate_keeps_hashes() {
         canon,
     );
 
-    // Record every rev hash and HEAD before downgrading to v5.
     let (pre_revs, pre_head) = {
         let conn = Connection::open(&paths.ledger_db).unwrap();
         let revs = load_all_memory_revs(&conn);
@@ -253,7 +250,6 @@ fn v16_v5_to_v6_migrate_keeps_hashes() {
         (revs, load_head_hex(&conn))
     };
 
-    // Downgrade DB to genuine v5 schema.
     {
         let conn = Connection::open(&paths.ledger_db).unwrap();
         conn.execute_batch(
@@ -277,12 +273,10 @@ fn v16_v5_to_v6_migrate_keeps_hashes() {
         conn.pragma_update(None, "user_version", 5).unwrap();
     }
 
-    // Opening a v5 ledger directly must fail with `migration_required` (exit 2).
     let (need_mig, rc) = run_cli(&root, &data, &["status"], None);
     assert_eq!(rc, 2, "{need_mig}");
     assert_eq!(need_mig["error"]["code"], "migration_required");
 
-    // Migrate v5 -> v6 with backup.
     let (mig, rc) = run_cli(
         &root,
         &data,
@@ -293,7 +287,6 @@ fn v16_v5_to_v6_migrate_keeps_hashes() {
     assert_eq!(mig["data"]["appliedMigrations"], 1);
     assert!(Path::new(mig["data"]["backupPath"].as_str().unwrap()).exists());
 
-    // Deep check passes and every rev hash + HEAD stays byte-identical.
     let (chk, rc) = run_cli(&root, &data, &["check"], None);
     assert_eq!(rc, 0, "{chk}");
     assert_eq!(chk["data"]["integrity"], "ok");
@@ -347,7 +340,6 @@ fn v16_v5_to_v6_migrate_keeps_hashes() {
             .unwrap();
         assert_eq!(idx_count, 1);
 
-        // Verify hydrated rows default cleanly and re-hash to exact stored revisions.
         for (_, rev_hex) in &post_revs {
             let rev_bytes = hex::decode(rev_hex).unwrap();
             let rev: [u8; 32] = rev_bytes.try_into().unwrap();
@@ -368,7 +360,6 @@ fn v16_v5_to_v6_migrate_keeps_hashes() {
             assert_eq!(recomputed, rev);
         }
 
-        // Probe v6 STRICT & CHECK constraints inside a rolled-back savepoint.
         conn.execute_batch("SAVEPOINT probe_v6_constraints;")
             .unwrap();
         conn.execute(
@@ -526,7 +517,6 @@ fn v16_memory_rev_roundtrips_all_v6_columns_and_rejects_corrupt_json() {
         (rev_full, rev_default, full_preimage)
     };
 
-    // Hydrate full v6 revision and verify exact round-trip + deep_check.
     let loaded_full = load_memory_rev(&conn, &rev_full).unwrap();
     assert_eq!(loaded_full.title, expected_full.title);
     assert_eq!(loaded_full.evidence, expected_full.evidence);
@@ -549,7 +539,6 @@ fn v16_memory_rev_roundtrips_all_v6_columns_and_rejects_corrupt_json() {
         rev_full
     );
 
-    // Default v6 row must store NULL / '[]' / 0 cleanly.
     struct DefaultV6Cols {
         title: Option<String>,
         span: Option<String>,
@@ -589,10 +578,8 @@ fn v16_memory_rev_roundtrips_all_v6_columns_and_rejects_corrupt_json() {
     assert_eq!(def_cols.outcomes, None);
     assert_eq!(def_cols.predicate, None);
 
-    // Full deep_check_conn verifies every memory_rev row including the v6 one.
     deep_check_conn(&conn, &project_id).unwrap();
 
-    // Corrupt JSON, orphan span JSON and rule-breaking values must fail closed with Corrupt.
     for sql in [
         r#"UPDATE memory_rev SET evidence_span_json = '{"firstLine":0}' WHERE rev = ?1"#,
         r#"UPDATE memory_rev SET evidence_span_json = '{"firstLine":9,"lastLine":3}' WHERE rev = ?1"#,
@@ -669,7 +656,6 @@ fn v16_v5_to_v6_migration_rolls_back_atomically_on_post_ddl_failure() {
     );
     assert_eq!(rc, 5, "{mig_fail}");
     assert_eq!(mig_fail["error"]["code"], "io_error");
-    // Checked before the next writable open, which would hide a missing sidecar.
     assert_sidecars(&paths.ledger_db, true);
 
     {
@@ -825,7 +811,6 @@ impl V15Project {
             "pub fn greet() -> &'static str {\n    \"hello\"\n}\n",
         )
         .unwrap();
-        // `init` creates the data-dir registry entry; the dump then replaces its genesis ledger.
         let (init_v, rc) = run_cli(&root, &data, &["init"], None);
         assert_eq!(rc, 0, "{init_v}");
         let canon = fs::canonicalize(&root).unwrap();
@@ -956,7 +941,6 @@ fn v16_frozen_15_ledger_migrates_replays_and_checks() {
         }
     }
 
-    // Registers the temp root in the restored ledger; the dump only knows its own root.
     let (init_v, rc) = project.run(&["init"], None);
     assert_eq!(rc, 0, "{init_v}");
 
@@ -1028,7 +1012,6 @@ fn v16_tampered_migration_checksum_is_rejected() {
 /// A stricter detector must never turn old rows into `Corrupt`: screening is for input only.
 #[test]
 fn v16_stored_rows_load_despite_secret_screening() {
-    // Assembled at run time: synthetic, shaped to trip the detector, never a real credential.
     let marker = format!("ghp_{}", "0".repeat(20));
     assert!(detect_secret(&marker).is_some());
     let marked_path = format!("src/{marker}.rs");
@@ -1121,7 +1104,6 @@ fn v16_stored_rows_load_despite_secret_screening() {
     }
     deep_check_conn(&conn, &project_id).unwrap();
 
-    // Input screening is unchanged: the same values are still refused on the way in.
     let input: Predicate = serde_json::from_value(
         json!({"type": "literal_absent", "path": "src/lib.rs", "literal": marker}),
     )

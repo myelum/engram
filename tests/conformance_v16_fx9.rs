@@ -26,7 +26,6 @@ fn engram(root: &Path, data: &Path, args: &[&str], stdin: &str) -> String {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    // A command that fails at argument parsing exits without reading stdin.
     let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "{args:?}: {out:?}");
@@ -216,30 +215,19 @@ fn v16_fx9_markdown_keeps_inert_text_byte_identical() {
 #[test]
 fn v16_fx9_markdown_neutralises_what_only_looks_like_code_or_escaped() {
     for (text, expected) in [
-        // An even backslash run leaves the construct active.
         ("\\\\![x](u) \\\\<img>", "\\\\\\![x](u) \\\\\\<img>"),
-        // Closing tags, comments and processing instructions start raw HTML too.
         ("</p> <!-- c --> <?php ?>", "\\</p> \\<!-- c --> \\<?php ?>"),
-        // A code span that opens on an earlier line shifts the later pairs.
         ("a ` b\n` <img> ` c", "a ` b\n  ` \\<img> ` c"),
-        // An escaped backtick opens no code span.
         ("\\` <img> `", "\\` \\<img> `"),
-        // A link title can hold the backtick that seems to open a span.
         ("[a](u \"`\") <img> `", "[a](u \"`\") \\<img> `"),
-        // A table cell ends before the span closes.
         (
             "h | i\n--|--\n` | <img> `",
             "h | i\n  --|--\n  ` | \\<img> `",
         ),
-        // A control character hides the construct until the terminal filter removes it.
         ("!\u{7}[x](u) <\u{1b}img>", "\\![x](u) \\<img>"),
-        // A carriage return splits an image for the matcher but not for the terminal.
         ("!\r[x](u) \\\r<img>", "\\![x](u) \\<img>"),
-        // A backtick inside an autolink must not open a span.
         ("<http://a/`> ` <img> ` `", "\\<http://a/`> ` \\<img> ` `"),
-        // A later unmatched backtick makes some parsers misread the span before it.
         ("[`<c>`:`", "[`\\<c>`:`"),
-        // A colon does not make a tag an autolink when spaces follow.
         ("<a:b onclick=c>", "\\<a:b onclick=c>"),
     ] {
         assert_eq!(shown(text), expected, "{text:?}");
@@ -289,7 +277,6 @@ fn v16_fx11_paths_and_branch_names_are_inert() {
 
 #[test]
 fn v16_fx11_story_packets_omit_expired_and_superseded_memories() {
-    // `expiresAt` must be in the future at commit time, so the reads move past it with `--as-of`.
     const BEFORE_EXPIRY: &str = "2097-01-01T00:00:00Z";
     const AFTER_EXPIRY: &str = "2099-01-01T00:00:00Z";
     let project = Project::seeded(|p| {
@@ -336,12 +323,10 @@ fn v16_fx12_symbol_signatures_are_inert() {
              "signature": signature}]}}))
     };
     let head = "# Brief: t\n\n## Symbols\n### f (fn) a.ts:1-1\n";
-    // The signature's own backticks close the code span early.
     assert_eq!(
         shown("function f(a = `<img src=x>`)"),
         format!("{head}`function f(a = `\\<img src=x>`)`\n")
     );
-    // Generics inside a closed code span stay byte-identical.
     for signature in [
         "pub fn f<T: Into<Vec<u8>>>(x: T) -> Option<T>",
         "type A<T> = Map<`...`, T>;",

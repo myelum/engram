@@ -211,8 +211,6 @@ fn run_v1_request_command(
 ) -> ExitCode {
     // Hints decorate named CLI verbs only; `request` stays a byte-exact wire passthrough.
     let named = !matches!(command, Command::Request);
-    // Kind-less inspect falls back memory→ticket only when the first attempt is memory;
-    // a ticket-only view goes straight to the ticket attempt (mapped in cli_map).
     let inspect_auto = named
         && matches!(
             command,
@@ -260,12 +258,8 @@ fn run_v1_request_command(
     if outline && !res.ok {
         res.json_with_lf = cli_hints::outline_path_hint(res.json_with_lf, budget);
     }
-    if markdown_only {
-        // Print only the view of the page this one dispatch accepted. A page that dropped its
-        // carried Markdown is rendered here from its own fields; an error is never retried.
-        if res.ok {
-            return print_brief_markdown(&res.json_with_lf);
-        }
+    if markdown_only && res.ok {
+        return print_brief_markdown(&res.json_with_lf);
     }
     if write_stdout(&res.json_with_lf).is_err() {
         return ExitCode::from(ErrorCode::IoError.exit_code());
@@ -306,7 +300,6 @@ fn print_brief_markdown(envelope: &str) -> ExitCode {
             }
             markdown
         }
-        // No known view can be derived from this successful page.
         (None, None) => {
             return emit_domain_error(&DomainError::new(
                 ErrorCode::BudgetTooSmall,

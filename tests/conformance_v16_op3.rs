@@ -30,7 +30,6 @@ fn v16_lease_lost_explains_expired_revoked_superseded() {
     let run2 = "bbbb0000-0000-4000-8000-000000000002";
     let run3 = "bbbb0000-0000-4000-8000-000000000003";
 
-    // Expired beat: timer TTL 90 s, beat at t0 + 95 with the head row still present.
     let (c1, rc) = claim(
         &mut app,
         "S42",
@@ -50,7 +49,6 @@ fn v16_lease_lost_explains_expired_revoked_superseded() {
     assert!(d.get("holder").is_none(), "{hb}");
     assert!(d.get("revokeReason").is_none(), "{hb}");
 
-    // Story set done then beat: the done commit auto-revokes the live claim.
     let (ca, rc) = claim(
         &mut app,
         "S43",
@@ -90,7 +88,6 @@ fn v16_lease_lost_explains_expired_revoked_superseded() {
         "{hb}"
     );
 
-    // Operator revoke then beat: fence1's expired head row is still the exact fence.
     let ev = app
         .ledger_mut()
         .unwrap()
@@ -106,7 +103,6 @@ fn v16_lease_lost_explains_expired_revoked_superseded() {
     assert_eq!(d["endedAt"], format_utc_timestamp(t0 + 100), "{hb}");
     assert_eq!(d["hint"], reclaim_hint("S42"), "{hb}");
 
-    // Second claim then old beat: the live head row belongs to a different fence.
     clock.0.store(t0 + 102, Ordering::SeqCst);
     let (c2, rc) = claim(
         &mut app,
@@ -165,7 +161,6 @@ fn v16_lease_lost_explains_released_and_unknown() {
     assert_eq!(d["hint"], reclaim_hint("S42"), "{hb}");
     assert!(d.get("revokeReason").is_none(), "{hb}");
 
-    // A fence that never existed has no head row and no terminal event.
     let (hb, rc) = beat(&mut app, "S42", "999999", run1, 1);
     assert_lease_lost(&hb, rc, "claim does not exist in current epoch");
     let d = &hb["error"]["details"];
@@ -189,7 +184,6 @@ fn v16_lease_lost_explains_story_blocked_revoke() {
     assert_eq!(rc, 0, "{c1}");
     let fence1 = c1["data"]["claimId"].as_str().unwrap().to_owned();
 
-    // Adding an unsatisfied prerequisite blocks S44 and auto-revokes its live claim.
     clock.0.store(t0 + 5, Ordering::SeqCst);
     let (cm, rc) = commit(
         &mut app,
@@ -226,7 +220,6 @@ fn v16_lease_lost_run_mismatch_and_non_lease_codes_unchanged() {
     assert_eq!(rc, 0, "{c1}");
     let fence1 = c1["data"]["claimId"].as_str().unwrap().to_owned();
 
-    // Same fence, wrong run, lease still live: the fence/run rule reports superseded.
     clock.0.store(t0 + 5, Ordering::SeqCst);
     let wrong_run = "bbbb0000-0000-4000-8000-000000000099";
     let (hb, rc) = beat(&mut app, "S42", &fence1, wrong_run, 1);
@@ -236,7 +229,6 @@ fn v16_lease_lost_run_mismatch_and_non_lease_codes_unchanged() {
     assert_eq!(d["holder"], "pi:sess-1", "{hb}");
     assert!(d.get("endedAt").is_none(), "{hb}");
 
-    // already_claimed keeps its 1.5 holder/expiresAt details and gains nothing.
     clock.0.store(t0 + 6, Ordering::SeqCst);
     let (c2, rc) = claim(
         &mut app,
@@ -252,7 +244,6 @@ fn v16_lease_lost_run_mismatch_and_non_lease_codes_unchanged() {
     assert_eq!(d["expiresAt"], format_utc_timestamp(t0 + 90), "{c2}");
     assert!(d.get("endedBy").is_none(), "{c2}");
 
-    // clock_skew and invalid_transition pass through without lease details.
     clock.0.store(t0 - 1, Ordering::SeqCst);
     let (hb, rc) = beat(&mut app, "S42", &fence1, run1, 1);
     assert_eq!(rc, 3, "{hb}");
@@ -303,7 +294,6 @@ fn v16_commit_release_claim_lease_lost_explained() {
     assert_eq!(d["revokeReason"], "operator", "{cm}");
     assert_eq!(d["endedAt"], format_utc_timestamp(t0 + 5), "{cm}");
 
-    // HEAD must be untouched by the refused commit: a dry-run CAS on the old head still fits.
     let (probe, rc) = run_json(
         &mut app,
         json!({
@@ -331,7 +321,6 @@ fn v16_revoke_reason_reads_event_snapshot_after_reopen() {
     assert_eq!(rc, 0, "{c}");
     let fence = c["data"]["claimId"].as_str().unwrap().to_owned();
 
-    // Walk S43 to done: the done commit auto-revokes the claim at that snapshot.
     clock.0.store(t0 + 1, Ordering::SeqCst);
     let (h1, rc) = commit(
         &mut app,
@@ -350,7 +339,6 @@ fn v16_revoke_reason_reads_event_snapshot_after_reopen() {
     );
     assert_eq!(rc, 0, "{h2}");
     let h2 = h2["data"]["snapshot"].as_str().unwrap().to_owned();
-    // Reopen S43 at HEAD; the reason must still come from the done snapshot.
     clock.0.store(t0 + 3, Ordering::SeqCst);
     let (h3, rc) = commit(
         &mut app,
@@ -387,12 +375,10 @@ fn v16_revoke_reason_reads_event_snapshot_operator_then_done() {
     );
     assert_eq!(rc, 0, "{c}");
     let fence = c["data"]["claimId"].as_str().unwrap().to_owned();
-    // Operator revoke at the seed head (S42 still todo).
     app.ledger_mut()
         .unwrap()
         .operator_revoke("S42", fence.parse().unwrap(), &|| t0 + 1)
         .unwrap();
-    // Then walk S42 to done at HEAD; the reason must stay operator.
     clock.0.store(t0 + 2, Ordering::SeqCst);
     let (h1, rc) = commit(
         &mut app,
@@ -436,7 +422,6 @@ fn v16_expired_event_reports_lease_expiry_not_takeover() {
     );
     assert_eq!(rc, 0, "{c1}");
     let fence1 = c1["data"]["claimId"].as_str().unwrap().to_owned();
-    // Takeover after expiry logs expired(fence1) at t0+111 with expires_at = t0+90.
     clock.0.store(t0 + 111, Ordering::SeqCst);
     let (c2, rc) = claim(
         &mut app,
@@ -447,7 +432,6 @@ fn v16_expired_event_reports_lease_expiry_not_takeover() {
     );
     assert_eq!(rc, 0, "{c2}");
     let fence2 = c2["data"]["claimId"].as_str().unwrap().to_owned();
-    // Release the successor so fence1's newest terminal event is the expired one.
     clock.0.store(t0 + 112, Ordering::SeqCst);
     let (rel, rc) = release(
         &mut app,
@@ -473,7 +457,6 @@ fn v16_cross_story_claim_id_reports_unknown() {
     let (_tmp, mut app, clock, _head) = setup(t0);
     let run1 = "bbbb0000-0000-4000-8000-000000000001";
     let run3 = "bbbb0000-0000-4000-8000-000000000003";
-    // S42 claim released -> no head row for S42.
     let (c1, rc) = claim(
         &mut app,
         "S42",
@@ -492,7 +475,6 @@ fn v16_cross_story_claim_id_reports_unknown() {
         "cccc0000-0000-4000-8000-000000000002",
     );
     assert_eq!(rc, 0, "{rel}");
-    // S43 claim released -> a released event whose story is S43.
     let (ca, rc) = claim(
         &mut app,
         "S43",
@@ -512,7 +494,6 @@ fn v16_cross_story_claim_id_reports_unknown() {
     );
     assert_eq!(rc, 0, "{rel}");
 
-    // Beat S42 with S43's fence: must not borrow S43's released ending.
     clock.0.store(t0 + 3, Ordering::SeqCst);
     let (hb, rc) = beat(&mut app, "S42", &fence_a, run1, 1);
     assert_lease_lost(&hb, rc, "claim does not exist in current epoch");

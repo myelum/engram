@@ -389,7 +389,6 @@ mod tests {
             };
             collect_untracked(tmp.path(), None, &BTreeSet::new(), Vec::new(), &budget)
         };
-        // The root directory is itself one walked entry, so the tree has four.
         let (paths, truncated) = probe(3);
         assert_eq!(paths, vec!["a.txt", "b.txt"]);
         assert!(truncated);
@@ -417,10 +416,10 @@ mod tests {
 
     #[test]
     fn touched_files_caps_at_limit_minus_one_limit_and_limit_plus_one() {
-        let s = state(2, 1, 2); // 5 paths total: m0,m1,d0,u0,u1
-        assert_eq!(s.touched_files(4).len(), 4); // limit - 1
-        assert_eq!(s.touched_files(5).len(), 5); // limit
-        assert_eq!(s.touched_files(6).len(), 5); // limit + 1 (no extra paths)
+        let s = state(2, 1, 2);
+        assert_eq!(s.touched_files(4).len(), 4);
+        assert_eq!(s.touched_files(5).len(), 5);
+        assert_eq!(s.touched_files(6).len(), 5);
         assert_eq!(
             s.touched_files(5),
             vec!["m0.rs", "m1.rs", "d0.rs", "u0.txt", "u1.txt"]

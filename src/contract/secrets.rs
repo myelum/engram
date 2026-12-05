@@ -252,7 +252,6 @@ fn has_credential_assignment(input: &str) -> bool {
             start = after_key;
         }
     }
-    // Check explicit Authorization: Bearer <token>
     let mut start = 0;
     while let Some(pos) = lower[start..].find("bearer ") {
         let abs = start + pos;

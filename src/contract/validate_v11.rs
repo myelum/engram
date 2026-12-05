@@ -561,7 +561,6 @@ mod tests {
 
     #[test]
     fn readability_guard_uses_proven_cursor_bound_not_one_base64_sample() {
-        // Binary-search the smallest 4-byte summary pad the guard rejects.
         let (mut lo, mut hi) = (0usize, 512usize);
         assert!(validate_handoff_readable_within_server_max(&dense_args(lo)).is_ok());
         assert!(validate_handoff_readable_within_server_max(&dense_args(hi)).is_err());
@@ -578,14 +577,11 @@ mod tests {
         assert_eq!(err.code, ErrorCode::InvalidInput);
         let needed = err.details.unwrap().needed_tokens.unwrap();
         assert!(needed > MAX_BUDGET_TOKENS);
-        // The old single-sample bound still rated this row readable: the proven variable-cursor
-        // upper bound must close that gap (equal-length base64 differs in cl100k token counts).
         let old_bound = old_sample_cursor_bound(&rejected);
         assert!(
             old_bound <= MAX_BUDGET_TOKENS,
             "expected the old sample-cursor guard to accept this row (old bound {old_bound})"
         );
-        // The near-limit accepted row stays accepted.
         assert!(validate_handoff_readable_within_server_max(&dense_args(lo)).is_ok());
     }
 

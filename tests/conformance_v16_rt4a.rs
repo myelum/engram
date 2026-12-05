@@ -182,7 +182,6 @@ fn v16_match_scope_anchor_deadend_invariant() {
             json!({"predicate": symbol("symbol_exists", "src/a.rs")})
         ),
         put("YY-DEAD", "dead_end", json!({"evidence": on_a})),
-        // Rows that must not show.
         put(
             "DE-STALE",
             "dead_end",
@@ -214,11 +213,9 @@ fn v16_match_scope_anchor_deadend_invariant() {
         "finding",
         json!({"evidence": on_a, "supersedes": [old]})
     )]));
-    // Expiry is judged at the current minute, as in boot, so step one minute past `expiresAt`.
     proj.now.store(T0 + 3_660, Ordering::SeqCst);
 
     let data = proj.matched("src/a.rs");
-    // Violated invariant, dead end, then the file's own rows by heat and id, then scope.
     assert_eq!(
         ids(&data),
         [
@@ -250,7 +247,6 @@ fn v16_match_scope_anchor_deadend_invariant() {
     assert_eq!(anchor["text"], "rt4a FND-ANCHOR.");
     assert!(data.get("omitted").is_none(), "{data}");
 
-    // A path nothing speaks about answers with an empty object.
     assert_eq!(proj.matched("README.md"), json!({}));
 }
 
@@ -272,22 +268,18 @@ fn v16_match_deadend_and_status_follow_the_live_file() {
     let data = proj.matched("src/a.rs");
     assert_eq!(ids(&data), ["DE-SPAN", "INV-LIVE"], "{data}");
 
-    // The span only moved: the dead end still stands.
     fs::write(proj.root.join("src/a.rs"), format!("// header\n{DEMO}")).unwrap();
     let data = proj.matched("src/a.rs");
     assert_eq!(ids(&data), ["DE-SPAN", "INV-LIVE"], "{data}");
 
-    // The body changed: the dead end was learnt on other code.
     fs::write(proj.root.join("src/a.rs"), "fn rt4a_demo() {\n    43\n}\n").unwrap();
     assert_eq!(ids(&proj.matched("src/a.rs")), ["INV-LIVE"]);
 
-    // A missing file drops the dead end and breaks the invariant.
     fs::remove_file(proj.root.join("src/a.rs")).unwrap();
     let data = proj.matched("src/a.rs");
     assert_eq!(ids(&data), ["INV-LIVE"], "{data}");
     assert_eq!(row(&data, "INV-LIVE")["status"], "violated");
 
-    // A target that cannot be read as a file is unknown, never holds or violated.
     fs::create_dir(proj.root.join("src/a.rs")).unwrap();
     let data = proj.matched("src/a.rs");
     assert_eq!(ids(&data), ["INV-LIVE"], "{data}");
@@ -305,7 +297,6 @@ fn v16_match_deadend_listing_the_path_second_follows_its_primary_evidence() {
             "dead_end",
             json!({"evidence": on_b, "extraEvidence": [on_a]})
         ),
-        // No primary evidence: nothing can say the warning still stands.
         put(
             "DE-NO-PRIMARY",
             "dead_end",
@@ -336,7 +327,6 @@ fn v16_match_never_reads_through_a_link_out_of_the_root() {
             json!({"predicate": symbol("symbol_exists", "src/a.rs")})
         ),
     ]));
-    // The file is swapped for a link to identical bytes outside the root.
     let outside = proj.root.parent().unwrap().join("outside.rs");
     fs::write(&outside, DEMO).unwrap();
     fs::remove_file(proj.root.join("src/a.rs")).unwrap();
@@ -421,7 +411,6 @@ fn v16_match_hides_superseded_as_boot_does() {
     hot.sort_unstable();
     assert_eq!(hot, shown, "{boot}");
 
-    // An archived superseder asserts nothing.
     proj.commit(json!([{"type": "memory.archive", "id": "GONE-NEW"}]));
     assert!(ids(&proj.matched("src/a.rs")).contains(&"GONE-OLD".to_owned()));
 }
@@ -430,7 +419,6 @@ fn v16_match_hides_superseded_as_boot_does() {
 fn v16_match_caps_trims_and_excludes() {
     let mut proj = Project::init();
     let on_a = blob_evidence("src/a.rs", DEMO.as_bytes());
-    // 1 + 200 two-byte letters: byte 400 falls inside a letter.
     let long = format!("a{}", "é".repeat(200));
     let mut changes: Vec<Value> = (0..10)
         .map(|n| put(&format!("FND-{n}"), "finding", json!({"evidence": on_a})))
@@ -449,7 +437,6 @@ fn v16_match_caps_trims_and_excludes() {
     assert_eq!(row(data, "FND-1")["title"], "A title");
     assert_eq!(row(data, "FND-1")["text"], "The body.");
 
-    // An excluded rev is dropped, not counted as omitted, and the next row moves up.
     let seen = [proj.rev("FND-0"), proj.rev("FND-1")];
     let env = proj.run("match", json!({"path": "src/a.rs", "exclude": seen}));
     assert_eq!(
@@ -459,7 +446,6 @@ fn v16_match_caps_trims_and_excludes() {
     assert!(env["data"].get("omitted").is_none(), "{env}");
     assert_eq!(env["truncated"], false);
 
-    // A small budget keeps the best-ranked rows and counts the others.
     let request = |tokens: u32| {
         json!({"v": 1, "op": "match", "args": {"path": "src/a.rs"},
                "budget": {"tokens": tokens}})
@@ -471,7 +457,6 @@ fn v16_match_caps_trims_and_excludes() {
     assert_eq!(env["data"]["omitted"], json!(10 - shown));
     assert_eq!(env["truncated"], true);
 
-    // Not even one row fits: an error with the size needed, never an empty success.
     let (env, code) = proj.dispatch(&request(128));
     assert_ne!(code, 0, "{env}");
     assert_eq!(env["error"]["code"], "budget_too_small", "{env}");

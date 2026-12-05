@@ -237,7 +237,6 @@ mod tests {
         assert!(load_ticket_revs(&conn, &empty).unwrap().is_empty());
         assert_eq!(selects(), 0, "an empty snapshot issues no revision select");
 
-        // Maximum supported input: 2,048 tickets load in three bounded batches.
         let map = seed(&mut conn, 2_048);
         reset_selects();
         let mut per_ticket = BTreeMap::new();

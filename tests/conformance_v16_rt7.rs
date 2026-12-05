@@ -51,7 +51,6 @@ fn engram_cli(tmp: &Path, root: &Path, args: &[&str], stdin: &str) -> (String, O
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    // A command that fails at argument parsing exits without reading stdin.
     let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
     let out = child.wait_with_output().unwrap();
     (String::from_utf8(out.stdout).unwrap(), out.status.code())
@@ -160,7 +159,6 @@ fn v16_zero_arg_brief_hides_rows_that_match_hides() {
             json!({"evidence": on_lib()})
         ),
     ]));
-    // The code the dead end was learnt on changes, so it no longer warns.
     proj.write("src/lib.rs", LIB_EDITED);
     proj.now.store(T0 + 3_600, Ordering::SeqCst);
 
@@ -211,7 +209,6 @@ fn v16_zero_arg_brief_names_five_symbols_per_file() {
         let names = list(&env["data"]["files"][0]["symbols"]);
         assert_eq!(names.len(), shown, "{env}");
         assert_eq!(names[0], "f0");
-        // The five names are a summary by design, not a cut.
         assert_eq!(env["truncated"], false, "{env}");
     }
 }
@@ -258,7 +255,6 @@ fn v16_zero_arg_brief_fits_the_budget_by_dropping_outline_names_first() {
     let mut proj = Project::init(&[("src/lib.rs", LIB)]);
     proj.handoff("Half way.");
     proj.write("src/lib.rs", LIB_EDITED);
-    // Enough untracked files to lift the page well above the 512-byte budget floor.
     (0..6).for_each(|n| proj.write(&format!("untracked-note-{n}.txt"), "new\n"));
     let full = proj.brief();
     assert_eq!(full["truncated"], false, "{full}");
@@ -353,7 +349,6 @@ fn v16_zero_arg_brief_renders_markdown_without_control_characters() {
         "{clean}"
     );
 
-    // Git allows a C1 control in a branch name; stored text may carry a carriage return.
     git(&root, tmp.path(), &["checkout", "-q", "-b", "fix\u{9b}31m"]);
     let status: Value = serde_json::from_str(&cli(&["status"], "")).unwrap();
     request(

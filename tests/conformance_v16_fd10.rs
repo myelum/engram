@@ -83,7 +83,6 @@ fn v16_cache_v5_path_parts_and_span_hash() {
     assert_eq!(rc, 0, "{idx_v}");
     assert_eq!(idx_v["data"]["indexed"], 2);
 
-    // 1. Format version 5 and full_index_at nullable column in cache_meta.
     let conn = Connection::open(&paths.cache_db).unwrap();
     let user_ver: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
@@ -101,7 +100,6 @@ fn v16_cache_v5_path_parts_and_span_hash() {
     assert_eq!(fmt_ver, 5);
     assert_eq!(full_index_at, None);
 
-    // 2. files.path_parts populated (lowercased, deduplicated, space-joined) and indexed in file_path_fts.
     let loader_parts: String = conn
         .query_row(
             "SELECT path_parts FROM files WHERE path_key = ?1",
@@ -129,7 +127,6 @@ fn v16_cache_v5_path_parts_and_span_hash() {
         .unwrap();
     assert_eq!(matched_loader, "src/sheet/tokenCache-loader_v2.rs");
 
-    // 3. symbols.span_hash populated for LF and CRLF files with exact SHA-256 domain preimage.
     let load_sheet_hash: Option<String> = conn
         .query_row(
             "SELECT s.span_hash FROM symbols s JOIN files f ON f.file_id = s.file_id WHERE f.path_key = ?1 AND s.name = 'load_sheet'",
@@ -158,7 +155,6 @@ fn v16_cache_v5_path_parts_and_span_hash() {
         "CRLF source lines must hash identically to LF"
     );
 
-    // 4. file_path_fts triggers stay in sync across update & delete and pass FTS5 integrity-check.
     conn.execute(
         "INSERT INTO file_path_fts(file_path_fts, rank) VALUES('integrity-check', 1)",
         [],
@@ -166,7 +162,6 @@ fn v16_cache_v5_path_parts_and_span_hash() {
     .unwrap();
     drop(conn);
 
-    // Re-publish existing file with updated content and verify triggers keep FTS healthy.
     fs::write(
         canon.join("src/auth/auth_service.rs"),
         "pub fn verify_token() -> bool {\n    false\n}\n",
@@ -191,7 +186,6 @@ fn v16_cache_v5_path_parts_and_span_hash() {
         Some(expected_span_hash(&["pub fn verify_token() -> bool {", "    false", "}"]).as_str())
     );
 
-    // Update and delete triggers on files keep file_path_fts consistent.
     conn.execute(
         "UPDATE files SET path_parts = 'custom renamed token' WHERE path_key = ?1",
         params!["src/auth/auth_service.rs"],
@@ -224,7 +218,6 @@ fn v16_cache_v5_path_parts_and_span_hash() {
     )
     .unwrap();
 
-    // 5. Legacy v4 cache.db cleanly rebuilds to v5 without disturbing ledger.
     conn.execute(
         "UPDATE cache_meta SET format_version = 4 WHERE singleton = 1",
         [],
@@ -250,7 +243,6 @@ fn v16_cache_v5_path_parts_and_span_hash() {
     assert_eq!(meta.project_id, project_id);
     assert_eq!(meta.full_index_at, None);
 
-    // 6. list_verified_file_symbols returns span_hash on declarations and None on call sites.
     let file_row = cache
         .get_file("src/sheet/tokenCache-loader_v2.rs")
         .unwrap()

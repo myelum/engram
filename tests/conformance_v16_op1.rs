@@ -127,7 +127,6 @@ fn v16_invalid_transition_details_for_tickets() {
     let p = project();
     p.commit_ok(json!([epic_put("E1"), story_put("S1", "E1", "todo")]));
 
-    // todo -> done is not an edge: status row names the old state and its targets.
     assert_transition(
         p.commit(
             json!([{"type": "ticket.patch", "id": "S1", "status": "done",
@@ -139,7 +138,6 @@ fn v16_invalid_transition_details_for_tickets() {
         None,
     );
 
-    // doing without owner (store patch site).
     assert_transition(
         p.commit(json!([{"type": "ticket.patch", "id": "S1", "status": "doing"}])),
         "doing story requires owner",
@@ -148,7 +146,6 @@ fn v16_invalid_transition_details_for_tickets() {
         Some("add --owner <name>"),
     );
 
-    // Walk to done, then done -> doing is rejected with the done row.
     p.commit_ok(
         json!([{"type": "ticket.patch", "id": "S1", "status": "doing",
                         "owner": "admin"}]),
@@ -171,7 +168,6 @@ fn v16_transition_details_for_put_validation_and_kind_change() {
     let p = project();
     p.commit_ok(json!([epic_put("E1")]));
 
-    // doing without owner (request validation site).
     assert_transition(
         p.commit(json!([story_put("S2", "E1", "doing")])),
         "doing story requires owner",
@@ -180,7 +176,6 @@ fn v16_transition_details_for_put_validation_and_kind_change() {
         Some("add --owner <name>"),
     );
 
-    // done without acceptance (request validation site).
     assert_transition(
         p.commit(
             json!([{"type": "ticket.put", "id": "S2", "kind": "story", "epic": "E1",
@@ -192,7 +187,6 @@ fn v16_transition_details_for_put_validation_and_kind_change() {
         Some("add --acceptance <text>"),
     );
 
-    // Kind change: only the current kind stays allowed.
     assert_transition(
         p.commit(json!([story_put("E1", "E1", "todo")])),
         "cannot change ticket kind between epic and story",
@@ -212,7 +206,6 @@ fn v16_transition_details_for_graph_and_archive() {
         {"type": "edge.add", "story": "B", "requires": "A"}
     ]));
 
-    // Unsatisfied prerequisites name the blocking ids.
     assert_transition(
         p.commit(
             json!([{"type": "ticket.patch", "id": "B", "status": "doing",
@@ -224,7 +217,6 @@ fn v16_transition_details_for_graph_and_archive() {
         Some("finish the prerequisites first"),
     );
 
-    // Missing epic names the epic; nothing is allowed.
     assert_transition(
         p.commit(json!([story_put("S9", "E404", "todo")])),
         "story references missing or archived epic",
@@ -233,7 +225,6 @@ fn v16_transition_details_for_graph_and_archive() {
         None,
     );
 
-    // Archive with incident edges counts them.
     assert_transition(
         p.commit(json!([{"type": "ticket.archive", "id": "B"}])),
         "cannot archive ticket while incident edges remain",
@@ -242,7 +233,6 @@ fn v16_transition_details_for_graph_and_archive() {
         None,
     );
 
-    // Archive epic with child stories counts them.
     assert_transition(
         p.commit(json!([{"type": "ticket.archive", "id": "E1"}])),
         "cannot archive epic while active stories belong to it",

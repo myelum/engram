@@ -136,7 +136,6 @@ fn v16_ticket_verb_roundtrip() {
     assert_eq!(linked["data"]["applied"]["edgesAdded"], 1, "{linked}");
     assert_eq!(p.ready_ids(), ["S1"]);
 
-    // `--kind` defaults to story.
     let shown = p.ok(&["ticket", "show", "S2"]);
     let item = &shown["data"]["item"];
     assert_eq!(item["kind"], "story", "{shown}");

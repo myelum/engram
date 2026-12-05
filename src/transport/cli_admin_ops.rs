@@ -541,7 +541,6 @@ mod tests {
         let mut input = io::Cursor::new(b"abcd1234\nsecond line\n".to_vec());
         let line = read_confirmation_line(&mut input).unwrap();
         assert_eq!(line, "abcd1234\n");
-        // The rest of the stream must stay unread: no wait for EOF (Ctrl-D).
         let mut rest = String::new();
         input.read_to_string(&mut rest).unwrap();
         assert_eq!(rest, "second line\n");
@@ -589,7 +588,6 @@ mod tests {
         let err = run_confirmed_at(via_link, RequestBudget::default(), op, swap).unwrap_err();
         assert_eq!(err.code, ErrorCode::PermissionDenied);
 
-        // Project B must keep its default policy: nothing was written.
         let mut check =
             AppDispatcher::open(paths_b, Capabilities::read_only(), Arc::new(SystemClock)).unwrap();
         let req = validate_request(RequestV1 {

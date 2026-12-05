@@ -118,7 +118,7 @@ impl AppDispatcher {
         let (quirks, quirks_error) = self.delivered_quirks(&paths)?;
         let data = TaskBriefData {
             task,
-            relaxed: false, // The packer sets it.
+            relaxed: false,
             test: self.task_test(&symbols),
             symbols,
             memories: ranked.items,
@@ -495,6 +495,10 @@ mod tests {
 
         // The outline deadline is 50 ms. A saturated runner can return an empty partial
         // before tree-sitter finishes; that is the deadline, not a missing file.
+        assert_eq!(
+            crate::source::L2_SERVICE_DEADLINE,
+            std::time::Duration::from_millis(50)
+        );
         let (names, partial) = (0..8)
             .map(|_| app.outline_names("here.rs", T0).unwrap())
             .find(|(_, partial)| !*partial)

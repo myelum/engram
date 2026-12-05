@@ -62,7 +62,6 @@ fn trace1_rollback_memory_search_50_touches_archive_and_restore() {
     let t0 = 1_795_700_000_i64;
     let (mut app, clock, genesis) = setup_repo(&root, &data, t0);
 
-    // Commit A: create D1 with text "alpha wal checksum rule".
     let (snap_a_resp, rc) = run_json(
         &mut app,
         json!({
@@ -83,7 +82,6 @@ fn trace1_rollback_memory_search_50_touches_archive_and_restore() {
     assert_eq!(rc, 0, "{snap_a_resp}");
     let snap_a = snap_a_resp["data"]["snapshot"].as_str().unwrap().to_owned();
 
-    // Commit B: update D1 to "beta totally different note".
     clock.0.store(t0 + 60, Ordering::SeqCst);
     let (snap_b_resp, rc) = run_json(
         &mut app,
@@ -106,7 +104,6 @@ fn trace1_rollback_memory_search_50_touches_archive_and_restore() {
     let mut head = snap_b_resp["data"]["snapshot"].as_str().unwrap().to_owned();
     let snap_b = head.clone();
 
-    // Touch D1 50 times — must intern text once without duplicating memory_text / memory_fts rows.
     for i in 1..=50_u32 {
         clock.0.store(t0 + 120 + i64::from(i), Ordering::SeqCst);
         let (resp, rc) = run_json(
@@ -125,7 +122,6 @@ fn trace1_rollback_memory_search_50_touches_archive_and_restore() {
         head = resp["data"]["snapshot"].as_str().unwrap().to_owned();
     }
 
-    // Archive D1, confirm memory.put on archived ID fails, then restore explicitly.
     let (arch_resp, rc) = run_json(
         &mut app,
         json!({
@@ -156,7 +152,6 @@ fn trace1_rollback_memory_search_50_touches_archive_and_restore() {
     assert_eq!(rc, 3);
     assert_eq!(put_arch_err["error"]["code"], "invalid_transition");
 
-    // Search archived set finds D1; active set does not.
     let (search_arch, rc) = run_json(
         &mut app,
         json!({ "v": 1, "op": "memory_search", "args": { "query": "beta", "status": "archived" } }),
@@ -179,7 +174,6 @@ fn trace1_rollback_memory_search_50_touches_archive_and_restore() {
     assert_eq!(rc, 0);
     head = rest_resp["data"]["snapshot"].as_str().unwrap().to_owned();
 
-    // Rollback to snapshot A -> search at R must match "alpha" and EXCLUDE "beta", while B still has "beta".
     let (rb_resp, rc) = run_json(
         &mut app,
         json!({
@@ -224,11 +218,9 @@ fn trace1_rollback_memory_search_50_touches_archive_and_restore() {
         1
     );
 
-    // Verify full deep_check (integrity_check + foreign_key_check + FTS + hash chain recomputation).
     let verified = app.ledger().unwrap().deep_check().unwrap();
     assert_eq!(verified, 56);
 
-    // Replay original commit A requestId even AFTER rollback -> returns exact original receipt!
     let (replayed, rc) = run_json(
         &mut app,
         json!({
@@ -249,7 +241,6 @@ fn trace1_rollback_memory_search_50_touches_archive_and_restore() {
     assert_eq!(rc, 0);
     assert_eq!(replayed["data"]["snapshot"], snap_a);
 
-    // Same requestId with different payload -> idempotency_mismatch.
     let (mismatch, rc) = run_json(
         &mut app,
         json!({
@@ -278,7 +269,6 @@ fn ticket_dag_transitive_reopen_blocks_c_and_enforces_archive_and_cycles() {
     fs::create_dir_all(&root).unwrap();
     let (mut app, _, genesis) = setup_repo(&root, &data, 1_795_700_000);
 
-    // Create E1, A (done), B (done), C (todo) with C -> B -> A.
     let (r1, rc) = run_json(
         &mut app,
         json!({
@@ -314,7 +304,6 @@ fn ticket_dag_transitive_reopen_blocks_c_and_enforces_archive_and_cycles() {
         2
     );
 
-    // Reopen A to todo WITHOUT reopening B -> B stays done, C drops out of ready, A enters ready!
     let (r2, rc) = run_json(
         &mut app,
         json!({
@@ -341,7 +330,6 @@ fn ticket_dag_transitive_reopen_blocks_c_and_enforces_archive_and_cycles() {
         .collect();
     assert_eq!(ids, vec!["A"]);
 
-    // Cycle A -> C must be rejected.
     let (cyc, rc) = run_json(
         &mut app,
         json!({
@@ -357,7 +345,6 @@ fn ticket_dag_transitive_reopen_blocks_c_and_enforces_archive_and_cycles() {
     assert_eq!(rc, 3);
     assert_eq!(cyc["error"]["code"], "cycle_detected");
 
-    // Archiving C while edge C -> B exists must fail; removing edge + archiving C succeeds; reusing C fails!
     let (bad_arch, rc) = run_json(
         &mut app,
         json!({
@@ -421,7 +408,6 @@ fn backup_restore_into_fresh_dir_and_linked_worktrees_share_ledger() {
     let data = tmp.path().join("data");
     fs::create_dir_all(&main_wt).unwrap();
 
-    // Create a real Git repo + linked worktree to verify shared ledger & isolated caches.
     assert!(
         Command::new("git")
             .args(["init", "-q"])
@@ -490,7 +476,6 @@ fn backup_restore_into_fresh_dir_and_linked_worktrees_share_ledger() {
         app2.ledger().unwrap().paths().cache_db
     );
 
-    // Commit in worktree 1 -> immediately visible in worktree 2 boot!
     let (c_resp, rc) = run_json(
         &mut app1,
         json!({
@@ -514,13 +499,11 @@ fn backup_restore_into_fresh_dir_and_linked_worktrees_share_ledger() {
     assert_eq!(rc, 0);
     assert_eq!(boot2["data"]["hot"][0]["id"], "D9");
 
-    // Backup ledger-only and restore into brand-new private directory with incremented epoch.
     let backup_file = tmp.path().join("backups/engram-bak.db");
     app1.ledger().unwrap().backup(&backup_file).unwrap();
     let restore_dir = tmp.path().join("restored-proj");
     let new_epoch = run_operator_restore(&backup_file, &restore_dir, 1_795_700_100).unwrap();
     assert_eq!(new_epoch, 2);
-    // Verify restored DB directly: zero old roots, zero live claims, passes full deep_check_conn.
     let restored_conn = rusqlite::Connection::open(restore_dir.join("engram.db")).unwrap();
     let root_cnt: i64 = restored_conn
         .query_row("SELECT COUNT(*) FROM roots", [], |r| r.get(0))
@@ -546,7 +529,6 @@ fn backup_restore_into_fresh_dir_and_linked_worktrees_share_ledger() {
         )
         .unwrap();
     engram::store::ledger_check::deep_check_conn(&restored_conn, &pid).unwrap();
-    // Refuses overwriting existing dir!
     assert!(run_operator_restore(&backup_file, &restore_dir, 1_795_700_200).is_err());
     let _unused: PathBuf = restore_dir;
 }
@@ -559,7 +541,6 @@ fn review_regressions_secret_ids_and_budget_shape() {
     fs::create_dir_all(&root).unwrap();
     let (_, _, head) = setup_repo(&root, &data, 1_795_700_000);
 
-    // 1. Secret embedded inside logical ID must be rejected with secret_blocked!
     let secret_id_raw = serde_json::to_vec(&json!({
         "v": 1, "op": "commit",
         "args": {
@@ -582,7 +563,6 @@ fn review_regressions_secret_ids_and_budget_shape() {
         engram::contract::ErrorCode::SecretBlocked
     );
 
-    // 2. Positional array budget `[128, 512]` rejected with budget_too_small!
     let bad_budget = br#"{"v":1,"op":"boot","args":{},"budget":[128,512]}"#;
     assert_eq!(
         decode_and_validate_request(bad_budget).unwrap_err().code,
@@ -618,7 +598,6 @@ fn review_regressions_story_boot_and_direct_done_transition() {
     assert_eq!(rc, 0, "{c1}");
     let h1 = c1["data"]["snapshot"].as_str().unwrap().to_owned();
 
-    // Story-scoped boot on blocked S1 MUST NOT recommend ready sibling S2!
     let (b_s1, rc) = run_json(
         &mut app,
         json!({ "v": 1, "op": "boot", "args": { "story": "S1" } }),
@@ -626,7 +605,6 @@ fn review_regressions_story_boot_and_direct_done_transition() {
     assert_eq!(rc, 0, "{b_s1}");
     assert_eq!(b_s1["data"]["ready"].as_array().unwrap().len(), 0);
 
-    // Direct todo -> done shortcut must be rejected!
     let (bad_tr, rc) = run_json(
         &mut app,
         json!({
@@ -722,7 +700,6 @@ fn review_r2_ticket_kind_permanence_across_rollback_and_corrupt_priority() {
     let t0 = 1_795_700_000;
     let (mut app, _, genesis) = setup_repo(&root, &data, t0);
 
-    // Create epic E1 + story S1, then roll back to genesis, then try creating an epic named "S1".
     let (c1, rc) = run_json(
         &mut app,
         json!({

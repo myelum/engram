@@ -24,7 +24,6 @@ fn v16_auto_never_shadows_rich_same_branch() {
     let (_tmp, mut disp, genesis, _clock) = open_fixture();
     seed_story(&mut disp, &genesis);
 
-    // Order rich -> auto: the newer auto must not shadow the open rich of the same branch.
     let (r1, rc) = save(
         &mut disp,
         save_args(
@@ -67,7 +66,6 @@ fn v16_auto_never_shadows_rich_same_branch() {
         "story boot must keep the open rich: {hint}"
     );
 
-    // Tier is serialised only when auto.
     let rich_item = handoff_item(&mut disp, "1");
     assert!(
         rich_item.get("tier").is_none(),
@@ -76,7 +74,6 @@ fn v16_auto_never_shadows_rich_same_branch() {
     let auto_item = handoff_item(&mut disp, "2");
     assert_eq!(auto_item["tier"], "auto");
 
-    // Order auto -> rich: the rich wins, even against a still newer auto on the same branch.
     let (a2, rc) = save(
         &mut disp,
         auto_args(
@@ -119,8 +116,6 @@ fn v16_auto_never_shadows_rich_same_branch() {
         "an older open rich outranks a newer auto: {hint}"
     );
 
-    // Once that rich is resolved the auto wins; the open rich on feat/a is a different branch
-    // and must not be preferred.
     let (res, rc) = send(
         &mut disp,
         json!({ "v": 1, "op": "handoff_resolve",
@@ -163,7 +158,6 @@ fn v16_auto_supersedes_auto_and_skips_unchanged() {
         "a fresh save must omit skipped: {r1}"
     );
 
-    // Same git head and same touched-file set (order and duplicates ignored): no write.
     clock.0.fetch_add(60, Ordering::SeqCst);
     let mut a2 = auto_args(
         "169a0000-0000-4000-8000-000000000022",
@@ -198,7 +192,6 @@ fn v16_auto_supersedes_auto_and_skips_unchanged() {
     assert_eq!(rc, 0, "{replay}");
     assert_eq!(replay, r2, "skipped request must replay identically");
 
-    // Changed git head: write and supersede the previous open auto.
     let mut a3 = auto_args(
         "169a0000-0000-4000-8000-000000000023",
         Some("S1"),
@@ -213,7 +206,6 @@ fn v16_auto_supersedes_auto_and_skips_unchanged() {
     assert_eq!(r3["data"]["supersededId"], "1");
     assert_resolved(&mut disp, "1");
 
-    // Changed touched-file set under the same git head: write and supersede.
     let mut a4 = auto_args(
         "169a0000-0000-4000-8000-000000000024",
         Some("S1"),
@@ -227,7 +219,6 @@ fn v16_auto_supersedes_auto_and_skips_unchanged() {
     assert_eq!(r4["data"]["handoffId"], "3");
     assert_eq!(r4["data"]["supersededId"], "2");
 
-    // A rich save never supersedes via tier rules, even with an open auto in scope.
     let (r5, rc) = save(
         &mut disp,
         save_args(
@@ -245,7 +236,6 @@ fn v16_auto_supersedes_auto_and_skips_unchanged() {
     );
     assert_open(&mut disp, "3");
 
-    // The next auto supersedes the previous open auto, never the open rich.
     let mut a5 = auto_args(
         "169a0000-0000-4000-8000-000000000026",
         Some("S1"),
@@ -259,7 +249,6 @@ fn v16_auto_supersedes_auto_and_skips_unchanged() {
     assert_eq!(r6["data"]["supersededId"], "3");
     assert_open(&mut disp, "4");
 
-    // A different session is out of scope: no supersede.
     let (r7, rc) = save(
         &mut disp,
         auto_args(
@@ -274,7 +263,6 @@ fn v16_auto_supersedes_auto_and_skips_unchanged() {
     assert!(r7["data"].get("supersededId").is_none());
     assert_open(&mut disp, "5");
 
-    // NULL = NULL: unscoped autos match each other, and NULL head + empty set skips.
     let (u1, rc) = save(
         &mut disp,
         auto_args("169a0000-0000-4000-8000-000000000028", None, None, None),
@@ -296,7 +284,6 @@ fn v16_auto_supersedes_auto_and_skips_unchanged() {
     assert_eq!(u4["data"]["handoffId"], "8");
     assert_eq!(u4["data"]["supersededId"], "7");
 
-    // Explicit supersedeLatest bypasses the unchanged skip and stays tier-blind (AW8b).
     let mut a6 = auto_args(
         "169a0000-0000-4000-8000-00000000002b",
         Some("S1"),
@@ -331,7 +318,6 @@ fn v16_auto_supersede_cannot_resolve_rich() {
     assert_eq!(rc, 0, "{r1}");
     assert_eq!(r1["data"]["handoffId"], "1");
 
-    // supersedeLatest on an auto save targets only auto rows, never the open rich.
     let mut a1 = auto_args(
         "169a0000-0000-4000-8000-000000000052",
         Some("S1"),
@@ -347,7 +333,6 @@ fn v16_auto_supersede_cannot_resolve_rich() {
     );
     assert_open(&mut disp, "1");
 
-    // Explicit supersedesId targeting the rich is rejected and writes nothing.
     let mut a2 = auto_args(
         "169a0000-0000-4000-8000-000000000053",
         Some("S1"),
@@ -421,7 +406,6 @@ fn v16_unchanged_skip_returns_stored_snapshot() {
     assert_eq!(rc, 0, "{r1}");
     let stored_snapshot = r1["data"]["snapshot"].as_str().unwrap().to_owned();
 
-    // Advance the ledger HEAD so current head differs from the stored checkpoint snapshot.
     let (adv, rc) = send(
         &mut disp,
         json!({
@@ -440,7 +424,6 @@ fn v16_unchanged_skip_returns_stored_snapshot() {
     let new_head = adv["data"]["snapshot"].as_str().unwrap().to_owned();
     assert_ne!(new_head, stored_snapshot);
 
-    // Unchanged auto save reuses the stored snapshot, not the current HEAD.
     let mut a2 = auto_args(
         "169a0000-0000-4000-8000-000000000033",
         Some("S1"),
@@ -468,7 +451,6 @@ fn v16_unchanged_skip_returns_stored_snapshot() {
 fn v16_rich_supersede_latest_prefers_open_rich() {
     let (_tmp, mut disp, genesis, _clock) = open_fixture();
     seed_story(&mut disp, &genesis);
-    // R1 (rich) -> A1 (auto, same scope) -> R2 (rich, supersedeLatest).
     let (r1, rc) = save(
         &mut disp,
         save_args(
@@ -506,7 +488,6 @@ fn v16_rich_supersede_latest_prefers_open_rich() {
     assert_resolved(&mut disp, "1");
     assert_open(&mut disp, "2");
 
-    // Fallback: with no open rich left, a rich supersedeLatest resolves the newest open auto.
     let (res, rc) = send(
         &mut disp,
         json!({ "v": 1, "op": "handoff_resolve",

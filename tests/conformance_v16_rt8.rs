@@ -158,7 +158,6 @@ fn v16_impact_prints_commands_for_three_ecosystems() {
     );
     assert!(resp["data"]["unknown"].is_null(), "resp={resp}");
 
-    // Read-only launches serve impact too (no ledger writes, no cache refresh).
     let (ro_resp, ro_code) = impact(&root, &data, &paths, true);
     assert_eq!(ro_code, 0, "resp={ro_resp}");
     assert_eq!(ro_resp["data"], resp["data"]);
@@ -179,7 +178,6 @@ fn v16_impact_cargo_without_nextest_uses_cargo_test() {
         "resp={resp}"
     );
 
-    // A root-level package resolves against the root manifest itself.
     let solo = TempDir::new().unwrap();
     let sroot = solo.path().join("proj");
     let sdata = solo.path().join("data");
@@ -337,8 +335,6 @@ fn v16_impact_unknown_paths_and_missing_files() {
     );
     init(&root, &data);
 
-    // No manifest upward, a virtual-workspace path without a package, and a deleted file
-    // inside a real package (impact targets changed paths, which may no longer exist).
     let (resp, code) = impact(
         &root,
         &data,
@@ -487,7 +483,6 @@ fn v16_impact_leading_at_file_operands_omits_commands() {
     write_file(&root, "web/src/@nested.test.ts", "test(\"x\", () => {});\n");
     write_file(&root, "crate/Cargo.toml", "[package]\nname = \"ok\"\n");
     write_file(&root, "crate/tests/@args.rs", "#[test]\nfn x() {}\n");
-    // Scoped package names are not file operands and stay allowed.
     write_file(
         &root,
         "scoped/Cargo.toml",
@@ -552,8 +547,6 @@ fn v16_impact_glob_test_targets_omit_commands() {
 
 #[test]
 fn v16_impact_nested_workspace_uses_own_nextest() {
-    // Root workspace has a nextest config; the nested workspace does not: the owning
-    // (nearest) workspace decides, so the nested package must use plain cargo test.
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("proj");
     let data = tmp.path().join("data");
@@ -574,7 +567,6 @@ fn v16_impact_nested_workspace_uses_own_nextest() {
         "resp={resp}"
     );
 
-    // Reverse: only the nested workspace has a nextest config; it must still win.
     let tmp2 = TempDir::new().unwrap();
     let root2 = tmp2.path().join("proj");
     let data2 = tmp2.path().join("data");
@@ -634,7 +626,6 @@ fn v16_impact_python_keeps_the_path_only_for_test_files() {
         ],
     );
 
-    // An unsafe source path still omits the whole command, not only its path operand.
     let (resp, code) = impact(&root, &data, &["py/src/a b.py"], false);
     assert_eq!(code, 0, "resp={resp}");
     let item = &resp["data"]["items"][0];
@@ -673,7 +664,6 @@ fn v16_impact_js_keeps_the_path_only_for_test_files() {
         ],
     );
 
-    // An unsafe source path still omits the command, although it would not be printed.
     let (resp, code) = impact(&root, &data, &["v/a b.ts"], false);
     assert_eq!(code, 0, "resp={resp}");
     let item = &resp["data"]["items"][0];

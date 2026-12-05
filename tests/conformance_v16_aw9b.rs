@@ -137,7 +137,6 @@ fn handoff_item(root: &Path, data: &Path, id: &str) -> Value {
 fn v16_handoff_save_auto_clean_and_dirty() {
     let (_tmp, root, data) = setup();
 
-    // Clean worktree: ok envelope with skipped="clean" and no handoff written.
     let (resp, code) = run_cli(&root, &data, &["handoff", "save", "--auto"], None, &[]);
     assert_eq!(code, 0, "clean auto save failed: {resp}");
     assert_eq!(resp["ok"], true);
@@ -149,7 +148,6 @@ fn v16_handoff_save_auto_clean_and_dirty() {
         "clean skip must not write a handoff: {list}"
     );
 
-    // Dirty worktree: one modified, one deleted, one untracked file.
     fs::write(root.join("src/a.rs"), "pub fn a() { /* changed */ }\n").unwrap();
     fs::remove_file(root.join("src/b.rs")).unwrap();
     fs::write(root.join("notes.txt"), "untracked\n").unwrap();
@@ -201,7 +199,6 @@ fn v16_handoff_save_auto_clean_and_dirty() {
 fn v16_handoff_save_auto_untracked_cap_and_env_session() {
     let (_tmp, root, data) = setup();
 
-    // 25 untracked files: the checkpoint keeps at most 20 and reports the capped count.
     for i in 0..25 {
         fs::write(root.join(format!("u{i:02}.txt")), "x\n").unwrap();
     }
@@ -227,10 +224,8 @@ fn v16_handoff_save_auto_untracked_cap_and_env_session() {
 fn v16_handoff_save_auto_sees_staged_only_work() {
     let (tmp, root, data) = setup();
 
-    // Purely staged: the worktree matches the index, so this must NOT read clean.
     fs::write(root.join("src/a.rs"), "pub fn a() { staged() }\n").unwrap();
     git(&root, tmp.path(), &["add", "src/a.rs"]);
-    // Staged new file and staged deletion; the worktree otherwise matches the index.
     fs::write(root.join("staged_new.txt"), "new\n").unwrap();
     git(&root, tmp.path(), &["add", "staged_new.txt"]);
     git(&root, tmp.path(), &["rm", "-q", "src/b.rs"]);
@@ -252,7 +247,6 @@ fn v16_handoff_save_auto_sees_staged_only_work() {
     assert!(paths.contains(&"src/a.rs"), "touched: {paths:?}");
     assert!(paths.contains(&"src/b.rs"), "touched: {paths:?}");
     assert!(paths.contains(&"staged_new.txt"), "touched: {paths:?}");
-    // A path both staged and unstaged still counts once.
     fs::write(
         root.join("src/a.rs"),
         "pub fn a() { staged_then_edited() }\n",
@@ -307,7 +301,6 @@ fn v16_handoff_save_auto_detached_head() {
 #[test]
 fn v16_handoff_save_auto_corrupt_index_is_io_error() {
     let (_tmp, root, data) = setup();
-    // A corrupt (present but unreadable) index must be an io_error, never a clean skip.
     fs::write(
         root.join(".git").join("index"),
         b"this is not a valid git index",
@@ -322,7 +315,6 @@ fn v16_handoff_save_auto_corrupt_index_is_io_error() {
 #[test]
 fn v16_handoff_save_auto_skip_worktree_not_deleted() {
     let (tmp, root, data) = setup();
-    // A skip-worktree entry missing from the worktree is not a deletion (sparse checkout).
     git(
         &root,
         tmp.path(),
@@ -374,7 +366,6 @@ fn v16_handoff_save_auto_sparse_index_not_deleted() {
         "fixture needs a sparse-directory index entry"
     );
 
-    // HEAD files under the sparse directory are absent from index and disk, yet not deleted.
     let (resp, code) = run_cli(&root, &data, &["handoff", "save", "--auto"], None, &[]);
     assert_eq!(code, 0, "sparse-index auto save failed: {resp}");
     assert_eq!(
@@ -382,7 +373,6 @@ fn v16_handoff_save_auto_sparse_index_not_deleted() {
         "sparse-directory contents must not count as deleted: {resp}"
     );
 
-    // A real staged deletion inside the cone still counts.
     git(&root, tmp.path(), &["rm", "-q", "src/b.rs"]);
     let (resp, code) = run_cli(&root, &data, &["handoff", "save", "--auto"], None, &[]);
     assert_eq!(code, 0, "sparse-index deletion save failed: {resp}");
@@ -396,8 +386,6 @@ fn v16_handoff_save_auto_sparse_index_not_deleted() {
 #[test]
 fn v16_handoff_save_auto_oversize_stat_mismatch_is_modified() {
     let (tmp, root, data) = setup();
-    // An oversize tracked file whose content is unchanged but stat differs must count as modified
-    // without loading the whole file.
     let big = "x".repeat(300 * 1024);
     fs::write(root.join("big.rs"), &big).unwrap();
     git(&root, tmp.path(), &["add", "big.rs"]);
@@ -415,7 +403,7 @@ fn v16_handoff_save_auto_oversize_stat_mismatch_is_modified() {
             "big",
         ],
     );
-    fs::write(root.join("big.rs"), &big).unwrap(); // same bytes, new mtime
+    fs::write(root.join("big.rs"), &big).unwrap();
     let (resp, code) = run_cli(&root, &data, &["handoff", "save", "--auto"], None, &[]);
     assert_eq!(code, 0, "oversize auto save failed: {resp}");
     assert!(
