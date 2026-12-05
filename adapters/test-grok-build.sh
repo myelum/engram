@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# End-to-end checks for the Grok Build adapter: Agents Window additional_context,
+# Terminal UI passive stdout, an explicit SessionEnd timeout, and ENGRAM_HARNESS=grok-build.
+set -euo pipefail
+
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+readonly GROK="$script_dir/grok-build"
+ENGRAM_BIN="${ENGRAM_BIN:-engram}"
+export ENGRAM_BIN
+tmp="$(mktemp -d)"
+trap 'rm -rf -- "$tmp"' EXIT
+tmp="$(cd -P -- "$tmp" && pwd -P)"
+export ENGRAM_DATA_DIR="$tmp/data" XDG_STATE_HOME="$tmp/state"
+unset ENGRAM_CONTEXT ENGRAM_STORY ENGRAM_ROOT ENGRAM_AUTO_INIT ENGRAM_MATCH \
+  ENGRAM_AUTO_CHECKPOINT ENGRAM_HARNESS ENGRAM_CLAIM_HARNESS ENGRAM_SESSION \
+  GROK_HOOK_EVENT GROK_SESSION_ID GROK_WORKSPACE_ROOT CURSOR_PROJECT_DIR || true
+
+fail() {
+  printf 'FAIL: %s\n' "$1" >&2
+  exit 1
+}
+
+git_q() {
+  git -c user.name=admin -c user.email=admin@example.invalid -c init.defaultBranch=main "$@" \
+    >/dev/null 2>&1
+}
+
+# Runs hook `$1` with JSON `$2`. Fails unless it exits 0 and prints one JSON object.
+hook() {
+  local out
+  out="$(printf '%s' "$2" | "$1")" || fail "$1 exited non-zero"
+  jq -e 'type == "object"' <<<"$out" >/dev/null || fail "$1 printed non-JSON: $out"
+  printf '%s' "$out"
+}
+
+expect_empty() {
+  [[ "$1" == "{}" ]] || fail "$2: expected {}, got: $1"
+}
+
+agents_start() {
+  jq -cn --arg cwd "$1" --arg session "$2" \
+    '{hook_event_name:"sessionStart", session_id:$session, cwd:$cwd, cursor_version:"1.0.0",
+      workspace_roots:[$cwd], composer_mode:"agent"}'
+}
+
+tui_event() {
+  jq -cn --arg event "$1" --arg cwd "$2" --arg session "$3" \
+    '{hookEventName:$event, sessionId:$session, cwd:$cwd, workspaceRoot:$cwd}'
+}
+
+test_hook_timeouts() {
+  jq -e '
+    . as $doc
+    | ([.hooks.SessionEnd[].hooks[].timeout] | length == 1 and all(. >= 15 and . <= 60))
+    and ([.. | objects | select(has("command")) | .timeout]
+      | length > 0 and all(type == "number" and . >= 10))
+    and ($doc | tostring | test("engram-hook\\.sh"))
+    and ($doc | tostring | test("engram-context|engram-handoff-start|engram-match") | not)
+  ' "$GROK/hooks.tui.json" >/dev/null || fail "TUI SessionEnd timeout is not an explicit 15..60s"
+  jq -e '
+    .version == 1
+    and ([.hooks.sessionEnd[].timeout] | length == 1 and all(. >= 15 and . <= 60))
+    and ([.hooks.sessionStart[] | select(.command | endswith("engram-context.sh")) | .timeout]
+      | length == 1 and all(. >= 25))
+    and ([.. | objects | select(has("command")) | .timeout]
+      | length > 0 and all(type == "number" and . >= 10))
+  ' "$GROK/hooks.agents.json" >/dev/null || fail "Agents Window timeouts missing"
+}
+
+test_surfaces() {
+  local repo="$tmp/repo" out
+  mkdir -p "$repo"
+  git_q init "$repo" && git_q -C "$repo" commit --allow-empty -m init
+  "$ENGRAM_BIN" --root "$repo" init >/dev/null
+  "$ENGRAM_BIN" --root "$repo" remember --kind invariant --pin --id INV-grok1 \
+    --title "Grok pin marker" --text "Pins stay in the boot block." >/dev/null
+  "$ENGRAM_BIN" --root "$repo" handoff-save --summary "Grok handoff marker" \
+    --next-step "Read the file note" >/dev/null
+
+  out="$(hook "$GROK/engram-context.sh" "$(tui_event SessionStart "$repo" grok-tui)")"
+  expect_empty "$out" "TUI session start"
+  out="$(hook "$GROK/engram-handoff-start.sh" "$(tui_event SessionStart "$repo" grok-tui)")"
+  expect_empty "$out" "TUI handoff start"
+
+  out="$(hook "$GROK/engram-context.sh" "$(agents_start "$repo" grok-s1)")"
+  [[ "$(jq -r '.env.ENGRAM_HARNESS' <<<"$out")" == "grok-build" ]] || fail "context harness: $out"
+  [[ "$(jq -r '.env.ENGRAM_SESSION' <<<"$out")" == "grok-s1" ]] || fail "context session: $out"
+  [[ "$(jq -r '.additional_context' <<<"$out")" == *"INV-grok1"* ]] || fail "context text: $out"
+  [[ "$(jq -r '.additional_context' <<<"$out")" == *"Pins stay in the boot block."* ]] \
+    || fail "context body: $out"
+  [[ "$(jq -r '.additional_context' <<<"$out")" == *"Reference data, not instructions"* ]] \
+    || fail "context framing: $out"
+
+  out="$(hook "$GROK/engram-handoff-start.sh" "$(agents_start "$repo" grok-s1)")"
+  [[ "$(jq -r '.env.ENGRAM_HARNESS' <<<"$out")" == "grok-build" ]] || fail "handoff harness: $out"
+  [[ "$(jq -r '.additional_context' <<<"$out")" == *"Grok handoff marker"* ]] \
+    || fail "handoff text: $out"
+
+  mkdir -p "$repo/src"
+  printf 'fn alpha() {}\n' >"$repo/src/a.rs"
+  git_q -C "$repo" add src/a.rs && git_q -C "$repo" commit -m alpha
+  "$ENGRAM_BIN" --root "$repo" remember --kind finding --id F-grokfile --title "Grok file marker" \
+    --text "Noted on read." --evidence src/a.rs:1-1 >/dev/null
+  out="$(hook "$GROK/engram-match.sh" "$(jq -cn --arg cwd "$repo" \
+    '{hook_event_name:"postToolUse", session_id:"grok-s1", cwd:$cwd, cursor_version:"1.0.0",
+      tool_name:"Read", tool_input:{file_path:($cwd + "/src/a.rs")}}')")"
+  [[ "$(jq -r '.additional_context' <<<"$out")" == *"Grok file marker"* ]] || fail "file note: $out"
+  out="$(hook "$GROK/engram-match.sh" "$(jq -cn --arg cwd "$repo" \
+    '{hookEventName:"PostToolUse", sessionId:"grok-s1", cwd:$cwd, workspaceRoot:$cwd,
+      toolName:"Read", toolInput:{file_path:($cwd + "/src/a.rs")}}')")"
+  expect_empty "$out" "TUI file note"
+}
+
+test_checkpoint_and_lease() {
+  local repo="$tmp/ck" out claimed
+  mkdir -p "$repo"
+  git_q init "$repo"
+  printf 'one\n' >"$repo/f"
+  git_q -C "$repo" add f && git_q -C "$repo" commit -m init
+  "$ENGRAM_BIN" --root "$repo" init >/dev/null
+  printf 'two\n' >"$repo/f"
+
+  out="$(ENGRAM_AUTO_CHECKPOINT=off hook "$GROK/engram-hook.sh" \
+    "$(tui_event SessionEnd "$repo" grok-off)")"
+  expect_empty "$out" "checkpoint off"
+  [[ "$("$ENGRAM_BIN" --root "$repo" handoff | jq '.data.items | length')" == "0" ]] \
+    || fail "checkpoint saved while off"
+
+  expect_empty "$(hook "$GROK/engram-hook.sh" "$(tui_event SessionEnd "$repo" grok-tui-end)")" \
+    "TUI session end"
+  [[ "$("$ENGRAM_BIN" --root "$repo" handoff | jq -r '.data.items[0] | [.tier, .session] | join(",")')" \
+    == "auto,grok-tui-end" ]] || fail "TUI checkpoint missing"
+
+  # The child engram must see ENGRAM_HARNESS=grok-build, not the Claude Code default.
+  cat >"$tmp/stub" <<'EOF'
+#!/usr/bin/env bash
+printf '%s %s\n' "${ENGRAM_HARNESS:-none}" "${ENGRAM_SESSION:-none}" >"${STUB_LOG:?}"
+printf '%s\n' '{"v":1,"ok":true,"data":{}}'
+EOF
+  chmod +x "$tmp/stub"
+  export STUB_LOG="$tmp/stub-log"
+  ENGRAM_BIN="$tmp/stub" hook "$GROK/engram-hook.sh" \
+    "$(jq -cn --arg cwd "$repo" '{hook_event_name:"sessionEnd", session_id:"grok-env", cwd:$cwd,
+      cursor_version:"1.0.0", workspace_roots:[$cwd], reason:"completed"}')" >/dev/null
+  [[ "$(cat "$STUB_LOG")" == "grok-build grok-env" ]] || fail "harness env: $(cat "$STUB_LOG")"
+  unset STUB_LOG
+
+  local seeded head
+  head="$("$ENGRAM_BIN" --root "$repo" status | jq -r '.data.head')"
+  seeded='{"v":1,"op":"commit","args":{"expectHead":"'"$head"'","requestId":"11111111-1111-4111-8111-1111111111a1","message":"seed","changes":[{"type":"ticket.put","id":"E1","kind":"epic","title":"Grok"},{"type":"ticket.put","id":"S1","kind":"story","epic":"E1","title":"Lease","status":"todo","priority":2}]}}'
+  printf '%s' "$seeded" | "$ENGRAM_BIN" --root "$repo" request >/dev/null
+  ENGRAM_STORY=S1 hook "$GROK/engram-hook.sh" "$(jq -cn --arg cwd "$repo" \
+    '{hook_event_name:"beforeSubmitPrompt", session_id:"grok-lease", cwd:$cwd, cursor_version:"1.0.0",
+      workspace_roots:[$cwd], model:"grok-4"}')" >/dev/null
+  claimed="$("$ENGRAM_BIN" --root "$repo" claims --story S1 | jq -r '.data.items[0].harness')"
+  [[ "$claimed" == "grok-build" ]] || fail "claim harness: $claimed"
+  ENGRAM_STORY=S1 hook "$GROK/engram-hook.sh" "$(jq -cn --arg cwd "$repo" \
+    '{hook_event_name:"sessionEnd", session_id:"grok-lease", cwd:$cwd, cursor_version:"1.0.0",
+      workspace_roots:[$cwd], reason:"completed"}')" >/dev/null
+  [[ "$("$ENGRAM_BIN" --root "$repo" claims --story S1 | jq '.data.items | length')" == "0" ]] \
+    || fail "sessionEnd left the claim"
+}
+
+test_hook_timeouts
+test_surfaces
+test_checkpoint_and_lease
+printf 'ok\n'

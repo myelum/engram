@@ -13,6 +13,7 @@ engram error.
 | `pi/engram-match.ts` | Pi | file notes; auto checkpoint at shutdown | yes |
 | `pi/engram-lease.ts` | Pi | story leases | yes |
 | `antigravity/` | Antigravity | file notes, auto checkpoint, auto-init | yes |
+| `grok-build/` | Grok Build | Agents Window boot block and file notes; leases; auto checkpoint. Terminal UI: leases and auto checkpoint (its passive events ignore stdout) | yes |
 | `lib/engram-handoff.sh` | any | saves a handoff file as a checkpoint | yes |
 
 All of them accept `ENGRAM_BIN` (path to `engram`; default: `engram` on `PATH`).
@@ -24,11 +25,13 @@ Leases are a **strict no-op** unless `ENGRAM_STORY` is exported by the operator 
 ```sh
 ENGRAM_STORY=S42 claude
 ENGRAM_STORY=S42 pi
+ENGRAM_STORY=S42 grok
 ```
 
 - `claude-code/engram-hook.sh`: event mode (`600s` TTL) on `SessionStart`, `UserPromptSubmit`,
   `PreToolUse`, `PostToolUse`, `Stop`, `StopFailure` and `SessionEnd`. Register it for each event.
 - `pi/engram-lease.ts`: timer mode (`90s` TTL, `20s` in-process heartbeat).
+- `grok-build/engram-hook.sh`: the same event-mode lease as Claude Code, after normalizing Terminal UI and Agents Window payloads. The claim's harness is `grok-build`.
 - `ENGRAM_ROOT` names the registered worktree root (default: the hook's `cwd`).
 
 Only leases need `ENGRAM_STORY`. The file notes and the auto checkpoint run without it.
@@ -100,6 +103,41 @@ agy plugin enable engram
   `ENGRAM_MATCH=off` turns that off too.
 - The checkpoint root is `ENGRAM_ROOT`, else the first workspace.
 
+## Grok Build
+
+`ENGRAM_HARNESS=grok-build`. The scripts reuse `adapters/lib` (boot block, whole handoff, file notes) and the Claude Code lifecycle hook for leases and the auto checkpoint. Replace `/path/to/engram` in the JSON with your checkout. A hook never blocks the session on an engram error.
+
+Two hook configs, because the surfaces are not the same shape ([Terminal UI hooks](https://docs.grok.com/build/features/hooks), [Agents Window hooks](https://docs.grok.com/build/agents-window/hooks)):
+
+| Surface | Config | What reaches the model |
+| --- | --- | --- |
+| Terminal UI (`grok`) | `~/.grok/hooks/engram.json` or `<repo>/.grok/hooks/engram.json` from [hooks.tui.json](grok-build/hooks.tui.json) | Stdout on passive events is ignored, so there is no boot block and no file note. `SessionEnd` still writes the checkpoint. |
+| Agents Window | `~/.cursor/hooks.json` or `<repo>/.cursor/hooks.json` from [hooks.agents.json](grok-build/hooks.agents.json) | `sessionStart` returns `additional_context` and `env` (`ENGRAM_HARNESS=grok-build`, `ENGRAM_SESSION`). `postToolUse` on `Read` or `Write` returns file notes as `additional_context`. |
+
+`SessionEnd` on the Terminal UI defaults to **1.5 seconds**, and a value above 60 seconds is clipped to 60. Both JSON files set **15 seconds**, which covers the checkpoint (5s) and a lease release without being clipped. `sessionStart` context is capped near 8s inside the script, so the Agents Window file gives that hook 25s. Every command in both files sets `timeout`.
+
+The Agents Window boot block points at the handoff block, the same way Claude Code does with `ENGRAM_HANDOFF_START=on`. `ENGRAM_HANDOFF_START=off` or `ENGRAM_CONTEXT=off` drops both blocks.
+
+A project hook in the Terminal UI does not run until the repo is trusted (`/hooks-trust`, or `grok --trust`). The decision is stored in `~/.grok/trusted_folders.toml`.
+
+Grok can also load Claude Code's `.claude/settings.json` ([third-party hooks](https://docs.grok.com/build/agents-window/reference/third-party-hooks)). Use the files above for this adapter: they set `ENGRAM_HARNESS=grok-build` and the SessionEnd timeout. The Claude Code block would record the harness as `claude-code`.
+
+### MCP
+
+```bash
+grok mcp add engram -- engram admin mcp --allow-cache-refresh
+```
+
+That writes `~/.grok/config.toml`. `--scope project` writes `.grok/config.toml` in the current directory instead. The same server by hand:
+
+```toml
+[mcp_servers.engram]
+command = "engram"
+args = ["admin", "mcp", "--allow-cache-refresh"]
+```
+
+`engram admin` lists `mcp`. The hidden alias `engram mcp` is the same process. Add `--allow-write` only when the model should change the ledger. `grok mcp doctor engram` checks the launch. In an unregistered directory the server connects and lists no tools until `engram admin init`.
+
 ## Session Start Context
 
 `claude-code/engram-context.sh` wraps the shared `lib/engram-context.sh` (renderer:
@@ -140,15 +178,16 @@ notes before the next model call. `ENGRAM_MATCH=off` disables them.
 **Auto checkpoint:** at the end of a session the adapter runs `engram handoff save --auto`, which
 records the dirty worktree and skips a clean one. It is **on once the hook is registered, even
 without `ENGRAM_STORY`**; `ENGRAM_AUTO_CHECKPOINT=off` disables it. It never replaces a
-hand-written handoff. An unregistered linked worktree gets no checkpoint. Claude Code and
-Antigravity let `ENGRAM_ROOT` name the root; Pi uses the session's folder.
+hand-written handoff. An unregistered linked worktree gets no checkpoint. Claude Code,
+Antigravity and Grok Build let `ENGRAM_ROOT` name the root; Pi uses the session's folder.
+Grok Build otherwise uses the payload's `cwd` or workspace root.
 
 ## Auto-Init
 
 Set `ENGRAM_AUTO_INIT=on` in the harness environment to let the context adapters and the
 Antigravity plugin run `engram init --auto`. It skips non-Git, home, temporary and scratch folders.
 Opt a repository out with an `engram-no-auto-init` file in its Git common directory, or set
-`ENGRAM_AUTO_INIT=off`. If a run was killed half-way and auto-init keeps failing, run `engram init`
+`ENGRAM_AUTO_INIT=off`. If a run was killed half-way and auto-init keeps failing, run `engram admin init`
 once by hand.
 
 ## Hook Log
@@ -200,14 +239,17 @@ restarts. The repository therefore ships no `.mcp.json`; opt in as shown below.
 
 ## MCP Setup
 
-`engram mcp` binds the registered root that contains its working directory (or `--root DIR`). In an
+`engram admin mcp` (the hidden alias `engram mcp` is the same server) binds the registered root that contains its working directory (or `--root DIR`). In an
 unregistered directory it starts unbound: it connects, lists no tools, and its instructions say to run
 `engram init --root <dir>` and reconnect. A user-wide configuration is therefore possible:
 
 ```bash
-claude mcp add --scope user engram -- engram mcp --allow-cache-refresh
-pi mcp add engram -- engram mcp --allow-cache-refresh
+claude mcp add --scope user engram -- engram admin mcp --allow-cache-refresh
+pi mcp add engram -- engram admin mcp --allow-cache-refresh
+grok mcp add engram -- engram admin mcp --allow-cache-refresh
 ```
+
+`engram admin` lists `mcp`. `engram mcp` is the same hidden alias, so an existing config keeps working.
 
 Or add a per-project `.mcp.json`:
 
@@ -216,7 +258,7 @@ Or add a per-project `.mcp.json`:
   "mcpServers": {
     "engram": {
       "command": "engram",
-      "args": ["mcp", "--allow-cache-refresh"]
+      "args": ["admin", "mcp", "--allow-cache-refresh"]
     }
   }
 }
@@ -233,7 +275,7 @@ checkout; a debug build is too slow for the timing checks.
 ```sh
 cargo build --release
 export ENGRAM_BIN="$PWD/target/release/engram"
-shellcheck -x adapters/claude-code/*.sh adapters/lib/*.sh adapters/antigravity/hooks/*.sh adapters/test-*.sh
+shellcheck -x adapters/claude-code/*.sh adapters/lib/*.sh adapters/antigravity/hooks/*.sh adapters/grok-build/*.sh adapters/test-*.sh
 for t in adapters/test-*.sh; do "$t" || break; done
 bun test adapters/pi/engram-match.test.ts
 ```
