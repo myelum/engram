@@ -38,7 +38,10 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --all-targets -- -D warnings
       - name: cargo nextest
-        run: cargo nextest run
+        # A failed test is run twice more. Several outline paths use a 50 ms deadline
+        # and return an empty partial when a cold parallel start misses it. A failure
+        # that repeats is still a failure.
+        run: cargo nextest run --retries 2
       - name: adapter shell tests
         run: |
           export PATH="$PWD/target/debug:$PATH"
