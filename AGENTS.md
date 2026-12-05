@@ -15,7 +15,7 @@ math, lease invariants, L2 freshness rules, and budget packing rules are governe
   compiled-in tree-sitter grammars, bounded discovery with watermark.
 - `src/app/` — Single `RequestV1` dispatcher with injected store, source reader, and clock.
 - `src/transport/` — Thin CLI and stdio MCP (`2025-06-18`) decoding into `RequestV1`.
-- `adapters/` — Thin optional harness adapters (Claude Code, Codex, Pi); zero vendor types in Rust.
+- `adapters/` — Thin optional harness adapters (Claude Code, Pi, Antigravity, Grok Build). Codex is CLI and MCP only. Zero vendor types in Rust.
 
 ## Quality gate
 

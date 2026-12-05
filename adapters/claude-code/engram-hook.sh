@@ -69,7 +69,8 @@ auto_checkpoint() {
   command -v timeout >/dev/null 2>&1 || { LOG_REASON="no_binary" && return 0; }
   args=(--root "$root" handoff save --auto "--session=$SESSION_ID")
   [ -z "${ENGRAM_STORY-}" ] || args+=("--story=$ENGRAM_STORY")
-  out="$(ENGRAM_SESSION="$SESSION_ID" ENGRAM_HARNESS=claude-code \
+  # Grok Build sets ENGRAM_HARNESS=grok-build before reusing this hook. Claude Code leaves it unset.
+  out="$(ENGRAM_SESSION="$SESSION_ID" ENGRAM_HARNESS="${ENGRAM_HARNESS:-claude-code}" \
     timeout -k "$CHECKPOINT_KILL_AFTER_SECS" "$CHECKPOINT_TIMEOUT_SECS" "$ENGRAM_BIN" "${args[@]}" \
     2>/dev/null </dev/null)" || rc=$?
   if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
@@ -111,7 +112,9 @@ sha256_hex() {
   fi
 }
 
-STATE_KEY="$(printf 'claude:%s:%s' "$SESSION_ID" "$STORY" | sha256_hex)"
+# Default `claude` keeps existing state files. Grok Build sets ENGRAM_CLAIM_HARNESS=grok-build.
+CLAIM_HARNESS="${ENGRAM_CLAIM_HARNESS:-claude}"
+STATE_KEY="$(printf '%s:%s:%s' "$CLAIM_HARNESS" "$SESSION_ID" "$STORY" | sha256_hex)"
 STATE_FILE="$STATE_ROOT/${STATE_KEY}.json"
 LOCK_FILE="$STATE_ROOT/${STATE_KEY}.lock"
 
@@ -217,7 +220,7 @@ release_attempts() {
 
 release_fence() {
   local claim_id="$1" run_id="$2" req_id req
-  req_id="$(deterministic_uuid "claude:release:${run_id}:${claim_id}")"
+  req_id="$(deterministic_uuid "${CLAIM_HARNESS}:release:${run_id}:${claim_id}")"
   req="$(jq -cn --arg st "$STORY" --arg cid "$claim_id" --arg r "$run_id" --arg rid "$req_id" \
     '{v:1,op:"release",args:{story:$st,claimId:$cid,run:$r,requestId:$rid}}')"
   # One deadline for every attempt: timeout signals its whole process group, engram included.
@@ -262,10 +265,10 @@ handle_event() {
         stored_root="$(printf '%s' "$state" | jq -r '.root // ""')"
         ROOT_DIR="${ENGRAM_ROOT:-${CWD_VAL:-${stored_root:-$PWD}}}"
         turn_id="${TURN_VAL:-prompt-${now}-${claim_attempt}}"
-        req_id="$(deterministic_uuid "claude:claim:${run_id}:${SESSION_ID}:${STORY}:${turn_id}:${claim_attempt}")"
+        req_id="$(deterministic_uuid "${CLAIM_HARNESS}:claim:${run_id}:${SESSION_ID}:${STORY}:${turn_id}:${claim_attempt}")"
         req="$(jq -cn --arg st "$STORY" --arg rid "$req_id" --arg r "$run_id" \
-          --arg t "$turn_id" --arg s "$SESSION_ID" --arg m "$MODEL_VAL" \
-          '{v:1,op:"claim",args:{story:$st,requestId:$rid,run:$r,turn:$t,session:$s,harness:"claude",model:$m,leaseMode:"event"}}')"
+          --arg t "$turn_id" --arg s "$SESSION_ID" --arg m "$MODEL_VAL" --arg h "$CLAIM_HARNESS" \
+          '{v:1,op:"claim",args:{story:$st,requestId:$rid,run:$r,turn:$t,session:$s,harness:$h,model:$m,leaseMode:"event"}}')"
         resp="$(run_bounded_req "$req")"
         if [ "$(printf '%s' "$resp" | jq -r '.ok // false' 2>/dev/null || echo false)" = "true" ]; then
           new_cid="$(printf '%s' "$resp" | jq -r '.data.claimId')"
