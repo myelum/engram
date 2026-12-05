@@ -221,8 +221,9 @@ for the exhaustive state exploration and seven actions per representative SQLite
 ## 5. Open assumptions and gaps
 
 - No crash/reopen, `SIGKILL`, fsync, WAL-loss, disk-full, or multi-process schedule is
-  modelled. The SQLite replay is optimistic: it observes responses and `claims`, not
-  separate connections/transactions.
+  modelled. The live replay observes responses and `claims`; a separate contention test
+  compares competing claims on two SQLite connections with the two possible serial orders.
+  It checks the live fence and one committed `claimed` event, not every SQL write.
 - The depth-five model covers the pure precedence table and epoch clearing. It does not
   prove every dispatcher path uses those pure functions; the three SQLite traces only
   exercise `claim`, `heartbeat`, `release`, `rollback`, and `claims`.
@@ -275,3 +276,19 @@ This red/green split is the evidence for the coverage boundary: the depth-five t
 checks the pure reference/precedence table, while the three-trace test checks the real
 SQLite transaction and response/state adapter. Neither test is a crash or multi-process
 schedule proof.
+
+## 7. Lease conformance CI
+
+The `Lease conformance` workflow runs the bounded Rust model and SQLite checks. It is not a
+TLA+/TLC model and does not sample staging or production. On pull requests, the drift check
+flags changes to the mapped lease implementation unless the same PR updates the oracle,
+replay, or this inventory with a coverage rationale. Reviewers still have to judge the
+rationale and whether the model matches the code. A text change alone does not establish that.
+
+```sh
+bash tools/check-lease-model-drift.sh origin/main HEAD
+cargo test --locked --test conformance_v17_lease_model --test conformance_v17_lease_sqlite
+```
+
+To make this a merge gate, require the `lease-conformance` check in the branch ruleset.
+Deployment gating, if needed, is separate.

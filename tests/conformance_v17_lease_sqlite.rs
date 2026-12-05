@@ -3,7 +3,8 @@
 //! The oracle in `v17_lease_common` supplies the expected outcome and next state for every
 //! action; each action then becomes a real `RequestV1` against a temp `engram.db`. This is
 //! a single-trace-per-feature replay, not the depth-five exploration in
-//! `conformance_v17_lease_model.rs`, and it is not a crash/WAL/multi-process schedule test.
+//! `conformance_v17_lease_model.rs`. The contention case uses two independent connections;
+//! it does not exercise crash recovery or multi-process schedules.
 
 #![allow(
     clippy::unwrap_used,
@@ -19,11 +20,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::mpsc::sync_channel;
+use std::thread;
 
 use engram::app::{AppDispatcher, Capabilities, Clock};
 use engram::contract::{decode_and_validate_request, format_utc_timestamp};
 use engram::store::ledger::LedgerStore;
-use engram::store::{build_project_paths, compute_project_key, compute_root_id};
+use engram::store::{ProjectPaths, build_project_paths, compute_project_key, compute_root_id};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -37,18 +40,20 @@ impl Clock for TestClock {
     }
 }
 
-fn setup(t0: i64) -> (TempDir, AppDispatcher, Arc<TestClock>, String) {
-    let tmp = TempDir::new().unwrap();
-    let root = tmp.path().join("repo");
-    let data = tmp.path().join("data");
-    fs::create_dir_all(&root).unwrap();
-    let canonical = fs::canonicalize(&root).unwrap();
-    let paths = build_project_paths(
-        data,
+fn fixture_paths(tmp: &TempDir) -> ProjectPaths {
+    let canonical = fs::canonicalize(tmp.path().join("repo")).unwrap();
+    build_project_paths(
+        tmp.path().join("data"),
         compute_project_key(None, &canonical),
         compute_root_id(&canonical),
         canonical,
-    );
+    )
+}
+
+fn setup(t0: i64) -> (TempDir, AppDispatcher, Arc<TestClock>, String) {
+    let tmp = TempDir::new().unwrap();
+    fs::create_dir(tmp.path().join("repo")).unwrap();
+    let paths = fixture_paths(&tmp);
     let (_, genesis, _) = LedgerStore::init_or_register_root(&paths, t0).unwrap();
     let clock = Arc::new(TestClock(AtomicI64::new(t0)));
     let mut app = AppDispatcher::open(paths, Capabilities::full(), clock.clone()).unwrap();
@@ -206,6 +211,17 @@ fn assert_response(
     }
 }
 
+fn claim_request(holder: Holder, request_id: &str) -> Value {
+    json!({
+        "v": 1, "op": "claim",
+        "args": {
+            "story": STORY, "requestId": request_id,
+            "run": holder.run(), "turn": "turn-1", "session": holder.session(),
+            "harness": holder.harness(), "model": holder.model(), "leaseMode": "timer"
+        }
+    })
+}
+
 fn replay(trace: &[Action]) {
     let (_tmp, mut app, clock, seed_head) = setup(T0);
     let mut state = ModelState::new();
@@ -224,20 +240,7 @@ fn replay(trace: &[Action]) {
 
         let response = match action {
             Action::Tick | Action::Rewind => None,
-            Action::Claim(h) => {
-                let request_id = ids.next();
-                Some(run_json(
-                    &mut app,
-                    json!({
-                        "v": 1, "op": "claim",
-                        "args": {
-                            "story": STORY, "requestId": request_id,
-                            "run": h.run(), "turn": "turn-1", "session": h.session(),
-                            "harness": h.harness(), "model": h.model(), "leaseMode": "timer"
-                        }
-                    }),
-                ))
-            }
+            Action::Claim(h) => Some(run_json(&mut app, claim_request(h, &ids.next()))),
             Action::BeatNext(_)
             | Action::BeatReplay(_)
             | Action::BeatReplayChangedModel(_)
@@ -315,4 +318,51 @@ fn v17_lease_sqlite_replays_three_feature_traces() {
         }
         replay(&trace);
     }
+}
+
+#[test]
+fn v17_two_connections_serialize_competing_claims() {
+    let (tmp, mut first, clock, _) = setup(T0);
+    let paths = fixture_paths(&tmp);
+    let mut ids = Ids(0);
+    let request_a = claim_request(Holder::A, &ids.next());
+    let request_b = claim_request(Holder::B, &ids.next());
+    let (a, b) = thread::scope(|scope| {
+        let (ready, wait) = sync_channel(0);
+        let worker = scope.spawn(move || {
+            let mut second = AppDispatcher::open(paths, Capabilities::full(), clock).unwrap();
+            ready.send(()).unwrap();
+            run_json(&mut second, request_b)
+        });
+        wait.recv().unwrap();
+        (run_json(&mut first, request_a), worker.join().unwrap())
+    });
+    let (winner, won, loser, lost) = if a.1 == 0 {
+        (Holder::A, a, Holder::B, b)
+    } else {
+        (Holder::B, b, Holder::A, a)
+    };
+    let grant = Action::Claim(winner);
+    let deny = Action::Claim(loser);
+    let (expected, granted) = ModelState::new().step(grant);
+    assert_response(grant, expected, &granted, &BTreeMap::new(), &won.0, won.1);
+    let (expected, final_state) = granted.step(deny);
+    let fence = won.0["data"]["claimId"].as_str().unwrap();
+    let claims = BTreeMap::from([(winner, fence.to_owned())]);
+    assert_response(deny, expected, &final_state, &claims, &lost.0, lost.1);
+    assert_claims(&mut first, &final_state, &claims);
+
+    let (events, rc) = run_json(
+        &mut first,
+        json!({"v": 1, "op": "activity", "args": {"afterEventId": "0"}}),
+    );
+    assert_eq!(rc, 0, "{events}");
+    let granted_events: Vec<_> = events["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["kind"] == "claimed")
+        .collect();
+    assert_eq!(granted_events.len(), 1, "{events}");
+    assert_eq!(granted_events[0]["claimId"], fence, "{events}");
 }
