@@ -1,6 +1,7 @@
 # Quality gate from AGENTS.md, on the MSRV in Cargo.toml (`rust-version = "1.99"`).
 # Tests use the debug test profile. The release profile sets thin LTO and
 # codegen-units = 1, which makes a test build much slower.
+# Outline deadline retries live in .config/nextest.toml, not on this command.
 
 name: CI
 
@@ -38,25 +39,37 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --all-targets -- -D warnings
       - name: cargo nextest
-        # A failed test is run twice more. Several outline paths use a 50 ms deadline
-        # and return an empty partial when a cold parallel start misses it. A failure
-        # that repeats is still a failure.
-        run: cargo nextest run --retries 2
+        run: cargo nextest run
       - name: adapter shell tests
         run: |
           export PATH="$PWD/target/debug:$PATH"
           export ENGRAM_BIN="$PWD/target/debug/engram"
-          # test-handoff-start.sh bounds each boot at about 3s and fails closed when
-          # bun is absent. A debug binary on a loaded runner misses that deadline.
-          # Every other adapters/test-*.sh runs here, including the Grok Build adapter.
+          # adapters/test-handoff-start.sh is the adapter-handoff-start job.
           for t in adapters/test-*.sh; do
             if [ "$(basename "$t")" = "test-handoff-start.sh" ]; then
-              echo "== skip $t (debug boot deadline; needs bun) =="
               continue
             fi
             echo "== $t =="
             "$t"
           done
+
+  adapter-handoff-start:
+    name: adapter-handoff-start
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99"
+      - uses: Swatinem/rust-cache@v2
+      - uses: oven-sh/setup-bun@v2
+      - name: release binary
+        run: cargo build --release
+      - name: handoff-start adapter test
+        run: |
+          export PATH="$PWD/target/release:$PATH"
+          export ENGRAM_BIN="$PWD/target/release/engram"
+          adapters/test-handoff-start.sh
 
   deny:
     name: cargo deny

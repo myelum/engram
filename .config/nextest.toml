@@ -1,0 +1,7 @@
+# Retries apply only to outline calls that use the 50 ms interactive deadline and can
+# return an empty partial on a cold parallel start. Every other test fails on the first miss.
+# `cargo nextest list -E '<filter>'` lists the matched tests.
+
+[[profile.default.overrides]]
+filter = 'test(/^v12_outline_over_16kib_payload_and_mcp_escaped_outer_frame$/) | test(/^app::task::tests::a_file_gone_since_the_dirty_probe_has_no_names_and_says_so$/)'
+retries = 2
