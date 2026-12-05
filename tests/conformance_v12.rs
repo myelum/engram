@@ -216,17 +216,20 @@ fn v12_budget_defaults_independent_clamps_and_floor() {
 }
 
 /// True when `outline` missed the 50 ms interactive deadline and returned an empty partial.
-/// `truncated` stays false on that path; the miss is `skipped.busy` or `skipped.discoveryLimit`.
-fn outline_needs_deadline_retry(out: &Value, symbols: usize) -> bool {
-    let got = out["data"]["items"]
+/// `skipped.busy` is also set when a live blob changes before the reply, so the rest of the
+/// shape has to match the deadline path: `ok`, not truncated, `coverage` partial, no items.
+fn outline_needs_deadline_retry(out: &Value) -> bool {
+    let items_empty = out["data"]["items"]
         .as_array()
-        .map(|items| items.len())
-        .unwrap_or(0);
-    if got == symbols {
-        return false;
-    }
+        .is_some_and(|items| items.is_empty());
     let skipped = &out["data"]["skipped"];
-    skipped["busy"].as_u64().unwrap_or(0) > 0 || skipped["discoveryLimit"].as_u64().unwrap_or(0) > 0
+    let deadline = skipped["busy"].as_u64().unwrap_or(0) > 0
+        || skipped["discoveryLimit"].as_u64().unwrap_or(0) > 0;
+    out["ok"] == true
+        && out["truncated"] == false
+        && out["data"]["coverage"] == "partial"
+        && items_empty
+        && deadline
 }
 
 #[test]
@@ -255,7 +258,7 @@ fn v12_outline_over_16kib_payload_and_mcp_escaped_outer_frame() {
     let outline_req = json!({"v": 1, "op": "outline", "args": {"path": "src/big_outline.rs"}});
     let mut attempt = send_raw(&mut disp, outline_req.clone());
     for _ in 0..7 {
-        if attempt.2 != 0 || !outline_needs_deadline_retry(&attempt.1, 60) {
+        if attempt.2 != 0 || !outline_needs_deadline_retry(&attempt.1) {
             break;
         }
         attempt = send_raw(&mut disp, outline_req.clone());
@@ -266,7 +269,7 @@ fn v12_outline_over_16kib_payload_and_mcp_escaped_outer_frame() {
         out["truncated"], false,
         "60-symbol >16 KiB outline must not truncate under v1.2 default outline budget"
     );
-    assert_eq!(out["data"]["items"].as_array().unwrap().len(), 60);
+    assert_eq!(out["data"]["items"].as_array().unwrap().len(), 60, "{out}");
     assert!(
         raw.len() > 16_384,
         "expected >16 KiB payload, got {} bytes",
@@ -316,7 +319,7 @@ fn v12_outline_over_16kib_payload_and_mcp_escaped_outer_frame() {
         let Ok(parsed) = serde_json::from_str::<Value>(text) else {
             break;
         };
-        if !outline_needs_deadline_retry(&parsed, 60) {
+        if !outline_needs_deadline_retry(&parsed) {
             break;
         }
         mcp_out = send_mcp(&mut stdin, &mut stdout, mcp_req.clone());
