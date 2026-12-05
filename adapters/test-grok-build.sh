@@ -12,7 +12,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 tmp="$(cd -P -- "$tmp" && pwd -P)"
 export ENGRAM_DATA_DIR="$tmp/data" XDG_STATE_HOME="$tmp/state"
 unset ENGRAM_CONTEXT ENGRAM_STORY ENGRAM_ROOT ENGRAM_AUTO_INIT ENGRAM_MATCH \
-  ENGRAM_AUTO_CHECKPOINT ENGRAM_HARNESS ENGRAM_CLAIM_HARNESS ENGRAM_SESSION \
+  ENGRAM_AUTO_CHECKPOINT ENGRAM_HANDOFF_START ENGRAM_HARNESS ENGRAM_CLAIM_HARNESS ENGRAM_SESSION \
   GROK_HOOK_EVENT GROK_SESSION_ID GROK_WORKSPACE_ROOT CURSOR_PROJECT_DIR || true
 
 fail() {
@@ -104,6 +104,15 @@ test_surfaces() {
     || fail "session handoff: $out"
   [[ "$(jq -r 'keys | map(select(. == "additional_context")) | length' <<<"$out")" == "1" ]] \
     || fail "session start must be one additional_context: $out"
+
+  # Opting out of the whole handoff preserves its compact summary in the boot block.
+  out="$(ENGRAM_HANDOFF_START=off hook "$GROK/engram-session-start.sh" "$(agents_start "$repo" grok-s1)")"
+  jq -e '.additional_context | contains("INV-grok1") and contains("Grok handoff marker")
+    and (contains("Engram latest handoff ") | not)' <<<"$out" >/dev/null \
+    || fail "whole-handoff opt-out lost boot or kept the full handoff: $out"
+  out="$(ENGRAM_CONTEXT=off hook "$GROK/engram-session-start.sh" "$(agents_start "$repo" grok-s1)")"
+  jq -e 'has("additional_context") | not' <<<"$out" >/dev/null \
+    || fail "context opt-out kept a startup block: $out"
 
   mkdir -p "$repo/src"
   printf 'fn alpha() {}\n' >"$repo/src/a.rs"
