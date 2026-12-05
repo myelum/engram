@@ -13,6 +13,8 @@ use std::process::Command;
 use serde_json::Value;
 use tempfile::TempDir;
 
+mod alias_out;
+
 /// Captured process result.
 #[derive(Debug, PartialEq, Eq)]
 struct Run {
@@ -82,17 +84,23 @@ impl Project {
             .collect()
     }
 
-    /// The `ticket` spelling and the op it wraps give the same bytes. `inspect` carries a
-    /// wall-clock `observedAt`, so a pair that straddles a second boundary is run again.
+    /// The `ticket` spelling and the op it wraps give the same result. Raw bytes are the fast
+    /// path; `inspect`'s `observedAt` is removed before the JSON compare.
     fn assert_same(&self, ticket: &[&str], wrapped: &[&str]) {
-        let mut pair = (self.run(ticket), self.run(wrapped));
-        for _ in 0..4 {
-            if pair.0 == pair.1 {
-                break;
-            }
-            pair = (self.run(ticket), self.run(wrapped));
-        }
-        assert_eq!(pair.0, pair.1, "{ticket:?} differs from {wrapped:?}");
+        let pair = (self.run(ticket), self.run(wrapped));
+        alias_out::assert_equivalent(
+            alias_out::CliOutput {
+                code: pair.0.code,
+                stdout: &pair.0.stdout,
+                stderr: &pair.0.stderr,
+            },
+            alias_out::CliOutput {
+                code: pair.1.code,
+                stdout: &pair.1.stdout,
+                stderr: &pair.1.stderr,
+            },
+            &format!("{ticket:?} differs from {wrapped:?}"),
+        );
         assert_eq!(pair.0.code, Some(0), "{ticket:?}: {:?}", pair.0);
     }
 

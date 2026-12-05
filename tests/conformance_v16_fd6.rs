@@ -14,6 +14,8 @@ use std::process::{Command, Stdio};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+mod alias_out;
+
 /// Captured process result: exit code, stdout, stderr.
 #[derive(Debug, PartialEq, Eq)]
 struct Run {
@@ -60,17 +62,23 @@ impl Project {
         serde_json::from_str(run.stdout.trim()).expect("json stdout")
     }
 
-    /// Both spellings give the same bytes. Some outputs carry a wall-clock second (`asOf`,
-    /// `observedAt`), so a pair that straddles a second boundary is run again.
+    /// Both spellings give the same result. Raw bytes are the fast path; a wall-clock
+    /// `observedAt` or `asOf` does not have to land in the same UTC second.
     fn assert_same(&self, legacy: &[&str], other: &[&str]) -> Run {
-        let mut pair = (self.run(legacy), self.run(other));
-        for _ in 0..4 {
-            if pair.0 == pair.1 {
-                break;
-            }
-            pair = (self.run(legacy), self.run(other));
-        }
-        assert_eq!(pair.0, pair.1, "{legacy:?} differs from {other:?}");
+        let pair = (self.run(legacy), self.run(other));
+        alias_out::assert_equivalent(
+            alias_out::CliOutput {
+                code: pair.0.code,
+                stdout: &pair.0.stdout,
+                stderr: &pair.0.stderr,
+            },
+            alias_out::CliOutput {
+                code: pair.1.code,
+                stdout: &pair.1.stdout,
+                stderr: &pair.1.stderr,
+            },
+            &format!("{legacy:?} differs from {other:?}"),
+        );
         pair.0
     }
 }
@@ -182,7 +190,20 @@ fn v16_admin_prefix_is_found_after_global_flags_and_keeps_them() {
         &[&root_eq, "--max-tokens=2000", "admin", "ready"],
         &["admin", "--root", p.root(), "--budget=2000", "ready"],
     ] {
-        assert_eq!(p.raw(args), plain, "{args:?}");
+        let run = p.raw(args);
+        alias_out::assert_equivalent(
+            alias_out::CliOutput {
+                code: plain.code,
+                stdout: &plain.stdout,
+                stderr: &plain.stderr,
+            },
+            alias_out::CliOutput {
+                code: run.code,
+                stdout: &run.stdout,
+                stderr: &run.stderr,
+            },
+            &format!("{args:?}"),
+        );
     }
     // `--read-only` survives the rewrite: writes stay refused.
     for args in [

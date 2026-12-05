@@ -124,7 +124,12 @@ main() {
   [[ -n "$cwd" ]] || cwd="$PWD"
   [[ -d "$cwd" ]] || emit_empty "error:bad_cwd"
   [[ ! "${ENGRAM_STORY:-}" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || story="$ENGRAM_STORY"
-  if [[ "$harness" == "claude-code" && "${ENGRAM_HANDOFF_START:-}" == "on" ]]; then handoff_start="on"; fi
+  # Claude Code and Grok Build register a second hook for the whole handoff. Other callers
+  # keep the summary in this block even when ENGRAM_HANDOFF_START=on (the Pi tests require that).
+  if [[ "$harness" == "claude-code" || "$harness" == "grok-build" ]] \
+    && [[ "${ENGRAM_HANDOFF_START:-}" == "on" ]]; then
+    handoff_start="on"
+  fi
 
   boot_with_retry "$cwd" || emit_empty "$boot_reason"
   code="$(jq -r '.error.code // ""' <<<"$boot_env" 2>/dev/null)" || emit_empty "error:invalid_json"
