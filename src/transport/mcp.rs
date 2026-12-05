@@ -61,7 +61,7 @@ pub fn run_stdio_loop<R: BufRead, W: Write>(
         if n == 0 {
             break;
         }
-        // Reject frames exceeding 2 MiB (including trailing LF) or unterminated EOF framing loss.
+        // Count the newline before stripping it: the cap is on the transport frame.
         if n > MAX_MCP_FRAME_BYTES {
             write_rpc_frame(
                 &mut writer,
@@ -132,7 +132,6 @@ pub fn handle_mcp_frame_with_state(
         return rpc_id.map(|id| rpc_error(id, -32600, "unknown JSON-RPC envelope field"));
     }
 
-    // Notifications (no `id`) update lifecycle state and emit no response.
     let Some(id) = rpc_id else {
         if method == "notifications/initialized"
             && session.phase == McpSessionPhase::AwaitingInitialized
@@ -260,5 +259,60 @@ fn read_bounded_line<R: BufRead>(
         if total >= max_bytes {
             return Ok(total);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+    use std::path::PathBuf;
+
+    use serde_json::{Value, json};
+
+    use super::{
+        MAX_MCP_FRAME_BYTES, McpBinding, McpSessionPhase, McpSessionState,
+        handle_mcp_frame_with_state, run_stdio_loop,
+    };
+
+    fn ping_frame_reply(frame_size: usize) -> Value {
+        let mut binding = McpBinding::Unbound {
+            cwd: PathBuf::from("."),
+        };
+        let mut frame = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.to_vec();
+        frame.resize(frame_size - 1, b' ');
+        frame.push(b'\n');
+        let mut out = Vec::new();
+        run_stdio_loop(&mut binding, Cursor::new(frame), &mut out).unwrap();
+        assert_eq!(out.last(), Some(&b'\n'));
+        serde_json::from_slice(&out).unwrap()
+    }
+
+    #[test]
+    fn frame_over_the_cap_is_rejected_before_parse() {
+        let reply = ping_frame_reply(MAX_MCP_FRAME_BYTES + 1);
+        assert_eq!(reply["id"], Value::Null, "{reply}");
+        assert_eq!(reply["error"]["code"], -32600, "{reply}");
+        assert_eq!(reply["error"]["message"], "Frame exceeds 2 MiB limit");
+    }
+
+    #[test]
+    fn frame_at_the_cap_is_accepted() {
+        assert_eq!(
+            ping_frame_reply(MAX_MCP_FRAME_BYTES),
+            json!({"jsonrpc": "2.0", "id": 1, "result": {}})
+        );
+    }
+
+    #[test]
+    fn notification_without_id_updates_lifecycle_and_emits_nothing() {
+        let mut binding = McpBinding::Unbound {
+            cwd: PathBuf::from("."),
+        };
+        let mut session = McpSessionState {
+            phase: McpSessionPhase::AwaitingInitialized,
+        };
+        let raw = br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+        assert!(handle_mcp_frame_with_state(&mut binding, &mut session, raw).is_none());
+        assert_eq!(session.phase, McpSessionPhase::Ready);
     }
 }

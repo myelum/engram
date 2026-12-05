@@ -231,9 +231,11 @@ fn registered_subdirectory_still_resolves() {
     fs::write(sub.join("lib.rs"), NESTED_FN).unwrap();
     init_ok(&sub, &data);
 
-    let (val, rc) = run_cli(&sub.join("deeper"), &data, &["outline", "lib.rs"]);
+    // The file exists only relative to the registered root. Index it without outline's
+    // interactive deadline so the test measures root binding, not parser scheduling.
+    let (val, rc) = run_cli(&sub.join("deeper"), &data, &["index", "--path", "lib.rs"]);
     assert_eq!(rc, 0, "{val}");
-    assert_eq!(item_names(&val), vec!["nested_only_marker".to_owned()]);
+    assert_eq!(val["data"]["indexed"], 1, "{val}");
 }
 
 #[test]
