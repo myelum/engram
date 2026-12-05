@@ -60,8 +60,9 @@ test_hook_timeouts() {
   jq -e '
     .version == 1
     and ([.hooks.sessionEnd[].timeout] | length == 1 and all(. >= 15 and . <= 60))
-    and ([.hooks.sessionStart[] | select(.command | endswith("engram-context.sh")) | .timeout]
+    and ([.hooks.sessionStart[] | select(.command | endswith("engram-session-start.sh")) | .timeout]
       | length == 1 and all(. >= 25))
+    and ([.hooks.sessionStart[].command] | map(select(test("engram-(context|handoff-start)\\.sh$"))) | length == 0)
     and ([.. | objects | select(has("command")) | .timeout]
       | length > 0 and all(type == "number" and . >= 10))
   ' "$GROK/hooks.agents.json" >/dev/null || fail "Agents Window timeouts missing"
@@ -95,6 +96,14 @@ test_surfaces() {
   [[ "$(jq -r '.env.ENGRAM_HARNESS' <<<"$out")" == "grok-build" ]] || fail "handoff harness: $out"
   [[ "$(jq -r '.additional_context' <<<"$out")" == *"Grok handoff marker"* ]] \
     || fail "handoff text: $out"
+
+  out="$(hook "$GROK/engram-session-start.sh" "$(agents_start "$repo" grok-s1)")"
+  [[ "$(jq -r '.env.ENGRAM_HARNESS' <<<"$out")" == "grok-build" ]] || fail "session harness: $out"
+  [[ "$(jq -r '.additional_context' <<<"$out")" == *"INV-grok1"* ]] || fail "session boot: $out"
+  [[ "$(jq -r '.additional_context' <<<"$out")" == *"Grok handoff marker"* ]] \
+    || fail "session handoff: $out"
+  [[ "$(jq -r 'keys | map(select(. == "additional_context")) | length' <<<"$out")" == "1" ]] \
+    || fail "session start must be one additional_context: $out"
 
   mkdir -p "$repo/src"
   printf 'fn alpha() {}\n' >"$repo/src/a.rs"

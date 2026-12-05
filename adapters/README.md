@@ -112,11 +112,11 @@ Two hook configs, because the surfaces are not the same shape ([Terminal UI hook
 | Surface | Config | What reaches the model |
 | --- | --- | --- |
 | Terminal UI (`grok`) | `~/.grok/hooks/engram.json` or `<repo>/.grok/hooks/engram.json` from [hooks.tui.json](grok-build/hooks.tui.json) | Stdout on passive events is ignored, so there is no boot block and no file note. `SessionEnd` still writes the checkpoint. |
-| Agents Window | `~/.cursor/hooks.json` or `<repo>/.cursor/hooks.json` from [hooks.agents.json](grok-build/hooks.agents.json) | `sessionStart` returns `additional_context` and `env` (`ENGRAM_HARNESS=grok-build`, `ENGRAM_SESSION`). `postToolUse` on `Read` or `Write` returns file notes as `additional_context`. |
+| Agents Window | `~/.cursor/hooks.json` or `<repo>/.cursor/hooks.json` from [hooks.agents.json](grok-build/hooks.agents.json) | One `sessionStart` command returns a single `additional_context` (boot block, then the whole handoff) and `env` (`ENGRAM_HARNESS=grok-build`, `ENGRAM_SESSION`). `postToolUse` on `Read` or `Write` returns file notes as `additional_context`. |
 
-`SessionEnd` on the Terminal UI defaults to **1.5 seconds**, and a value above 60 seconds is clipped to 60. Both JSON files set **15 seconds**, which covers the checkpoint (5s) and a lease release without being clipped. `sessionStart` context is capped near 8s inside the script, so the Agents Window file gives that hook 25s. Every command in both files sets `timeout`.
+`SessionEnd` on the Terminal UI defaults to **1.5 seconds**, and a value above 60 seconds is clipped to 60. Both JSON files set **15 seconds**, which covers the checkpoint (5s) and a lease release without being clipped. The Agents Window `sessionStart` script runs the boot block and the handoff one after the other (each capped near 8s), so that hook's timeout is 30s. Every command in both files sets `timeout`.
 
-The Agents Window boot block points at the handoff block, the same way Claude Code does with `ENGRAM_HANDOFF_START=on`. `ENGRAM_HANDOFF_START=off` or `ENGRAM_CONTEXT=off` drops both blocks.
+The boot block points at the handoff text in the same `additional_context`, the same way Claude Code does with `ENGRAM_HANDOFF_START=on`. `ENGRAM_HANDOFF_START=off` or `ENGRAM_CONTEXT=off` drops both blocks. A second `sessionStart` hook does not also set `additional_context`; the lease hook returns `{}`.
 
 A project hook in the Terminal UI does not run until the repo is trusted (`/hooks-trust`, or `grok --trust`). The decision is stored in `~/.grok/trusted_folders.toml`.
 

@@ -153,7 +153,7 @@ Add `--allow-write` only when the model should change the ledger. Omit it for a 
 **Hooks.** The two surfaces do not share a config file.
 
 - **Terminal UI.** Copy [adapters/grok-build/hooks.tui.json](adapters/grok-build/hooks.tui.json) to `~/.grok/hooks/engram.json`, or to `<repo>/.grok/hooks/engram.json`, and replace `/path/to/engram` with your checkout. A project hook needs `/hooks-trust` (or `grok --trust`) the first time. `SessionEnd` defaults to a **1.5s** timeout and clips anything above 60s, so the file sets **15s**: long enough for the auto checkpoint, inside the clip. The Terminal UI ignores stdout on passive events (`SessionStart`, `PostToolUse`, `SessionEnd`), so this file does not register the boot block or the file notes. It does save the checkpoint, and it keeps a story lease when `ENGRAM_STORY` is set.
-- **Agents Window.** Copy [adapters/grok-build/hooks.agents.json](adapters/grok-build/hooks.agents.json) to `~/.cursor/hooks.json` or `<repo>/.cursor/hooks.json` (the Agents Window paths), with the same path edit. `sessionStart` returns `additional_context` and sets `env.ENGRAM_HARNESS=grok-build`. `postToolUse` on `Read` or `Write` returns file notes the same way. `sessionEnd` uses the same 15s timeout.
+- **Agents Window.** Copy [adapters/grok-build/hooks.agents.json](adapters/grok-build/hooks.agents.json) to `~/.cursor/hooks.json` or `<repo>/.cursor/hooks.json` (the Agents Window paths), with the same path edit. One `sessionStart` command returns a single `additional_context` (boot block, then the whole handoff) and sets `env.ENGRAM_HARNESS=grok-build`. `postToolUse` on `Read` or `Write` returns file notes the same way. `sessionEnd` uses the same 15s timeout.
 
 ---
 

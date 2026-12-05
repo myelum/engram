@@ -5,8 +5,9 @@
 name: CI
 
 on:
-  push:
   pull_request:
+  push:
+    branches: [main]
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -38,6 +39,21 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: cargo nextest
         run: cargo nextest run
+      - name: adapter shell tests
+        run: |
+          export PATH="$PWD/target/debug:$PATH"
+          export ENGRAM_BIN="$PWD/target/debug/engram"
+          # test-handoff-start.sh bounds each boot at about 3s and fails closed when
+          # bun is absent. A debug binary on a loaded runner misses that deadline.
+          # Every other adapters/test-*.sh runs here, including the Grok Build adapter.
+          for t in adapters/test-*.sh; do
+            if [ "$(basename "$t")" = "test-handoff-start.sh" ]; then
+              echo "== skip $t (debug boot deadline; needs bun) =="
+              continue
+            fi
+            echo "== $t =="
+            "$t"
+          done
 
   deny:
     name: cargo deny
