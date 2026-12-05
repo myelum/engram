@@ -159,6 +159,7 @@ fn seed_tickets(project: &Project) {
 #[test]
 fn v16_admin_alias_is_byte_identical() {
     let p = seeded_project();
+    // Warm the derived cache so `status` sizes are stable between the two spellings.
     p.ok_json(&["outline", "--path", "src/lib.rs"]);
     for legacy in [
         &["status"][..],
@@ -204,6 +205,7 @@ fn v16_admin_prefix_is_found_after_global_flags_and_keeps_them() {
             &format!("{args:?}"),
         );
     }
+    // `--read-only` survives the rewrite: writes stay refused.
     for args in [
         &["--read-only", "admin", "init"][..],
         &["admin", "--read-only", "init"],
@@ -292,6 +294,7 @@ fn v16_recall_memories_is_memory_search() {
     );
     assert_eq!(next.code, Some(0), "{next:?}");
 
+    // Symbol-only flags and the memory-only `--kind` fail closed.
     for args in [
         &["recall", "--memories", "forty", "--path", "src/lib.rs"][..],
         &["recall", "--memories", "forty", "--include-calls"],

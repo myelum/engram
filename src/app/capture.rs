@@ -221,6 +221,7 @@ impl CaptureWrite<'_> {
             .iter()
             .map(|d| put_change(d, &expires_at))
             .collect::<Result<Vec<_>, _>>()?;
+        // The commit keeps its own receipt under an id derived from the capture request.
         let derived = format!("engram.capture:{}", self.request_id);
         let request_id = Uuid::new_v5(&Uuid::NAMESPACE_OID, derived.as_bytes()).to_string();
         let args = validated_commit(request_id, head, changes)?;

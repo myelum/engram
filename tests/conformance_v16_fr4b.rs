@@ -104,6 +104,7 @@ fn full_index_at(paths: &ProjectPaths) -> Option<i64> {
 fn v16_recall_index_hint_until_full_index() {
     let (tmp, paths, mut app) = setup_paged();
 
+    // Paged index never marks a full index: every recall/outline page carries the hint.
     assert_eq!(full_index_at(&paths), None);
     let data = global_recall(&mut app, "close_tab");
     assert_eq!(data["indexHint"], json!(HINT), "global recall: {data}");
@@ -112,6 +113,7 @@ fn v16_recall_index_hint_until_full_index() {
     let data = outline(&mut app);
     assert_eq!(data["indexHint"], json!(HINT), "outline: {data}");
 
+    // `index --all` records the clock second and clears the hint on every page shape.
     let (idx, rc) = run_json(
         &mut app,
         json!({ "v": 1, "op": "index", "args": { "all": true } }),
@@ -131,6 +133,7 @@ fn v16_recall_index_hint_until_full_index() {
     let data = outline(&mut app);
     assert!(data["indexHint"].is_null(), "outline after --all: {data}");
 
+    // A rebuilt cache starts NULL again, so the hint returns.
     drop(app);
     for suffix in ["", "-wal", "-shm"] {
         let p = paths.cache_db.with_file_name(format!(
@@ -171,6 +174,7 @@ fn set_wal_len(paths: &ProjectPaths, len: u64) {
 #[test]
 fn v16_full_index_not_marked_when_sweep_skips_busy() {
     let (_tmp, paths, mut app) = setup_paged();
+    // Force a real publish, then trip the disk-pressure guard so the batch skips as busy.
     fs::write(
         paths.root_path.join("src/lib.rs"),
         "pub fn init_index_v2() {}\n",
@@ -186,6 +190,7 @@ fn v16_full_index_not_marked_when_sweep_skips_busy() {
         idx["data"]["skipped"]["busy"].as_u64().unwrap() >= 1,
         "sweep must report a busy skip: {idx}"
     );
+    // A skipped (incomplete) sweep must NOT mark the full index complete.
     assert_eq!(full_index_at(&paths), None, "busy sweep marked full index");
     let data = global_recall(&mut app, "close_tab");
     assert_eq!(
@@ -194,6 +199,7 @@ fn v16_full_index_not_marked_when_sweep_skips_busy() {
         "hint after busy sweep: {data}"
     );
 
+    // Once the pressure clears, a clean sweep marks completion and drops the hint.
     set_wal_len(&paths, 0);
     let (idx, rc) = run_json(
         &mut app,

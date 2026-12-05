@@ -161,6 +161,7 @@ fn v162_claims_active_filter_stale_count_prune_and_auto_sweep() {
     let t0 = 1_795_900_000_i64;
     let (_tmp, mut app, clock, _head) = setup_dispatcher(t0);
 
+    // Claim S1 (60s TTL) and S2 (3600s TTL).
     let (c1, rc) = run_json(
         &mut app,
         json!({
@@ -190,13 +191,16 @@ fn v162_claims_active_filter_stale_count_prune_and_auto_sweep() {
     );
     assert_eq!(rc, 0, "{c2}");
 
+    // Advance 120s: S1 is stale (expired 60s ago), S2 is active.
     clock.0.store(t0 + 120, Ordering::SeqCst);
 
+    // Default `claims` remains backward-compatible (returns both) and surfaces `staleCount: 1`.
     let (all_claims, rc) = run_json(&mut app, json!({ "v": 1, "op": "claims", "args": {} }));
     assert_eq!(rc, 0, "{all_claims}");
     assert_eq!(all_claims["data"]["items"].as_array().unwrap().len(), 2);
     assert_eq!(all_claims["data"]["staleCount"], 1, "{all_claims}");
 
+    // `activeOnly: true` returns ONLY active claims while preserving `staleCount: 1`.
     let (active_only, rc) = run_json(
         &mut app,
         json!({ "v": 1, "op": "claims", "args": { "activeOnly": true } }),
@@ -208,12 +212,14 @@ fn v162_claims_active_filter_stale_count_prune_and_auto_sweep() {
     assert_eq!(active_items[0]["state"], "active");
     assert_eq!(active_only["data"]["staleCount"], 1, "{active_only}");
 
+    // `activeOnly: true` conflicts with `state: "stale"`.
     let bad = serde_json::to_vec(&json!({
         "v": 1, "op": "claims", "args": { "activeOnly": true, "state": "stale" }
     }))
     .unwrap();
     assert!(decode_and_validate_request(&bad).is_err());
 
+    // `prune_claims` with olderThanSeconds=3600 skips S1 (only expired 60s ago).
     let (prune_none, rc) = run_json(
         &mut app,
         json!({ "v": 1, "op": "prune_claims", "args": { "olderThanSeconds": 3600 } }),
@@ -221,6 +227,7 @@ fn v162_claims_active_filter_stale_count_prune_and_auto_sweep() {
     assert_eq!(rc, 0, "{prune_none}");
     assert_eq!(prune_none["data"]["pruned"], 0, "{prune_none}");
 
+    // `prune_claims` with no grace prunes S1, emits expired event, leaves S2 intact.
     let (pruned, rc) = run_json(
         &mut app,
         json!({ "v": 1, "op": "prune_claims", "args": {} }),
@@ -238,6 +245,8 @@ fn v162_claims_active_filter_stale_count_prune_and_auto_sweep() {
         "zero stale claims should omit staleCount: {after_prune}"
     );
 
+    // Auto-sweep: advance >24h past S2 expiry (t0 + 3600 + 86400 + 100), then claim S3.
+    // S2 should be auto-swept from claim_heads and logged as expired.
     clock.0.store(t0 + 3600 + 86_400 + 100, Ordering::SeqCst);
     let (c3, rc) = run_json(
         &mut app,
@@ -265,6 +274,7 @@ fn v162_claims_active_filter_stale_count_prune_and_auto_sweep() {
     assert_eq!(items[0]["story"], "S3");
     assert!(after_sweep["data"].get("staleCount").is_none());
 
+    // MCP `engram_claims` schema advertises `activeOnly`.
     let specs = enabled_tool_specs(Capabilities::full());
     let claims_tool = specs.iter().find(|t| t.name == "engram_claims").unwrap();
     assert_eq!(
@@ -307,12 +317,14 @@ fn v162_cli_claims_active_and_prune_flags() {
 fn v162_pin_budget_telemetry_and_unpin_shorthand() {
     let p = Project::new_git();
 
+    // Empty repo: pinnedCount=0, pinnedTokens=0, bootBudgetTokens=4096.
     let st0 = p.ok(&["status"]);
     let h0 = &st0["data"]["health"];
     assert_eq!(h0["pinnedCount"], 0, "{h0}");
     assert_eq!(h0["pinnedTokens"], 0, "{h0}");
     assert_eq!(h0["bootBudgetTokens"], 4096, "{h0}");
 
+    // Seed scoped pinned memories totaling > 2048 reference tokens.
     let filler = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu ".repeat(14);
     let mut ids = Vec::new();
     for i in 0..14 {
@@ -345,18 +357,22 @@ fn v162_pin_budget_telemetry_and_unpin_shorthand() {
         "expected actionable unpin hint when pinnedTokens > 2048: {hints:?}"
     );
 
+    // `--read-only unpin` is denied.
     let (ro_unpin, code) = p.err_json(&["--read-only", "unpin", "--id", "F-PIN-00"]);
     assert_eq!(code, 2, "{ro_unpin}");
     assert_eq!(ro_unpin["error"]["code"], "permission_denied", "{ro_unpin}");
 
+    // Unpin via `--id` and positional ID + custom `--message`.
     let u0 = p.ok(&["unpin", "--id", "F-PIN-00"]);
     assert!(u0["data"]["snapshot"].is_string(), "{u0}");
     let u1 = p.ok(&["unpin", "F-PIN-01", "--message", "curate stale finding"]);
     assert!(u1["data"]["snapshot"].is_string(), "{u1}");
 
+    // Inspect confirms F-PIN-00 is unpinned while preserving its text.
     let insp = p.ok(&["inspect", "--kind", "memory", "--id", "F-PIN-00"]);
     assert_eq!(insp["data"]["item"]["pinned"], false, "{insp}");
 
+    // Unpin remaining pins until pinnedTokens <= 2048 and verify hint disappears.
     for id in &ids[2..] {
         p.ok(&["unpin", "--id", id]);
     }
@@ -380,6 +396,7 @@ fn v162_pin_budget_telemetry_and_unpin_shorthand() {
 fn v162_l2_auto_index_dir_prefix_and_status_readiness() {
     let p = Project::new_git();
 
+    // Populate a multi-crate tree with >4 files (exceeding old 4-file bounded discovery cap).
     let files = [
         (
             "crates/alpha/src/a1.rs",
@@ -407,10 +424,12 @@ fn v162_l2_auto_index_dir_prefix_and_status_readiness() {
     git(p.repo.path(), &["add", "."]);
     git(p.repo.path(), &["commit", "-m", "add crates"]);
 
+    // 1. Cold status reports indexedFiles=0 and cacheStale=true.
     let st_cold = p.ok(&["--read-only", "status"]);
     assert_eq!(st_cold["data"]["indexedFiles"], 0, "{st_cold}");
     assert_eq!(st_cold["data"]["cacheStale"], true, "{st_cold}");
 
+    // 2. `--read-only recall` (global and directory-prefix) never creates cache.db and returns an indexHint.
     let ro_rec = p.ok(&["--read-only", "recall", "beta_target"]);
     assert_eq!(ro_rec["data"]["items"], json!([]), "{ro_rec}");
     assert!(
@@ -447,6 +466,7 @@ fn v162_l2_auto_index_dir_prefix_and_status_readiness() {
     let st_still_cold = p.ok(&["--read-only", "status"]);
     assert_eq!(st_still_cold["data"]["indexedFiles"], 0, "{st_still_cold}");
 
+    // 3. Normal `recall` on cold cache auto-indexes and finds `beta_target` on the FIRST call!
     let rec = p.ok(&["recall", "beta_target"]);
     let items = rec["data"]["items"].as_array().unwrap();
     assert_eq!(
@@ -457,6 +477,8 @@ fn v162_l2_auto_index_dir_prefix_and_status_readiness() {
     assert_eq!(items[0]["path"], "crates/beta/src/sub/b1.rs");
     assert_eq!(items[0]["name"], "beta_target");
 
+    // 4. Directory prefix `recall --path crates/beta` (and trailing slash `crates/beta/`)
+    //    matches ONLY `crates/beta/...`, excluding `crates/alpha` and `crates/beta_extra`!
     for dir_arg in ["crates/beta", "crates/beta/"] {
         let dir_rec = p.ok(&["recall", "handle_event", "--path", dir_arg]);
         let dir_items = dir_rec["data"]["items"].as_array().unwrap();
@@ -468,6 +490,8 @@ fn v162_l2_auto_index_dir_prefix_and_status_readiness() {
         assert_eq!(dir_items[0]["path"], "crates/beta/src/sub/b1.rs");
     }
 
+    // 5. Editing a file inside `crates/beta` is immediately visible to `recall --path crates/beta`
+    //    without manually running `engram index`.
     fs::write(
         p.repo.path().join("crates/beta/src/sub/b1.rs"),
         "pub fn handle_event() {}\npub fn beta_target() {}\npub fn freshly_added_beta_fn() {}\n",
@@ -479,6 +503,8 @@ fn v162_l2_auto_index_dir_prefix_and_status_readiness() {
         "dir-prefix recall must auto-refresh edited file: {fresh}"
     );
 
+    // 6. Full index warms `status` (`indexedFiles >= 9`, `cacheStale: false`), and a new git commit
+    //    flips `cacheStale` back to `true`.
     p.ok(&["admin", "index", "--all"]);
     let st_warm = p.ok(&["status"]);
     assert!(

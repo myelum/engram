@@ -81,6 +81,7 @@ impl SourceEngine {
     ) -> Result<String, DomainError> {
         let paged = args.path.is_none() && !args.all;
         preflight_worst_case_index_budget(paged, args.all, budget)?;
+        // Drop any warm handle we hold so exclusive rebuild can quiesce cleanly within this process.
         self.drop_warm_cache();
         let mut cache = self.open_writable_cache()?;
         let mut skipped = SkippedCounts::default();

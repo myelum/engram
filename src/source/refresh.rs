@@ -37,6 +37,7 @@ pub fn refresh_single_file(
 ) -> Result<RefreshOutcome, DomainError> {
     let mut restamps = Vec::new();
     let outcome = refresh_deferring_restamp(root, git, cache, target, skipped, &mut restamps)?;
+    // No watermark commit follows here, so a stamp takes its own. It is only an optimisation.
     for restamp in &restamps {
         let _ = cache.restamp_indexed_at_fenced(restamp);
     }

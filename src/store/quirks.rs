@@ -254,6 +254,7 @@ mod tests {
         add(&data, "kept").unwrap();
         let before = fs::read(data.join(FILE_NAME)).unwrap();
 
+        // The mutation changed the list, then failed (for example an over-budget receipt).
         let refused: Result<(), _> = update_quirks(&data, |items| {
             items.clear();
             Err(io_error("refused"))
@@ -261,6 +262,7 @@ mod tests {
         assert!(refused.is_err());
         assert_eq!(fs::read(data.join(FILE_NAME)).unwrap(), before);
 
+        // The temp path cannot be cleared or created.
         fs::create_dir(data.join(TEMP_NAME)).unwrap();
         assert_eq!(add(&data, "lost").unwrap_err().code, ErrorCode::IoError);
         assert_eq!(fs::read(data.join(FILE_NAME)).unwrap(), before);
@@ -270,6 +272,7 @@ mod tests {
     fn a_failed_rename_leaves_no_temp_file() {
         let (_tmp, data) = data_dir();
         let target = data.join(FILE_NAME);
+        // The target turns into a directory between the read and the replace.
         let result = update_quirks(&data, |items| {
             fs::create_dir(&target).unwrap();
             insert_quirk(items, "never lands", &[], AT.to_owned())

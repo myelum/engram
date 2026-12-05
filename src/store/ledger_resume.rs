@@ -104,6 +104,7 @@ impl LedgerStore {
     {
         let st = self.collect_story_state(
             StoryReadQuery {
+                // Validation gives a story brief its story; an empty id would match none.
                 story_id: args.story.as_deref().unwrap_or_default(),
                 snapshot: args.snapshot.as_deref(),
                 as_of: args.as_of.as_deref(),

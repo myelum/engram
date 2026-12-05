@@ -126,6 +126,7 @@ fn v16_init_names_a_symlinked_data_dir() {
 #[test]
 fn v16_init_names_a_data_dir_owned_by_another_user() {
     let sb = sandbox();
+    // `/usr` belongs to root and the check refuses it before any write. Root owns it itself.
     let foreign = Path::new("/usr");
     if fs::metadata(foreign).unwrap().uid() == fs::metadata(&sb.base).unwrap().uid() {
         return;

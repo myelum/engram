@@ -137,6 +137,7 @@ impl Project {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        // A command that fails at argument parsing exits without reading stdin.
         let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
         let out = child.wait_with_output().unwrap();
         Run {
@@ -173,6 +174,7 @@ fn rule(id: &str, text: &str) -> Value {
 fn v16_brief_format_md_and_task_cli() {
     let p = Project::seeded(&[rule("INV-1", "Sizes stay in whole units.")]);
 
+    // A positional task is the task brief; JSON stays the default.
     let named = p.read(&["brief", TASK]);
     assert_eq!(
         named.stdout,
@@ -181,6 +183,7 @@ fn v16_brief_format_md_and_task_cli() {
     assert_eq!(p.read(&["brief", TASK, "--format", "json"]), named);
     assert_eq!(named.json()["data"]["symbols"][0]["name"], "compute_size");
 
+    // `md` prints the task brief as Markdown only.
     let md = p.read(&["brief", TASK, "--format", "md"]);
     assert!(
         md.stdout.starts_with(&format!("# Brief: {TASK}\n")),
@@ -202,6 +205,7 @@ fn v16_brief_format_md_and_task_cli() {
     assert!(!md.stdout.contains("\"ok\""), "{md:?}");
     assert_eq!(md.stderr, "");
 
+    // A story brief prints exactly the Markdown that the legacy envelope carries.
     let legacy = p.ok(&["brief", "--story", "S-1", "--markdown"]).json();
     let carried = legacy["data"]["markdown"].as_str().unwrap();
     assert!(carried.starts_with("# Brief: S-1"), "{carried}");
@@ -216,6 +220,7 @@ fn v16_brief_format_md_and_task_cli() {
 fn v16_brief_format_md_errors_stay_json() {
     let p = Project::seeded(&[]);
 
+    // Each case names what its message must point at.
     for (args, culprit) in [
         (
             &["brief", TASK, "--story", "S-1", "--format", "md"][..],
@@ -250,6 +255,7 @@ fn v16_brief_format_md_errors_stay_json() {
 fn v16_story_brief_md_never_hides_a_budget_cut() {
     let p = Project::seeded(&[rule("INV-BIG", &"wide ".repeat(700))]);
 
+    // The rule does not fit but the Markdown does: stdout stays Markdown, stderr says so.
     let cut = p.ok(&[
         "brief",
         "--story",
@@ -263,6 +269,8 @@ fn v16_story_brief_md_never_hides_a_budget_cut() {
     assert!(!cut.stdout.contains("INV-BIG"), "{cut:?}");
     assert!(cut.stderr.contains("engram[truncated]"), "{cut:?}");
 
+    // The envelope drops its Markdown for room: `md` renders the accepted JSON page instead of
+    // retrying at a larger budget. It names the dropped Markdown and keeps the page's rule.
     let full = p.ok(&["brief", "--story", "S-1", "--format", "md"]);
     let wire = p.ok(&["brief", "--story", "S-1", "--markdown"]);
     let room = (wire.stdout.len() - 1).to_string();
@@ -278,6 +286,7 @@ fn v16_story_brief_md_never_hides_a_budget_cut() {
         "{tight:?}"
     );
     assert!(!tight.stdout.contains("rows were left out"), "{tight:?}");
+    // The dropped preformatted Markdown is reconstructed exactly from the accepted page.
     assert_eq!(tight.stdout, full.stdout, "{tight:?}");
     assert!(tight.stderr.contains("engram[truncated]"), "{tight:?}");
 }
@@ -306,6 +315,8 @@ fn v17_brief_md_renders_only_the_accepted_page() {
         "{carried}"
     );
 
+    // The accepted JSON page fits this budget while its carried Markdown does not. The narrow
+    // page cannot hold the wide optional memory, so its sentinel is not observable there.
     let tight = [
         "brief",
         "--story",
@@ -320,6 +331,8 @@ fn v17_brief_md_renders_only_the_accepted_page() {
     assert!(!json.to_string().contains("WIDE-MEMORY-SENTINEL"), "{json}");
     assert_eq!(json["data"]["omitted"]["memoryIds"], json!(["WIDE"]));
 
+    // `md` prints a view of exactly this page: the omitted ID, never the wide sentinel, and no
+    // second dispatch at a larger budget. The accepted acceptance text is still shown.
     let md = p.ok(&[&tight[..], &["--format", "md"]].concat());
     assert!(md.stdout.starts_with("# Brief: S-1"), "{md:?}");
     assert!(md.stdout.contains("Acceptance: aaa"), "{md:?}");
@@ -327,6 +340,8 @@ fn v17_brief_md_renders_only_the_accepted_page() {
     assert!(!md.stdout.contains("WIDE-MEMORY-SENTINEL"), "{md:?}");
     assert_ne!(md.stdout, full.stdout, "{md:?}");
 
+    // The minimum pair fails and offers its exact JSON-floor pair; `md` does not silently raise
+    // the budget, and succeeds at the offered pair by rendering that page.
     let floor_args = [
         "--budget",
         "128",
@@ -421,6 +436,7 @@ fn v16_brief_md_strips_terminal_controls() {
     assert!(is_safe(&story.stdout), "{story:?}");
     assert!(story.stdout.contains("whole.forged"), "{story:?}");
 
+    // Only Markdown stdout is cleaned: JSON and the legacy envelope keep the stored text.
     let legacy = p.ok(&["brief", "--story", "S-1", "--markdown"]).json();
     let carried = legacy["data"]["markdown"].as_str().unwrap();
     assert!(carried.contains("whole.\rforged"), "{carried:?}");
@@ -435,6 +451,7 @@ fn v16_brief_md_strips_terminal_controls() {
 fn v16_brief_md_logs_the_envelope_facts() {
     let p = Project::seeded(&[rule("INV-BIG", &"wide ".repeat(700))]);
 
+    // A cut story page logs what the JSON run logs, with the bytes that were really printed.
     let cut = ["brief", "--story", "S-1", "--budget-bytes", "2500"];
     let (_, wire) = p.logged(&[&cut[..], &["--markdown"]].concat());
     let (md, line) = p.logged(&[&cut[..], &["--format", "md"]].concat());
@@ -448,11 +465,13 @@ fn v16_brief_md_logs_the_envelope_facts() {
     assert_eq!(line["results"], 1, "{line}");
     assert_eq!(line["bytes"], md.stdout.len(), "{line}");
 
+    // Printed errors are logged as errors.
     let (run, line) = p.logged(&["brief", "--story", "NOPE", "--format", "md"]);
     assert_eq!(line["ok"], false, "{line}");
     assert_eq!(line["code"], "not_found", "{line}");
     assert_eq!(line["bytes"], run.stdout.len(), "{line}");
 
+    // A tight page renders its accepted view and logs the bytes that were really printed.
     let full = p.ok(&["brief", "--story", "S-1", "--markdown"]);
     let room = (full.stdout.len() - 1).to_string();
     let (run, line) = p.logged(&[
@@ -483,6 +502,7 @@ fn v16_recall_graph_and_body_flags() {
     assert_eq!(hit["body"], LIB.trim_end(), "{hit}");
     assert!(hit["graph"]["tests"][0].is_object(), "{hit}");
 
+    // Neither flag is dropped silently where it cannot apply.
     for args in [
         &["recall", "--path", "src/lib.rs", "--graph"][..],
         &["recall", "--path", "src/lib.rs", "--body"],
@@ -506,6 +526,7 @@ fn v16_task_brief_says_when_matches_are_loose() {
                       "text": "The dims are checked in CI."});
     let p = Project::seeded(std::slice::from_ref(&seen));
 
+    // (task, symbol search retried, memory search retried)
     for (task, symbols, memories) in [
         (TASK, true, true),
         ("compute_size contract", true, false),
@@ -521,6 +542,7 @@ fn v16_task_brief_says_when_matches_are_loose() {
         let brief = p.read(&["brief", task]).json();
         let flag = brief["data"].get("relaxed");
         assert_eq!(flag, loose.then_some(&json!(true)), "{task}: {brief}");
+        // The note stands right under the title.
         let next = if loose { NOTE } else { "## Symbols" };
         let md = p.read(&["brief", task, "--format", "md"]);
         let head = format!("# Brief: {task}\n\n{next}\n");
@@ -528,6 +550,7 @@ fn v16_task_brief_says_when_matches_are_loose() {
         assert_eq!(md.stdout.contains(NOTE), loose, "{md:?}");
     }
 
+    // A retry that found nothing marks nothing: here only the literal symbol hit is shown.
     let p = Project::seeded(&[]);
     let data = &p
         .request("memory_search", &json!({"query": "dims_are_fixed"}))
@@ -539,6 +562,8 @@ fn v16_task_brief_says_when_matches_are_loose() {
     let brief = p.read(&["brief", "dims_are_fixed"]).json();
     assert!(brief["data"].get("relaxed").is_none(), "{brief}");
 
+    // A searched memory marks nothing unless it is on the page as a `search` row: not when the hit
+    // file already anchors it, and not when the row cap leaves it out.
     let anchored = Project::seeded(&[]);
     let put = "remember --kind finding --title CI --text dims --evidence tests/widget_dims.rs:4-7";
     anchored.ok(&put.split(' ').collect::<Vec<_>>());
@@ -556,6 +581,7 @@ fn v16_task_brief_says_when_matches_are_loose() {
         assert_eq!(data["relaxed"], true, "{data}");
         assert_eq!(data["items"].as_array().unwrap().len(), 1, "{data}");
 
+        // A capped page is `truncated` for good, so wait for the symbol hit, not a clean page.
         let shown = |args: &[&str], mark: &str| {
             let mut runs = (0..20).map(|_| p.ok(args).stdout);
             runs.find(|out| out.contains(mark)).unwrap()

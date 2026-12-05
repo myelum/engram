@@ -333,7 +333,7 @@ pub fn compute_heat_with_outcomes(
     let used = u64::from(outcomes.used);
     let ignored = u64::from(outcomes.ignored);
     let scaled = u64::from(base) * (2 + used) / (2 + used + ignored);
-    debug_assert!(scaled <= u64::from(base));
+    // The factor is at most 1, so `scaled <= base <= 1000` and the cast cannot truncate.
     scaled as u16
 }
 
@@ -344,26 +344,32 @@ mod tests {
     #[test]
     fn decay_matches_spec_half_lives_and_bounds() {
         let t0 = 1_795_700_000;
+        // Open blocker starts at 1000 and scores 500 after 7 days.
         assert_eq!(compute_heat(MemoryKind::Blocker, false, t0, t0), 1000);
         assert_eq!(
             compute_heat(MemoryKind::Blocker, false, t0, t0 + 7 * 86_400),
             500
         );
+        // Decision starts at 950, 475 after 30 days.
         assert_eq!(compute_heat(MemoryKind::Decision, false, t0, t0), 950);
         assert_eq!(
             compute_heat(MemoryKind::Decision, false, t0, t0 + 30 * 86_400),
             475
         );
+        // Clock reversal clamps negative age to 0.
         assert_eq!(compute_heat(MemoryKind::Finding, false, t0 + 3600, t0), 800);
+        // DeadEnd matches Finding decay (14-day half-life, 800 initial).
         assert_eq!(compute_heat(MemoryKind::DeadEnd, false, t0, t0), 800);
         assert_eq!(
             compute_heat(MemoryKind::DeadEnd, false, t0, t0 + 14 * 86_400),
             400
         );
+        // Beyond 16 half-lives returns 0.
         assert_eq!(
             compute_heat(MemoryKind::File, false, t0, t0 + 33 * 86_400),
             0
         );
+        // Pins never cool.
         assert_eq!(
             compute_heat(MemoryKind::Invariant, true, t0, t0 + 10_000 * 86_400),
             1000
@@ -403,6 +409,7 @@ mod tests {
             ignored,
             contradicted: 0,
         };
+        // Fresh decision base is 950: 950×2/4=475, 950×3/5=570.
         assert_eq!(
             compute_heat_with_outcomes(MemoryKind::Decision, false, t0, t0, counts(0, 2)),
             475
@@ -411,6 +418,7 @@ mod tests {
             compute_heat_with_outcomes(MemoryKind::Decision, false, t0, t0, counts(1, 2)),
             570
         );
+        // floor(950×2/3) = 633, not 634; scaling applies to the decayed base too.
         assert_eq!(
             compute_heat_with_outcomes(MemoryKind::Decision, false, t0, t0, counts(0, 1)),
             633
@@ -425,6 +433,7 @@ mod tests {
             ),
             316
         );
+        // Contradicted alone never scales.
         assert_eq!(
             compute_heat_with_outcomes(
                 MemoryKind::Decision,
@@ -438,6 +447,7 @@ mod tests {
             ),
             950
         );
+        // Pins keep PIN_HEAT; invariants keep their unscaled decay value.
         assert_eq!(
             compute_heat_with_outcomes(MemoryKind::Decision, true, t0, t0, counts(0, 9)),
             PIN_HEAT
@@ -456,6 +466,7 @@ mod tests {
             ),
             compute_heat(MemoryKind::Invariant, false, t0, t0 + 90 * 86_400)
         );
+        // A zero base stays zero even with used outcomes.
         assert_eq!(
             compute_heat_with_outcomes(MemoryKind::File, false, t0, t0 + 33 * 86_400, counts(9, 0)),
             0

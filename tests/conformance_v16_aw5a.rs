@@ -48,6 +48,7 @@ fn v16_exact_dedup_touches_existing() {
     let before = proj.current("M-ORIG").unwrap();
     proj.tick(60);
 
+    // Same kind, story, scopePaths, evidence path and text; symbol and blob may differ.
     let twin = with(
         with(
             shaped("M-NEW"),
@@ -76,6 +77,7 @@ fn v16_exact_dedup_touches_existing() {
     assert_eq!(after.text, before.text);
     assert!(!after.draft, "touch keeps the confirmed original");
 
+    // Any difference in the five key fields stores a draft instead of deduplicating.
     let variants = [
         with(
             shaped("M-TEXT"),
@@ -100,6 +102,7 @@ fn v16_exact_dedup_touches_existing() {
         assert!(proj.current(id).unwrap().draft, "{id} stays a draft");
     }
 
+    // A put of an existing confirmed id keeps the AW4a refusal; a pinned put keeps its error.
     assert_error(
         proj.commit(&mut agent, &[shaped("M-ORIG")]),
         "permission_denied",
@@ -109,6 +112,7 @@ fn v16_exact_dedup_touches_existing() {
         "invalid_input",
     );
 
+    // Dry run reports the dedup but writes nothing.
     let head = proj.agent().head_hash().unwrap();
     let (resp, code) = proj.dry_run(&mut agent, &[shaped("M-DRY")]);
     assert_eq!(code, 0, "{resp}");
@@ -139,6 +143,7 @@ fn v16_dedup_follows_the_in_commit_state() {
     proj.set("agentWrites", "provisional");
     let mut agent = proj.agent();
 
+    // An earlier put of the same commit is a target.
     let resp = proj.commit_ok(&mut agent, &[same("A"), same("B")]);
     let applied = &resp["data"]["applied"];
     assert_eq!(
@@ -150,6 +155,8 @@ fn v16_dedup_follows_the_in_commit_state() {
     assert_eq!(applied["memoriesPut"], json!(1), "{resp}");
     assert_eq!(applied["memoriesTouched"], json!(1), "{resp}");
 
+    // The same new id again with other text is stored: a draft, no longer a duplicate. Later
+    // changes of the commit name the stored memory.
     let resp = proj.commit_ok(
         &mut agent,
         &[
@@ -169,6 +176,7 @@ fn v16_dedup_follows_the_in_commit_state() {
     assert!(proj.current("X").unwrap().draft);
     assert_eq!(proj.current("X").unwrap().outcomes.used, 1);
 
+    // A target archived earlier in the commit is gone; so is an archived memory later on.
     let resp = proj.commit_ok(&mut agent, &[on("archive", "A"), same("C")]);
     assert!(
         resp["data"]["applied"].get("deduplicated").is_none(),
@@ -213,6 +221,7 @@ fn v16_dedup_fails_closed_and_replays() {
     let before = proj.current("ORIG").unwrap().rev;
     proj.tick(60);
 
+    // A bad link or a later failing change rejects the whole commit, the touch included.
     let linked = with(same("L"), "supersedes", json!(["M-MISSING"]));
     assert_error(proj.commit(&mut agent, &[linked]), "not_found");
     assert_error(
@@ -222,6 +231,7 @@ fn v16_dedup_fails_closed_and_replays() {
     assert_eq!(agent.head_hash().unwrap(), head);
     assert_eq!(proj.current("ORIG").unwrap().rev, before);
 
+    // A lost response is retried: the receipt replays and nothing is touched twice.
     let request = proj.commit_request(&agent, &[same("R")]);
     let (first, code) = dispatch(&mut agent, &request);
     assert_eq!(code, 0, "{first}");
@@ -232,12 +242,14 @@ fn v16_dedup_fails_closed_and_replays() {
     assert_eq!(replayed, first);
     assert_eq!(proj.current("ORIG").unwrap().rev, touched);
 
+    // The operator writes the id it asked for.
     let resp = proj.commit_ok(&mut proj.owner(), &[same("OWN")]);
     assert!(
         resp["data"]["applied"].get("deduplicated").is_none(),
         "{resp}"
     );
     assert!(proj.current("OWN").is_some());
+    // Reopening runs the ledger integrity check.
     proj.agent();
 }
 
@@ -282,10 +294,12 @@ fn v16_later_changes_follow_a_deduplicated_id() {
         json!([{"requested": "NEW", "existing": "ORIG"}]),
         "{resp}"
     );
+    // The dedup touch, the outcome and the explicit touch.
     assert_eq!(applied["memoriesTouched"], json!(3), "{resp}");
     assert_eq!(used("ORIG"), 1);
     assert!(proj.current("NEW").is_none());
 
+    // The latest put of a requested id decides where its later changes go.
     let changes = [same("X"), second("X"), outcome("X", "used")];
     proj.commit_ok(&mut agent, &changes);
     assert_eq!((used("ORIG"), used("ORIG2")), (1, 1));
@@ -293,6 +307,8 @@ fn v16_later_changes_follow_a_deduplicated_id() {
     proj.commit_ok(&mut agent, &changes);
     assert_eq!((used("ORIG"), used("ORIG2")), (2, 1));
 
+    // Only this commit's dedup is followed, only by touch, pin and outcome, and only while the
+    // target is still active. Each failure rejects the whole commit.
     proj.commit_ok(&mut agent, &[put("D1", "Draft fact.")]);
     let head = agent.head_hash().unwrap();
     for changes in [
@@ -329,9 +345,11 @@ fn v16_dedup_alias_never_pins_or_unpins() {
         assert!(proj.current("PINNED").unwrap().pinned);
         assert!(!proj.current("PLAIN").unwrap().pinned);
 
+        // An outcome keeps the pin, as when the agent names the memory itself.
         proj.commit_ok(&mut agent, &[same("C"), outcome("C", "used")]);
         assert!(proj.current("PINNED").unwrap().pinned);
 
+        // A draft target stays unpinnable.
         let draft = |id: &str| put(id, "Draft fact.");
         proj.commit_ok(&mut agent, &[draft("D1")]);
         let error = if pin_policy == "owner" {

@@ -215,6 +215,7 @@ fn read_only_data_dir_serves_the_same_read_results() {
         );
     }
 
+    // Without --read-only, read commands fall back to read-only behaviour.
     let fallback = run_all(&fx, false);
     for ((want, _), (got, rc)) in baseline.iter().zip(&fallback) {
         assert_eq!(*rc, 0, "fallback read failed: {got}");
@@ -225,6 +226,7 @@ fn read_only_data_dir_serves_the_same_read_results() {
         );
     }
 
+    // Writes keep failing with a message that names the read-only data directory.
     let (w, rc) = run_cli(
         &fx.root,
         &fx.data,
@@ -280,6 +282,7 @@ fn read_only_boot_works_right_after_each_writable_command() {
     let out = fx.data.parent().unwrap();
     let backup = out.join("backup.db").display().to_string();
     let backups = out.join("pre-migrate").display().to_string();
+    // No read-only open on the writable directory happens between a write and the sandboxed boot.
     let writes: [&[&str]; 8] = [
         &[
             "remember",
@@ -304,6 +307,7 @@ fn read_only_boot_works_right_after_each_writable_command() {
         assert_sandboxed_boot(&fx.root, &fx.data, args[0]);
     }
 
+    // A brand-new ledger: genesis publish plus root registration is the only command so far.
     let fresh = out.join("fresh-data");
     let (v, rc) = run_cli(&fx.root, &fresh, &["init"]);
     assert_eq!(rc, 0, "{v}");
@@ -350,6 +354,8 @@ fn assert_sandboxed_recall(fx: &Fixture, after: &str) {
 #[test]
 fn read_only_recall_works_right_after_each_writable_cache_command() {
     let fx = fixture();
+    // The fixture ends with a writable `index`. No read-only open on the writable directory
+    // happens between a writable command and the sandboxed recall.
     assert_sandboxed_recall(&fx, "index");
     let writes: [&[&str]; 5] = [
         &["index", "--all"],
@@ -364,6 +370,7 @@ fn read_only_recall_works_right_after_each_writable_cache_command() {
         assert_sandboxed_recall(&fx, &args.join(" "));
     }
 
+    // A writable command that has to create the cache from nothing.
     for first in [&["recall", "lantern_probe"][..], &["index"][..]] {
         fs::remove_dir_all(worktree_cache_db(&fx.data).parent().unwrap()).unwrap();
         let (v, rc) = run_cli(&fx.root, &fx.data, first);
@@ -371,6 +378,7 @@ fn read_only_recall_works_right_after_each_writable_cache_command() {
         assert_sandboxed_recall(&fx, &format!("cache created by {first:?}"));
     }
 
+    // A writable command that has to replace a damaged cache.
     fs::write(worktree_cache_db(&fx.data), b"not a database").unwrap();
     let (v, rc) = run_cli(&fx.root, &fx.data, &["index"]);
     assert_eq!(rc, 0, "{v}");
@@ -391,6 +399,7 @@ fn read_only_recall_reports_an_unreadable_cache_instead_of_an_empty_success() {
     let before = tree(&fx.data);
     {
         let _frozen = Frozen::new(&fx.data);
+        // Without --read-only the CLI falls back to read-only and must say the same.
         for args in [
             &["--read-only", "recall", "lantern_probe"][..],
             &["recall", "lantern_probe"][..],
@@ -404,6 +413,7 @@ fn read_only_recall_reports_an_unreadable_cache_instead_of_an_empty_success() {
                 "{v}"
             );
         }
+        // Path-scoped reads need no cache: they still answer from the live file.
         for args in [
             &["--read-only", "outline", "src/lib.rs"][..],
             &[
@@ -421,10 +431,12 @@ fn read_only_recall_reports_an_unreadable_cache_instead_of_an_empty_success() {
     }
     assert_eq!(before, tree(&fx.data), "read-only runs created files");
 
+    // The advised command repairs it.
     let (v, rc) = run_cli(&fx.root, &fx.data, &["index"]);
     assert_eq!(rc, 0, "{v}");
     assert_sandboxed_recall(&fx, "index after missing sidecars");
 
+    // Read-only mode never bypasses a missing lifecycle lock, and says so.
     fs::remove_file(worktree_cache_db(&fx.data).with_file_name("cache.lock")).unwrap();
     let _frozen = Frozen::new(&fx.data);
     let (v, rc) = run_cli(

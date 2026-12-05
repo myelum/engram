@@ -142,6 +142,7 @@ fn v16_inspect_shows_extra_evidence_and_title() {
         }]),
     );
 
+    // Default inspect: stored pointers shown with unknown status, no live verdicts.
     let item = proj.inspect("INV-AW1C", false);
     assert_eq!(item["title"], "AW1c title");
     let extra = item["extraEvidence"].as_array().unwrap();
@@ -160,6 +161,7 @@ fn v16_inspect_shows_extra_evidence_and_title() {
     assert!(item.get("relocatedTo").is_none(), "{item}");
     assert!(item.get("predicateStatus").is_none(), "{item}");
 
+    // verifyEvidence: live probe per pointer; RT3a evaluates the predicate live.
     let item = proj.inspect("INV-AW1C", true);
     assert_eq!(item["evidenceStatus"], "changed");
     let extra = item["extraEvidence"].as_array().unwrap();
@@ -230,6 +232,7 @@ fn v16_search_shows_title_draft_and_expired() {
     assert_eq!(draft["draft"], true);
     assert!(draft.get("expired").is_none(), "{draft}");
 
+    // The near expiry crosses while we poll; expired must flip to true (skipped when false).
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let items = proj.search("aw1c");

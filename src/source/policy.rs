@@ -486,6 +486,7 @@ mod tests {
         ];
 
         let mut cache = RepoIgnoreCache::new(&root, Some(&git_common));
+        // Query twice to exercise both cache-miss and cache-hit paths!
         for _ in 0..2 {
             for rel in paths {
                 let direct = is_ignored_by_repo_policy(&root, Some(&git_common), rel);
@@ -562,12 +563,15 @@ mod tests {
             );
         }
 
+        // Ancestor `.gitignore` rules MUST still apply when intermediate directory does not exist yet!
         assert!(
             cache.is_ignored("future_dir/auto.gen.rs"),
             "ancestor *.gen.rs rule must still ignore file under missing dir"
         );
+        // Non-matching file under missing dir returns false without caching NotFound.
         assert!(!cache.is_ignored("future_dir/secret.rs"));
 
+        // Now create `future_dir/` + `future_dir/.gitignore` mid-sweep and re-query SAME cache!
         fs::create_dir_all(root.join("future_dir")).unwrap();
         fs::write(root.join("future_dir/.gitignore"), "secret.rs\n").unwrap();
         assert!(

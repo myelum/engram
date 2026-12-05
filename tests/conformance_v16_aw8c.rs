@@ -100,9 +100,11 @@ fn v16_cli_handoff_resolve_and_supersede() {
     let (_tmp, root, data) = setup();
     let scope = ["--story", "S1", "--branch", "feat/x"];
 
+    // 1.5-style saves keep working and never report a superseded id.
     let id1 = save_handoff(&root, &data, "first", &scope);
     let id2 = save_handoff(&root, &data, "second", &scope);
 
+    // `handoff resolve ID` (positional) closes exactly that handoff.
     let (resp, code) = run_cli(&root, &data, &["handoff", "resolve", &id1], None);
     assert_eq!(code, 0, "handoff resolve failed: {resp}");
     assert_eq!(resp["v"], 1);
@@ -116,6 +118,7 @@ fn v16_cli_handoff_resolve_and_supersede() {
     );
     assert!(handoff_item(&root, &data, &id2)["resolvedAt"].is_null());
 
+    // Hidden one-word spelling and the admin prefix reach the same op, idempotently.
     let (again, again_code) = run_cli(&root, &data, &["handoff-resolve", "--id", &id1], None);
     assert_eq!(again_code, 0, "{again}");
     assert_eq!(again["data"]["alreadyResolved"], true);
@@ -124,6 +127,7 @@ fn v16_cli_handoff_resolve_and_supersede() {
     assert_eq!(admin_code, 0, "{via_admin}");
     assert_eq!(via_admin["data"]["alreadyResolved"], true);
 
+    // --supersede-latest resolves the newest open row with the same story/branch/session.
     let id3 = save_handoff(&root, &data, "third", &scope);
     let mut superseding = vec![
         "handoff",
@@ -143,6 +147,7 @@ fn v16_cli_handoff_resolve_and_supersede() {
     );
     assert!(handoff_item(&root, &data, &id2)["resolvedAt"].is_null());
 
+    // --continues-session widens the session match to the prior session only.
     let id4 = sup["data"]["handoffId"].as_str().unwrap().to_owned();
     let (sess_resp, sess_code) = run_cli(
         &root,
@@ -183,6 +188,7 @@ fn v16_cli_handoff_resolve_and_supersede() {
         "continues-session must not resolve the unrelated sess-less row"
     );
 
+    // --supersede-latest conflicts with --supersedes-id at parse time.
     let (conflict, conflict_code) = run_cli(
         &root,
         &data,
@@ -201,6 +207,7 @@ fn v16_cli_handoff_resolve_and_supersede() {
     assert_eq!(conflict["ok"], false);
     assert_eq!(conflict["error"]["code"], "invalid_input");
 
+    // Missing or malformed ids fail as invalid_input; unknown ids as not_found.
     let (missing, missing_code) = run_cli(&root, &data, &["handoff", "resolve"], None);
     assert_eq!(missing_code, 2, "{missing}");
     assert_eq!(missing["error"]["code"], "invalid_input");
@@ -211,6 +218,7 @@ fn v16_cli_handoff_resolve_and_supersede() {
     assert_eq!(unknown_code, 2, "{unknown}");
     assert_eq!(unknown["error"]["code"], "not_found");
 
+    // Read-only runs never resolve.
     let (ro, ro_code) = run_cli(
         &root,
         &data,

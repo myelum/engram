@@ -251,6 +251,7 @@ impl AppDispatcher {
                     .outline(&a, self.caps.allow_cache_refresh, now_fn(), budget);
             }
             OperationV1::Index(a) => return self.source.index(&a, now_fn(), budget),
+            // A task brief reads source and ledger; a story brief stays a ledger op.
             OperationV1::Brief(BriefArgs {
                 task: Some(task),
                 body,

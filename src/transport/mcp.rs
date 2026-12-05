@@ -61,6 +61,7 @@ pub fn run_stdio_loop<R: BufRead, W: Write>(
         if n == 0 {
             break;
         }
+        // Count the newline before stripping it: the cap is on the transport frame.
         if n > MAX_MCP_FRAME_BYTES {
             write_rpc_frame(
                 &mut writer,
@@ -266,35 +267,40 @@ mod tests {
     use std::io::Cursor;
     use std::path::PathBuf;
 
+    use serde_json::{Value, json};
+
     use super::{
         MAX_MCP_FRAME_BYTES, McpBinding, McpSessionPhase, McpSessionState,
         handle_mcp_frame_with_state, run_stdio_loop,
     };
 
-    #[test]
-    fn frame_over_the_cap_is_rejected_before_parse() {
+    fn ping_frame_reply(frame_size: usize) -> Value {
         let mut binding = McpBinding::Unbound {
             cwd: PathBuf::from("."),
         };
-        let frame = vec![b'x'; MAX_MCP_FRAME_BYTES + 1];
-        let mut out = Vec::new();
-        run_stdio_loop(&mut binding, Cursor::new(frame), &mut out).unwrap();
-        let text = String::from_utf8(out).unwrap();
-        assert!(text.contains("Frame exceeds 2 MiB limit"), "{text}");
-        assert!(text.ends_with('\n'), "{text}");
-    }
-
-    #[test]
-    fn frame_at_the_cap_is_not_rejected_as_too_large() {
-        let mut binding = McpBinding::Unbound {
-            cwd: PathBuf::from("."),
-        };
-        let mut frame = vec![b'{'; MAX_MCP_FRAME_BYTES - 1];
+        let mut frame = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.to_vec();
+        frame.resize(frame_size - 1, b' ');
         frame.push(b'\n');
         let mut out = Vec::new();
         run_stdio_loop(&mut binding, Cursor::new(frame), &mut out).unwrap();
-        let text = String::from_utf8(out).unwrap();
-        assert!(!text.contains("exceeds 2 MiB"), "{text}");
+        assert_eq!(out.last(), Some(&b'\n'));
+        serde_json::from_slice(&out).unwrap()
+    }
+
+    #[test]
+    fn frame_over_the_cap_is_rejected_before_parse() {
+        let reply = ping_frame_reply(MAX_MCP_FRAME_BYTES + 1);
+        assert_eq!(reply["id"], Value::Null, "{reply}");
+        assert_eq!(reply["error"]["code"], -32600, "{reply}");
+        assert_eq!(reply["error"]["message"], "Frame exceeds 2 MiB limit");
+    }
+
+    #[test]
+    fn frame_at_the_cap_is_accepted() {
+        assert_eq!(
+            ping_frame_reply(MAX_MCP_FRAME_BYTES),
+            json!({"jsonrpc": "2.0", "id": 1, "result": {}})
+        );
     }
 
     #[test]

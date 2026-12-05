@@ -29,6 +29,7 @@ fn v16_zero_arg_brief_fails_closed_on_an_unreadable_index() {
 
     assert_ne!(code, 0, "an unreadable index is never a clean tree: {env}");
     assert_eq!(env["error"]["code"], "io_error", "{env}");
+    // The fault is the worktree's, not the ledger's, which keeps working.
     proj.run("boot", json!({}));
 }
 
@@ -121,6 +122,7 @@ fn not_utf8_name() -> &'static std::ffi::OsStr {
 #[cfg(unix)]
 #[test]
 fn v16_zero_arg_brief_never_calls_an_unnameable_file_clean() {
+    // A new file, then a committed one that is removed from disk only or from the index too.
     for state in ["untracked", "deleted", "staged removal"] {
         let (tmp, root) = seeded_repo(&[]);
         let odd = root.join(not_utf8_name());
@@ -252,6 +254,7 @@ fn v16_zero_arg_brief_never_calls_a_submodule_directory_deleted() {
     };
     gitlink("sub");
     git(&root, tmp.path(), &["commit", "-q", "-m", "sub"]);
+    // A committed file staged as a submodule is a type change, not a deletion.
     fs::remove_file(root.join("a")).unwrap();
     git(&root, tmp.path(), &["rm", "-q", "--cached", "a"]);
     gitlink("a");
@@ -278,6 +281,7 @@ fn engine(proj: &Project) -> SourceEngine {
 #[test]
 fn v16_dirty_probe_shares_one_byte_budget_between_files() {
     let proj = Project::init(&[("a.txt", "old\n"), ("b.txt", "old\n"), ("c.txt", "old\n")]);
+    // Ten bytes each, so each one has to be hashed.
     for name in ["a.txt", "b.txt", "c.txt"] {
         proj.write(name, "new text!\n");
     }
@@ -304,6 +308,7 @@ fn v16_dirty_probe_shares_one_byte_budget_between_files() {
 #[test]
 fn v16_dirty_probe_out_of_budget_never_reads_as_clean() {
     let proj = Project::init(&[("a.txt", "same\n")]);
+    // Only the mtime moves, so a hash is what proves the file unchanged.
     let file = fs::File::options()
         .write(true)
         .open(proj.root.join("a.txt"));

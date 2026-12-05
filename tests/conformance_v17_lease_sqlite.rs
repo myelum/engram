@@ -310,6 +310,7 @@ fn replay(trace: &[Action]) {
 #[test]
 fn v17_lease_sqlite_replays_three_feature_traces() {
     for trace in feature_traces() {
+        // The same trace must be model-valid before it becomes a stream of SQLite requests.
         let mut state = ModelState::new();
         for action in &trace {
             let (_, next) = state.step(*action);

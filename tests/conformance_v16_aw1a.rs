@@ -139,6 +139,7 @@ fn v16_boot_rows_expose_title_pinned_origin() {
     assert!(data.get("scopedOmitted").is_none(), "{data}");
     assert!(data.get("agentRowsOmitted").is_none(), "{data}");
 
+    // Title prefix is stripped from text only when text starts with title + "\n".
     let rich = hot_row(&data, "INV-RICH");
     assert_eq!(rich["title"], "Rich row title");
     assert_eq!(rich["text"], "Body line stays.");
@@ -152,6 +153,7 @@ fn v16_boot_rows_expose_title_pinned_origin() {
     assert_eq!(odd["title"], "Odd title");
     assert_eq!(odd["text"], "Different body.");
 
+    // Plain 1.5 pin keeps its key set plus the pinned marker; defaults stay omitted.
     let plain = hot_row(&data, "INV-PLAIN");
     assert_eq!(sorted_keys(plain), ["heat", "id", "kind", "pinned", "text"]);
     assert_eq!(plain["pinned"], true);
@@ -187,6 +189,7 @@ fn v16_scoped_pins_not_in_global_boot() {
         ]),
     );
 
+    // Global boot: the scoped pin is dropped and counted; scoped unpinned rows stay.
     let global = proj.boot(json!({}));
     assert_eq!(global["scopedOmitted"], 1);
     assert!(global.get("agentRowsOmitted").is_none(), "{global}");
@@ -201,6 +204,7 @@ fn v16_scoped_pins_not_in_global_boot() {
     assert!(!ids.contains(&"DEC-SCOPED"), "{global}");
     assert_eq!(hot_row(&global, "INV-GLOBAL")["pinned"], true);
 
+    // Story boot keeps 1.5 behaviour: the scoped pin is demoted to an ordinary row.
     let story = proj.boot(json!({"story": "S-AW1A"}));
     assert!(story.get("scopedOmitted").is_none(), "{story}");
     let demoted = hot_row(&story, "DEC-SCOPED");
@@ -211,6 +215,7 @@ fn v16_scoped_pins_not_in_global_boot() {
     );
     assert_eq!(hot_row(&story, "INV-GLOBAL")["pinned"], true);
 
+    // Epic boot keeps 1.5 behaviour as well.
     let epic = proj.boot(json!({"epic": "E-AW1A"}));
     assert!(epic.get("scopedOmitted").is_none(), "{epic}");
     let demoted = hot_row(&epic, "DEC-SCOPED");

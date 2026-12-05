@@ -160,6 +160,7 @@ fn v16_non_utf8_status_counts_the_wal_sidecars() {
     sb.ok(&xdg, &["index", "--all"]);
     let project = only_entry(&xdg.join("engram/projects"));
     let cache_dir = only_entry(&project.join("worktrees"));
+    // A WAL without the SQLite magic holds no frames, so the databases still open.
     fs::write(project.join("engram.db-wal"), [0_u8; 100]).unwrap();
     fs::write(cache_dir.join("cache.db-wal"), [0_u8; 200]).unwrap();
 

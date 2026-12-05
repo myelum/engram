@@ -115,6 +115,7 @@ fn v16_commits_without_git_are_absent_and_not_truncated() {
 #[test]
 fn v16_a_commit_with_unlisted_paths_marks_the_brief_truncated() {
     let (tmp, root) = seeded_repo(&[("src/lib.rs", LIB)]);
+    // 40 paths sort before `src/lib.rs`, so the commit fact cannot list it.
     for n in 0..40 {
         write(&root, &format!("assets/{n:02}.txt"), "x\n");
     }
@@ -169,6 +170,7 @@ fn v16_brief_commits_cli_markdown_is_screened_and_sanitized() {
     assert!(!json_out.contains(&token), "{json_out}");
     assert!(json_out.contains("\"commits\":["), "{json_out}");
 
+    // Resume ignores brief options, so the flag is refused instead of dropped.
     let (_, code) = run(&["brief", "--story", "S-1", "--resume", "--commits"]);
     assert_eq!(code, Some(2));
 }

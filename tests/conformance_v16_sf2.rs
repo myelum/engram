@@ -152,6 +152,7 @@ fn assert_v15_shape(status: &Value) {
 #[test]
 fn v16_status_reports_drafts_and_settings() {
     let mut proj = Project::init();
+    // An expiring or confirmed non-draft is not a draft: nothing new reaches the wire.
     let mut expiring = put("DEC-A");
     expiring["expiresAt"] = json!(format_utc_timestamp(EXPIRY));
     proj.commit(&[expiring, put("DEC-B")]);
@@ -182,6 +183,7 @@ fn v16_status_reports_drafts_and_settings() {
         ["2 drafts await review: engram admin review"]
     );
 
+    // `expiresAt <= asOf` is expired (boot's rule); an expired draft still awaits review.
     for as_of in [EXPIRY, EXPIRY + 1] {
         let status = proj.status_at(as_of);
         assert_eq!(status["health"]["drafts"], 2, "{status}");
@@ -193,6 +195,7 @@ fn v16_status_reports_drafts_and_settings() {
     assert_eq!(cli["data"]["health"]["disputedMemories"], 1, "{cli}");
     assert_eq!(cli["data"]["settings"], live["settings"], "{cli}");
 
+    // Archived drafts and disputes leave the counts; default values leave the wire.
     proj.commit_as_operator(&[
         json!({"type": "memory.archive", "id": "DEC-SHORT"}),
         json!({"type": "memory.archive", "id": "DEC-LONG"}),

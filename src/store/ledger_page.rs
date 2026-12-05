@@ -132,6 +132,7 @@ where
             return Ok(encoded);
         }
     }
+    // Every remaining prefix carries a cursor; binary-search the exact maximal fitting one.
     let clipped_hi = take_max.min(total - usize::from(final_page));
     let best = largest_fitting_prefix(clipped_hi, |take| {
         let (_, meas) = build_page(take)?;

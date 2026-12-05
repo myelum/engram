@@ -281,6 +281,7 @@ fn validate_brief(a: &BriefArgs) -> Result<(), DomainError> {
                 );
             }
         }
+        // Neither: the dirty-tree brief.
         (None, None) => {
             if a.body {
                 return invalid("brief body applies only to a task");

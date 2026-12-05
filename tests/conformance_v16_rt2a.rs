@@ -96,6 +96,7 @@ fn v16_anchor_relocates_after_lines_shift() {
     assert_eq!(item["evidenceStatus"], "matching");
     assert!(item.get("relocatedTo").is_none(), "{item}");
 
+    // Two header lines shift the unchanged span from 1-3 to 3-5.
     let shifted = format!("// header one\n// header two\n{DEMO}");
     fs::write(tmp.path().join("src-repo/src/a.rs"), &shifted).unwrap();
 
@@ -103,6 +104,7 @@ fn v16_anchor_relocates_after_lines_shift() {
     assert_eq!(item["evidenceStatus"], "relocated", "{item}");
     assert_eq!(item["relocatedTo"], json!([3, 5]), "{item}");
 
+    // Default inspect stays offline: no live verdict keys (1.5 key set).
     let item = inspect(&mut app, "INV-RT2A", false);
     assert!(item.get("evidenceStatus").is_none(), "{item}");
     assert!(item.get("relocatedTo").is_none(), "{item}");
@@ -131,6 +133,7 @@ fn v16_anchor_changed_missing_and_blob_equality_wins() {
         "16000000-0000-4000-8000-0000000000a4",
         span_evidence("src/gone.rs", "rt2a_demo", DEMO.as_bytes(), 1, 3),
     );
+    // Blob equality wins even when the stored spanHash is wrong.
     let mut wrong = span_evidence("src/a.rs", "rt2a_demo", DEMO.as_bytes(), 1, 3);
     wrong["spanHash"] = json!("0".repeat(64));
     put_with_evidence(
@@ -149,6 +152,7 @@ fn v16_anchor_changed_missing_and_blob_equality_wins() {
         "matching"
     );
 
+    // Same-name symbol with an edited body: changed, no relocation.
     fs::write(root.join("src/a.rs"), "fn rt2a_demo() {\n    43\n}\n").unwrap();
     let item = inspect(&mut app, "INV-SPAN", true);
     assert_eq!(item["evidenceStatus"], "changed", "{item}");
@@ -158,6 +162,7 @@ fn v16_anchor_changed_missing_and_blob_equality_wins() {
         "changed"
     );
 
+    // Symbol renamed away: missing.
     fs::write(root.join("src/a.rs"), "fn rt2a_renamed() {\n    43\n}\n").unwrap();
     assert_eq!(
         inspect(&mut app, "INV-SPAN", true)["evidenceStatus"],
@@ -182,6 +187,7 @@ fn v16_anchor_identical_spans_relocate_to_first_source_match() {
         span_evidence("src/a.rs", "rt2a_dup", src.as_bytes(), 3, 3),
     );
 
+    // Blob changes elsewhere; both identical spans still hash equal. First in source order wins.
     fs::write(
         tmp.path().join("src-repo/src/a.rs"),
         format!("{src}// tail\n"),
@@ -212,6 +218,7 @@ fn v16_resolve_anchor_unique_ambiguous_and_line_selection() {
     let (idx, rc) = run_json(&mut app, json!({"v": 1, "op": "index", "args": {}}));
     assert_eq!(rc, 0, "{idx}");
 
+    // Unique declaration: verified span evidence with live blob and FD10 span hash.
     let ev = app.resolve_anchor("src/a.rs", "solo_fn", None).unwrap();
     assert_eq!(ev.path, "src/a.rs");
     assert_eq!(ev.symbol.as_deref(), Some("solo_fn"));
@@ -222,6 +229,7 @@ fn v16_resolve_anchor_unique_ambiguous_and_line_selection() {
     );
     assert_eq!(ev.span_hash, span_hash(IMPLS.as_bytes(), 9, 9));
 
+    // Several same-name spans without @LINE: invalid_input listing the candidate lines.
     let err = app.resolve_anchor("src/a.rs", "new", None).unwrap_err();
     assert_eq!(err.code, ErrorCode::InvalidInput);
     assert!(
@@ -229,12 +237,14 @@ fn v16_resolve_anchor_unique_ambiguous_and_line_selection() {
         "{err:?}"
     );
 
+    // @LINE picks the span containing that line (impl Alpha spans 3-5, first line is 3).
     let ev = app.resolve_anchor("src/a.rs", "Alpha", Some(4)).unwrap();
     assert_eq!((ev.first_line, ev.last_line), (Some(3), Some(5)));
     let ev = app.resolve_anchor("src/a.rs", "new", Some(7)).unwrap();
     assert_eq!((ev.first_line, ev.last_line), (Some(7), Some(7)));
     assert_eq!(ev.span_hash, span_hash(IMPLS.as_bytes(), 7, 7));
 
+    // No such symbol or no span containing the line: not_found.
     for (sym, line) in [("nope", None), ("new", Some(2))] {
         let err = app.resolve_anchor("src/a.rs", sym, line).unwrap_err();
         assert_eq!(err.code, ErrorCode::NotFound, "{sym} {line:?}: {err:?}");
@@ -242,6 +252,7 @@ fn v16_resolve_anchor_unique_ambiguous_and_line_selection() {
     let err = app.resolve_anchor("src/none.rs", "new", None).unwrap_err();
     assert_eq!(err.code, ErrorCode::NotFound);
 
+    // Invalid inputs: zero line, empty symbol, unsupported extension.
     for (path, sym, line) in [
         ("src/a.rs", "new", Some(0)),
         ("src/a.rs", "", None),

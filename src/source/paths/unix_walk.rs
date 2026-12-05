@@ -43,6 +43,7 @@ pub(super) fn walk_to_parent_unix(
             Mode::empty(),
         )
         .map_err(map_errno_to_skip)?;
+        // A nested `.git` entry marks another repo or worktree; any stat error also denies.
         match statat(&cur_fd, GIT_ENTRY, AtFlags::SYMLINK_NOFOLLOW) {
             Err(e) if e == rustix::io::Errno::NOENT => {}
             _ => return Err(FileSkipReason::Denied),
@@ -187,12 +188,14 @@ mod tests {
         let fd = open_dir(tmp.path());
         let target = dev_ino(&fd, "actual.rs");
 
+        // The exact name wins even though a second hard link has the same identity.
         assert_eq!(
             recover_os_entry_name_fd(&fd, "actual.rs", target).unwrap(),
             "actual.rs"
         );
         exact_stats();
 
+        // A miss may recover one alias through the second, freshly opened pass.
         std::fs::remove_file(tmp.path().join("alias.rs")).unwrap();
         assert_eq!(
             recover_os_entry_name_fd(&fd, "missing.rs", target).unwrap(),
@@ -200,6 +203,7 @@ mod tests {
         );
         assert!(exact_stats() > 0, "the alias pass must inspect candidates");
 
+        // Two aliases are ambiguous and never guessed.
         std::fs::hard_link(tmp.path().join("actual.rs"), tmp.path().join("alias.rs")).unwrap();
         assert_eq!(
             recover_os_entry_name_fd(&fd, "missing.rs", target),

@@ -48,6 +48,7 @@ impl SourceEngine {
         if !meta.is_dir() {
             return Ok(None);
         }
+        // Reject directories that are themselves a nested Git worktree/repo boundary.
         if fs::symlink_metadata(full.join(".git")).is_ok() {
             return Err(FileSkipReason::Denied);
         }

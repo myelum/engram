@@ -321,6 +321,7 @@ fn v16_promote_keeps_put_rules() {
         &[put("DEC-A"), dead_end("DE-BARE"), anchored, extra, expiring],
     );
 
+    // A `dead_end` needs expiresAt or evidence; promoting this one would leave it with neither.
     let before = proj.dump();
     for changes in [
         vec![promote("DE-BARE")],
@@ -352,6 +353,7 @@ fn v16_provisional_promote_needs_operator() {
     proj.set_policy("agentWrites", "provisional");
 
     let before = proj.dump();
+    // The second case guards against checking only HEAD: the draft is created in the same commit.
     for changes in [
         vec![promote("DEC-D")],
         vec![draft("DEC-N"), promote("DEC-N")],
@@ -384,10 +386,12 @@ fn v16_outcome_and_promote_never_move_pins() {
     assert!(proj.current("INV-PIN").pinned);
     assert!(!proj.current("DEC-D").pinned);
 
+    // An allowed outcome in front does not open the gate for a pin change behind it.
     let before = proj.dump();
     let unpin = json!({"type": "memory.pin", "id": "INV-PIN", "pinned": false});
     let resp = proj.commit(&mut agent, &[outcome("INV-PIN", "used"), unpin]);
     assert_code(&resp, "permission_denied");
+    // The outcome changed pinned content, so only the owner rolls back past it (fail closed).
     assert_code(&proj.rollback(&mut agent, &clean), "permission_denied");
     assert_eq!(proj.dump(), before);
     let resp = proj.rollback(&mut proj.owner(), &clean);
@@ -400,6 +404,7 @@ fn v16_outcome_and_promote_write_fault_leaves_no_residue() {
     let proj = Project::init();
     let mut agent = proj.agent();
     proj.commit_ok(&mut agent, &[put("DEC-A"), draft("DEC-D")]);
+    // Fail after the new revision and buckets are written, before the snapshot lands.
     proj.sql()
         .execute_batch(
             "CREATE TRIGGER aw6a_fault BEFORE INSERT ON snapshots

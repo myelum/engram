@@ -57,6 +57,7 @@ impl Project {
             .as_str()
             .unwrap()
             .to_owned();
+        // Long enough that only one row fits the smallest byte budget.
         let changes: Vec<Value> = ["RT4B-A", "RT4B-B", "RT4B-C"]
             .iter()
             .map(|id| {
@@ -83,6 +84,7 @@ impl Project {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        // A command that fails at argument parsing exits without reading stdin.
         let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
         let out = child.wait_with_output().unwrap();
         Run {
@@ -112,6 +114,7 @@ fn v16_match_and_impact_cli() {
     assert_eq!(named.code, Some(0), "{named:?}");
     assert_eq!(named.column("id"), ["RT4B-A", "RT4B-B", "RT4B-C"]);
 
+    // The hook spelling: read-only, with one `--exclude` per seen revision.
     let revs = named.column("rev");
     let seen = p.cli(&[
         "--read-only",
@@ -130,6 +133,7 @@ fn v16_match_and_impact_cli() {
     assert_eq!(seen, wire);
     assert_eq!(seen.column("id"), ["RT4B-C"]);
 
+    // The global budget flag reaches the request.
     let tight = p.cli(&["--budget-bytes", "512", "match", "--path", FILE]);
     let wire = p.request(
         &[],
@@ -156,6 +160,7 @@ fn v16_match_and_impact_cli() {
 #[test]
 fn v16_match_and_impact_cli_reject_bad_input() {
     let p = Project::seeded();
+    // Each case names what its message must point at.
     for (args, culprit) in [
         (&["match"][..], "--path <PATH>"),
         (&["impact"], "<PATH>"),
