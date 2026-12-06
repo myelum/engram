@@ -234,3 +234,113 @@ fn v16_relaxed_recall_page_carries_index_hint() {
         "relaxed page after --all: {data}"
     );
 }
+
+#[cfg(unix)]
+fn cached_path_count(paths: &ProjectPaths, path_key: &str) -> i64 {
+    let conn = Connection::open(&paths.cache_db).unwrap();
+    conn.query_row(
+        "SELECT COUNT(*) FROM files WHERE path_key = ?1",
+        [path_key],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[cfg(unix)]
+fn assert_incomplete_walk(app: &mut AppDispatcher, paths: &ProjectPaths) {
+    let (idx, rc) = run_json(
+        app,
+        json!({ "v": 1, "op": "index", "args": { "all": true } }),
+    );
+    assert_eq!(rc, 0, "{idx}");
+    assert!(
+        idx["data"]["skipped"]["denied"].as_u64().unwrap() >= 1,
+        "{idx}"
+    );
+    assert_eq!(
+        full_index_at(paths),
+        None,
+        "incomplete walk stamped full_index_at"
+    );
+    assert_eq!(
+        cached_path_count(paths, "private/b.rs"),
+        1,
+        "incomplete walk pruned cache"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn v172_unreadable_subdir_does_not_prune_or_mark_full_index() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    struct RestoreDirMode(PathBuf);
+    impl Drop for RestoreDirMode {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("non-git-root");
+    let private_dir = root.join("private");
+    fs::create_dir_all(&private_dir).unwrap();
+    fs::write(root.join("a.rs"), "pub fn alpha_only() {}\n").unwrap();
+    fs::write(private_dir.join("b.rs"), "pub fn private_beta_only() {}\n").unwrap();
+
+    let canonical = fs::canonicalize(&root).unwrap();
+    let paths = build_project_paths(
+        tmp.path().join("data"),
+        compute_project_key(None, &canonical),
+        compute_root_id(&canonical),
+        canonical.clone(),
+    );
+    LedgerStore::init_or_register_root(&paths, NOW).unwrap();
+    let clock = Arc::new(TestClock(AtomicI64::new(NOW)));
+    let mut app = AppDispatcher::open(paths.clone(), Capabilities::full(), clock).unwrap();
+
+    let (idx, rc) = run_json(&mut app, json!({ "v": 1, "op": "index", "args": {} }));
+    assert_eq!(rc, 0, "{idx}");
+    assert_eq!(full_index_at(&paths), None);
+
+    let private_canonical = canonical.join("private");
+    let guard = RestoreDirMode(private_canonical.clone());
+    fs::set_permissions(&private_canonical, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&private_canonical).is_ok() {
+        drop(guard);
+        return;
+    }
+
+    // Mode 0o000 exercises filter-stage PermissionDenied on the `.git` boundary probe.
+    assert_incomplete_walk(&mut app, &paths);
+
+    // Mode 0o111 (searchable, unreadable) exercises the `readdir` PermissionDenied walk error path.
+    fs::set_permissions(&private_canonical, fs::Permissions::from_mode(0o111)).unwrap();
+    assert_incomplete_walk(&mut app, &paths);
+
+    // Inaccessible file stays suppressed from recall results while indexHint survives.
+    fs::set_permissions(&private_canonical, fs::Permissions::from_mode(0o000)).unwrap();
+    let hidden = global_recall(&mut app, "private_beta_only");
+    assert!(
+        !hidden["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|it| it["path"] == "private/b.rs"),
+        "{hidden}"
+    );
+    assert_eq!(hidden["indexHint"], json!(HINT), "{hidden}");
+
+    drop(guard);
+    let (idx, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "index", "args": { "all": true } }),
+    );
+    assert_eq!(rc, 0, "{idx}");
+    assert_eq!(full_index_at(&paths), Some(NOW));
+    let visible = global_recall(&mut app, "private_beta_only");
+    assert_eq!(visible["items"].as_array().unwrap().len(), 1, "{visible}");
+    assert_eq!(visible["items"][0]["path"], "private/b.rs", "{visible}");
+    assert!(visible["indexHint"].is_null(), "{visible}");
+}

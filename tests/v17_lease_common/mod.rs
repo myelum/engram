@@ -21,6 +21,7 @@ use engram::core::activity::{
 pub const STORY: &str = "S42";
 pub const T0: i64 = 1_795_700_000;
 pub const TTL: i64 = 90;
+pub const CUSTOM_TTL: i64 = 60;
 pub const TIME_STEP: i64 = 30;
 /// Finite exploration horizon. A trace has at most this many actions.
 pub const MAX_DEPTH: usize = 5;
@@ -67,7 +68,9 @@ impl Holder {
 pub enum Action {
     Claim(Holder),
     BeatNext(Holder),
+    BeatNextCustomTtl(Holder),
     BeatReplay(Holder),
+    BeatReplayCustomTtl(Holder),
     BeatReplayChangedModel(Holder),
     BeatSkip(Holder),
     Tick,
@@ -77,13 +80,17 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 19] = [
         Self::Claim(Holder::A),
         Self::Claim(Holder::B),
         Self::BeatNext(Holder::A),
         Self::BeatNext(Holder::B),
+        Self::BeatNextCustomTtl(Holder::A),
+        Self::BeatNextCustomTtl(Holder::B),
         Self::BeatReplay(Holder::A),
         Self::BeatReplay(Holder::B),
+        Self::BeatReplayCustomTtl(Holder::A),
+        Self::BeatReplayCustomTtl(Holder::B),
         Self::BeatReplayChangedModel(Holder::A),
         Self::BeatReplayChangedModel(Holder::B),
         Self::BeatSkip(Holder::A),
@@ -99,11 +106,20 @@ impl Action {
         match self {
             Self::Claim(h)
             | Self::BeatNext(h)
+            | Self::BeatNextCustomTtl(h)
             | Self::BeatReplay(h)
+            | Self::BeatReplayCustomTtl(h)
             | Self::BeatReplayChangedModel(h)
             | Self::BeatSkip(h)
             | Self::Release(h) => Some(h),
             Self::Tick | Self::Rewind | Self::Rollback => None,
+        }
+    }
+
+    pub const fn ttl_override(self) -> Option<i64> {
+        match self {
+            Self::BeatNextCustomTtl(_) | Self::BeatReplayCustomTtl(_) => Some(CUSTOM_TTL),
+            _ => None,
         }
     }
 }
@@ -194,8 +210,10 @@ impl ModelState {
     pub fn beat_seq(&self, action: Action) -> u64 {
         let current = self.lease.as_ref().map_or(0, |lease| lease.beat_seq);
         match action {
-            Action::BeatNext(_) => current.saturating_add(1),
-            Action::BeatReplay(_) | Action::BeatReplayChangedModel(_) => current,
+            Action::BeatNext(_) | Action::BeatNextCustomTtl(_) => current.saturating_add(1),
+            Action::BeatReplay(_)
+            | Action::BeatReplayCustomTtl(_)
+            | Action::BeatReplayChangedModel(_) => current,
             Action::BeatSkip(_) => current.saturating_add(2),
             _ => 1,
         }
@@ -204,7 +222,11 @@ impl ModelState {
     fn incoming_model(&self, action: Action) -> Option<&'static str> {
         match action {
             Action::BeatReplayChangedModel(_) => Some("other-model"),
-            Action::BeatNext(h) | Action::BeatReplay(h) | Action::BeatSkip(h) => Some(h.model()),
+            Action::BeatNext(h)
+            | Action::BeatNextCustomTtl(h)
+            | Action::BeatReplay(h)
+            | Action::BeatReplayCustomTtl(h)
+            | Action::BeatSkip(h) => Some(h.model()),
             _ => None,
         }
     }
@@ -227,7 +249,9 @@ impl ModelState {
                 }
             }
             Action::BeatNext(h)
+            | Action::BeatNextCustomTtl(h)
             | Action::BeatReplay(h)
+            | Action::BeatReplayCustomTtl(h)
             | Action::BeatReplayChangedModel(h)
             | Action::BeatSkip(h) => {
                 let Some(lease) = &self.lease else {
@@ -243,8 +267,12 @@ impl ModelState {
                     return Expected::LeaseLost;
                 }
                 let seq = self.beat_seq(action);
+                let effective_ttl = action.ttl_override().unwrap_or(TTL);
                 if seq == lease.beat_seq {
-                    if lease.last_beat_model.as_deref() == self.incoming_model(action) {
+                    let recorded_ttl = lease.expires_at.saturating_sub(lease.last_heartbeat_at);
+                    if lease.last_beat_model.as_deref() == self.incoming_model(action)
+                        && recorded_ttl == effective_ttl
+                    {
                         Expected::BeatReplay {
                             expires_at: lease.expires_at,
                         }
@@ -255,7 +283,7 @@ impl ModelState {
                     Expected::InvalidTransition
                 } else {
                     Expected::BeatAdvance {
-                        new_expires_at: self.now.saturating_add(TTL),
+                        new_expires_at: self.now.saturating_add(effective_ttl),
                     }
                 }
             }
@@ -299,7 +327,10 @@ impl ModelState {
                 next.next_token = self.next_token.saturating_add(1);
             }
             (
-                Action::BeatNext(holder) | Action::BeatReplay(holder),
+                Action::BeatNext(holder)
+                | Action::BeatNextCustomTtl(holder)
+                | Action::BeatReplay(holder)
+                | Action::BeatReplayCustomTtl(holder),
                 Expected::BeatAdvance { new_expires_at },
             ) => {
                 next.lease = Some(Lease {
@@ -333,7 +364,9 @@ impl ModelState {
                 Err(err) => expected_error(err.code),
             },
             Action::BeatNext(h)
+            | Action::BeatNextCustomTtl(h)
             | Action::BeatReplay(h)
+            | Action::BeatReplayCustomTtl(h)
             | Action::BeatReplayChangedModel(h)
             | Action::BeatSkip(h) => {
                 let input = HeartbeatInput {
@@ -341,7 +374,7 @@ impl ModelState {
                     run: h.run(),
                     beat_seq: self.beat_seq(action),
                     incoming_model: self.incoming_model(action),
-                    ttl_override: None,
+                    ttl_override: action.ttl_override(),
                     now_secs: self.now,
                 };
                 match evaluate_heartbeat(row.as_ref(), input) {
@@ -381,13 +414,17 @@ fn expected_error(code: ErrorCode) -> Expected {
 /// A small set of traces that together visit every required lease feature. They are
 /// checked against the model before any SQLite request is sent by the replay test.
 pub fn feature_traces() -> Vec<Vec<Action>> {
-    use Action::{BeatNext, BeatReplay, Claim, Release, Rollback, Tick};
+    use Action::{
+        BeatNext, BeatNextCustomTtl, BeatReplay, BeatReplayCustomTtl, Claim, Release, Rollback,
+        Tick,
+    };
     use Holder::{A, B};
     vec![
         vec![
             Claim(A),
             BeatNext(A),
             BeatReplay(A),
+            BeatReplayCustomTtl(A),
             Claim(B),
             Release(A),
             Claim(B),
@@ -395,7 +432,9 @@ pub fn feature_traces() -> Vec<Vec<Action>> {
         ],
         vec![
             Claim(A),
-            Tick,
+            BeatNextCustomTtl(A),
+            BeatReplayCustomTtl(A),
+            BeatReplay(A),
             Tick,
             Tick,
             Claim(B),

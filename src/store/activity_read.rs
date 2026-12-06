@@ -5,8 +5,8 @@ use rusqlite::{Connection, TransactionBehavior, params};
 use crate::contract::{
     ActivityArgs, ActivityData, ActivityEventItem, ClaimListItem, ClaimsArgs, ClaimsData,
     CursorPayload, DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ErrorDetails, LeaseMode,
-    WIRE_VERSION, decode_cursor, encode_envelope_with_lf, fits, format_utc_timestamp,
-    parse_nonneg_decimal_id, retry_hint, validate_limit,
+    WIRE_VERSION, decode_cursor, encode_envelope_if_fits, encode_envelope_with_lf,
+    format_utc_timestamp, parse_nonneg_decimal_id, retry_hint, validate_limit,
 };
 use crate::core::activity::{ClaimActivityCounts, LiveClaimRow, compute_claim_state};
 use crate::store::ledger::{LedgerStore, load_current_epoch_tx};
@@ -101,16 +101,15 @@ impl LedgerStore {
                 },
                 truncated: false,
             };
-            let (encoded, meas) = encode_envelope_with_lf(&env).map_err(|_| {
-                DomainError::new(ErrorCode::InternalError, "activity encode failed")
-            })?;
-            if !fits(meas, budget) {
-                return Err(DomainError::new(
-                    ErrorCode::BudgetTooSmall,
-                    "empty activity envelope exceeds budget",
-                ));
+            if let Some(encoded) = encode_envelope_if_fits(&env, budget)
+                .map_err(|_| DomainError::new(ErrorCode::InternalError, "activity encode failed"))?
+            {
+                return Ok(encoded);
             }
-            return Ok(encoded);
+            return Err(DomainError::new(
+                ErrorCode::BudgetTooSmall,
+                "empty activity envelope exceeds budget",
+            ));
         }
 
         let total = capped.len();
@@ -128,10 +127,9 @@ impl LedgerStore {
                 },
                 truncated: has_more,
             };
-            let (encoded, meas) = encode_envelope_with_lf(&env).map_err(|_| {
-                DomainError::new(ErrorCode::InternalError, "activity encode failed")
-            })?;
-            if fits(meas, budget) {
+            if let Some(encoded) = encode_envelope_if_fits(&env, budget)
+                .map_err(|_| DomainError::new(ErrorCode::InternalError, "activity encode failed"))?
+            {
                 return Ok(encoded);
             }
         }

@@ -68,8 +68,17 @@ impl SourceEngine {
     ) -> Result<bool, DomainError> {
         let mut ignore_cache =
             RepoIgnoreCache::new(self.root.path(), self.git.common_dir.as_deref());
-        let all = enumerate_eligible_files_with_cache(&self.root, &self.git, &mut ignore_cache);
-        self.index_bounded_entries(cache, &all, now_secs, &mut ignore_cache, skipped)
+        let enumerated =
+            enumerate_eligible_files_with_cache(&self.root, &self.git, &mut ignore_cache);
+        enumerated.record_walk_skips(skipped);
+        let exhausted = self.index_bounded_entries(
+            cache,
+            &enumerated.entries,
+            now_secs,
+            &mut ignore_cache,
+            skipped,
+        )?;
+        Ok(exhausted || !enumerated.is_complete())
     }
 
     /// Refreshes new/dirty eligible files under `prefix` (ending with `/`) and prunes deleted rows
@@ -83,17 +92,21 @@ impl SourceEngine {
     ) -> Result<bool, DomainError> {
         let mut ignore_cache =
             RepoIgnoreCache::new(self.root.path(), self.git.common_dir.as_deref());
-        let matching: Vec<(String, Option<String>)> =
-            enumerate_eligible_files_with_cache(&self.root, &self.git, &mut ignore_cache)
-                .into_iter()
-                .filter(|(p, _)| p.starts_with(prefix))
-                .collect();
+        let enumerated =
+            enumerate_eligible_files_with_cache(&self.root, &self.git, &mut ignore_cache);
+        enumerated.record_walk_skips(skipped);
+        let complete = enumerated.is_complete();
+        let matching: Vec<(String, Option<String>)> = enumerated
+            .entries
+            .into_iter()
+            .filter(|(p, _)| p.starts_with(prefix))
+            .collect();
         let exhausted =
             self.index_bounded_entries(cache, &matching, now_secs, &mut ignore_cache, skipped)?;
-        if !exhausted {
+        if !exhausted && complete {
             prune_deleted_under_prefix(cache, prefix, &matching)?;
         }
-        Ok(exhausted)
+        Ok(exhausted || !complete)
     }
 
     fn index_bounded_entries(

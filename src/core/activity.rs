@@ -125,7 +125,9 @@ pub struct HeartbeatInput<'a> {
 /// 1. Row must exist and match `(claim_id, run)`.
 /// 2. Backward clock jump (`now < last_heartbeat_at`) freezes renewal (`ClockSkew`).
 /// 3. Expiry check (`now >= expires_at`) runs **before** sequence replay (`LeaseLost`).
-/// 4. `beat_seq == row.beat_seq` replays only if payload model matches, without extending TTL.
+/// 4. `beat_seq == row.beat_seq` replays only if payload model and effective TTL match, without
+///    extending TTL (omitted `ttlSeconds` and an explicit value equal to `lease_mode.ttl_seconds()`
+///    share the same effective TTL).
 /// 5. `beat_seq == row.beat_seq + 1` advances expiry by `ttl_override` or `lease_mode.ttl_seconds()`.
 /// 6. Any older or skipped sequence is rejected.
 pub fn evaluate_heartbeat(
@@ -160,17 +162,27 @@ pub fn evaluate_heartbeat(
         .incoming_model
         .map(str::to_owned)
         .unwrap_or_else(|| "unknown".to_owned());
+    let effective_ttl = input
+        .ttl_override
+        .unwrap_or_else(|| row.lease_mode.ttl_seconds());
 
     if input.beat_seq == row.beat_seq {
-        if row.last_beat_model.as_deref() == Some(normalized_model.as_str()) {
-            return Ok(HeartbeatDecision::ReplayWithoutExtend {
-                expires_at: row.expires_at,
-            });
+        if row.last_beat_model.as_deref() != Some(normalized_model.as_str()) {
+            return Err(DomainError::new(
+                ErrorCode::IdempotencyMismatch,
+                "replayed beatSeq carries a different model payload",
+            ));
         }
-        return Err(DomainError::new(
-            ErrorCode::IdempotencyMismatch,
-            "replayed beatSeq carries a different model payload",
-        ));
+        let recorded_ttl = row.expires_at.saturating_sub(row.last_heartbeat_at);
+        if recorded_ttl != effective_ttl {
+            return Err(DomainError::new(
+                ErrorCode::IdempotencyMismatch,
+                "replayed beatSeq carries a different ttlSeconds payload",
+            ));
+        }
+        return Ok(HeartbeatDecision::ReplayWithoutExtend {
+            expires_at: row.expires_at,
+        });
     }
 
     if input.beat_seq != row.beat_seq.saturating_add(1) {
@@ -189,10 +201,7 @@ pub fn evaluate_heartbeat(
     }
 
     let model_changed = row.model != normalized_model;
-    let ttl = input
-        .ttl_override
-        .unwrap_or_else(|| row.lease_mode.ttl_seconds());
-    let new_expires_at = input.now_secs + ttl;
+    let new_expires_at = input.now_secs + effective_ttl;
     Ok(HeartbeatDecision::Advance {
         new_expires_at,
         new_model: normalized_model,
@@ -541,6 +550,80 @@ mod tests {
             Some(vec!["1 (replay)".to_owned(), "2".to_owned()])
         );
         assert!(details.hint.is_none());
+    }
+
+    #[test]
+    fn heartbeat_replay_checks_effective_ttl_identity() {
+        // Beat 1 accepted with ttlSeconds=30 at t=1000 (expires 1030).
+        let row_30 = sample_claim(1000, 1030);
+        // Same effective TTL replays without extending.
+        assert_eq!(
+            evaluate_heartbeat(
+                Some(&row_30),
+                HeartbeatInput {
+                    claim_id: 81,
+                    run: &row_30.run,
+                    beat_seq: 1,
+                    incoming_model: Some("qwen4-max"),
+                    ttl_override: Some(30),
+                    now_secs: 1010,
+                },
+            )
+            .unwrap(),
+            HeartbeatDecision::ReplayWithoutExtend { expires_at: 1030 }
+        );
+        // Conflicting explicit TTL (7200) fails with IdempotencyMismatch.
+        assert_eq!(
+            evaluate_heartbeat(
+                Some(&row_30),
+                HeartbeatInput {
+                    claim_id: 81,
+                    run: &row_30.run,
+                    beat_seq: 1,
+                    incoming_model: Some("qwen4-max"),
+                    ttl_override: Some(7200),
+                    now_secs: 1010,
+                },
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::IdempotencyMismatch
+        );
+        // Omitted TTL (effective 90 != 30) also fails with IdempotencyMismatch.
+        assert_eq!(
+            evaluate_heartbeat(
+                Some(&row_30),
+                HeartbeatInput {
+                    claim_id: 81,
+                    run: &row_30.run,
+                    beat_seq: 1,
+                    incoming_model: Some("qwen4-max"),
+                    ttl_override: None,
+                    now_secs: 1010,
+                },
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::IdempotencyMismatch
+        );
+
+        // Beat 1 accepted with default timer TTL (90s): omitted and explicit 90 match.
+        let row_90 = sample_claim(1000, 1090);
+        assert_eq!(
+            evaluate_heartbeat(
+                Some(&row_90),
+                HeartbeatInput {
+                    claim_id: 81,
+                    run: &row_90.run,
+                    beat_seq: 1,
+                    incoming_model: Some("qwen4-max"),
+                    ttl_override: Some(90),
+                    now_secs: 1010,
+                },
+            )
+            .unwrap(),
+            HeartbeatDecision::ReplayWithoutExtend { expires_at: 1090 }
+        );
     }
 
     #[test]

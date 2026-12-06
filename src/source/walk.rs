@@ -4,12 +4,40 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use ignore::WalkBuilder;
 
 use crate::source::paths::{EXCLUDED_DIRS, is_excluded_relative_path, language_for_path};
 use crate::store::roots::has_git_entry;
+
+/// Traversal errors observed inside `filter_entry` (e.g. an unreadable directory whose `.git`
+/// boundary check returns `PermissionDenied` before `ignore` attempts `readdir`).
+#[derive(Clone, Default)]
+pub(crate) struct WalkFilterErrors {
+    denied: Arc<AtomicU32>,
+    io_other: Arc<AtomicU32>,
+}
+
+impl WalkFilterErrors {
+    pub(crate) fn snapshot(&self) -> (u32, u32) {
+        (
+            self.denied.load(Ordering::Relaxed),
+            self.io_other.load(Ordering::Relaxed),
+        )
+    }
+
+    fn record_kind(&self, kind: ErrorKind) {
+        if kind == ErrorKind::PermissionDenied {
+            self.denied.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.io_other.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
 
 /// Memoised per-directory test for root-relative paths that sit behind a nested `.git` boundary.
 pub(crate) struct NestedBoundaries<'a> {
@@ -39,8 +67,14 @@ impl<'a> NestedBoundaries<'a> {
     }
 }
 
-/// Builds the sorted, pruned directory walker shared by bounded discovery and full enumeration.
-pub(crate) fn build_pruned_walker(root: &Path, git_common_dir: Option<&Path>) -> WalkBuilder {
+/// Builds the sorted, pruned directory walker shared by bounded discovery and full enumeration,
+/// returning a handle to any filter-stage traversal errors encountered during nested-`.git` probes.
+pub(crate) fn build_pruned_walker(
+    root: &Path,
+    git_common_dir: Option<&Path>,
+) -> (WalkBuilder, WalkFilterErrors) {
+    let filter_errors = WalkFilterErrors::default();
+    let probe_errors = filter_errors.clone();
     let mut walker = WalkBuilder::new(root);
     walker
         .hidden(false)
@@ -51,7 +85,7 @@ pub(crate) fn build_pruned_walker(root: &Path, git_common_dir: Option<&Path>) ->
         .git_global(false)
         .git_exclude(true)
         .sort_by_file_name(|a, b| a.as_encoded_bytes().cmp(b.as_encoded_bytes()))
-        .filter_entry(|entry| {
+        .filter_entry(move |entry| {
             if entry.depth() == 0 || !entry.file_type().is_some_and(|ft| ft.is_dir()) {
                 return true;
             }
@@ -59,7 +93,19 @@ pub(crate) fn build_pruned_walker(root: &Path, git_common_dir: Option<&Path>) ->
                 .file_name()
                 .to_str()
                 .is_some_and(|name| EXCLUDED_DIRS.contains(&name));
-            !excluded && !has_git_entry(entry.path())
+            if excluded {
+                return false;
+            }
+            match fs::symlink_metadata(entry.path().join(".git")) {
+                Ok(_) => false,
+                Err(err) if err.kind() == ErrorKind::NotFound => true,
+                Err(err) => {
+                    // Fail closed (do not descend into an unreadable directory), but record the
+                    // error so callers know the walk was partial.
+                    probe_errors.record_kind(err.kind());
+                    false
+                }
+            }
         });
     if let Some(common) = git_common_dir {
         let exclude = common.join("info").join("exclude");
@@ -70,14 +116,50 @@ pub(crate) fn build_pruned_walker(root: &Path, git_common_dir: Option<&Path>) ->
             walker.add_ignore(&exclude);
         }
     }
-    walker
+    (walker, filter_errors)
 }
 
-/// Lists every eligible source file under `root` as sorted root-relative `/` paths.
-pub(crate) fn walk_worktree_files(root: &Path, git_common_dir: Option<&Path>) -> Vec<String> {
-    let walker = build_pruned_walker(root, git_common_dir);
-    let mut paths = Vec::new();
-    for entry in walker.build().flatten() {
+/// Result of walking a worktree root: sorted eligible files plus traversal error counts.
+#[derive(Debug, Default)]
+pub(crate) struct WalkInventory {
+    pub(crate) files: Vec<String>,
+    pub(crate) denied_errors: u32,
+    pub(crate) io_errors: u32,
+}
+
+/// Classifies an `ignore::Error` traversal failure into permission-denied vs other I/O errors.
+pub(crate) fn classify_walk_error(err: &ignore::Error, denied: &mut u32, io_other: &mut u32) {
+    match err {
+        ignore::Error::Partial(errs) => {
+            for inner in errs {
+                classify_walk_error(inner, denied, io_other);
+            }
+        }
+        _ => match err.io_error().map(std::io::Error::kind) {
+            Some(ErrorKind::PermissionDenied) => {
+                *denied = denied.saturating_add(1);
+            }
+            Some(_) => {
+                *io_other = io_other.saturating_add(1);
+            }
+            None => {}
+        },
+    }
+}
+
+/// Lists every eligible source file under `root` as sorted root-relative `/` paths alongside any
+/// traversal errors that made the inventory incomplete.
+pub(crate) fn walk_worktree_files(root: &Path, git_common_dir: Option<&Path>) -> WalkInventory {
+    let (walker, filter_errors) = build_pruned_walker(root, git_common_dir);
+    let mut inventory = WalkInventory::default();
+    for item in walker.build() {
+        let entry = match item {
+            Ok(entry) => entry,
+            Err(err) => {
+                classify_walk_error(&err, &mut inventory.denied_errors, &mut inventory.io_errors);
+                continue;
+            }
+        };
         let Some(ft) = entry.file_type() else {
             continue;
         };
@@ -94,8 +176,13 @@ pub(crate) fn walk_worktree_files(root: &Path, git_common_dir: Option<&Path>) ->
         if language_for_path(&normalized).is_none() || is_excluded_relative_path(&normalized) {
             continue;
         }
-        paths.push(normalized);
+        inventory.files.push(normalized);
     }
-    paths.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
-    paths
+    let (filter_denied, filter_io) = filter_errors.snapshot();
+    inventory.denied_errors = inventory.denied_errors.saturating_add(filter_denied);
+    inventory.io_errors = inventory.io_errors.saturating_add(filter_io);
+    inventory
+        .files
+        .sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    inventory
 }

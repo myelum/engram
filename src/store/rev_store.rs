@@ -1,7 +1,9 @@
 //! Immutable `memory_text` and `memory_rev` rows: text interning plus memory revision
 //! insertion and hydration by revision hash. Ticket revisions live in the `ticket_rev` submodule.
 
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use std::collections::{BTreeMap, BTreeSet};
+
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::contract::{
@@ -217,20 +219,86 @@ pub fn insert_memory_rev(
     Ok(rev)
 }
 
+/// Maximum revision hashes bound into one `memory_rev` lookup (kept below SQLite's old 999
+/// variable default so a 2,048-memory snapshot needs at most three statements).
+const MEMORY_REV_BATCH: usize = 900;
+
+#[cfg(test)]
+thread_local! {
+    static MEMORY_REV_SELECTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_memory_rev_select() {
+    MEMORY_REV_SELECTS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(not(test))]
+fn record_memory_rev_select() {}
+
+const MEMORY_REV_SELECT_COLS: &str = "m.rev, m.logical_id, m.kind, m.text_id, t.text_hash, t.text, \
+    m.story, m.archived, m.pinned, m.last_touch, m.origin, m.verification_status, \
+    m.evidence_path, m.evidence_symbol, m.evidence_blob, m.supersedes_json, m.contradicts_json, \
+    m.scope_paths_json, m.title, m.evidence_span_json, m.extra_evidence_json, \
+    m.draft, m.expires_at, m.session, m.outcomes_json, m.predicate_json";
+
 /// Loads a `StoredMemoryRev` by its 32-byte rev hash.
 pub fn load_memory_rev(conn: &Connection, rev: &[u8; 32]) -> Result<StoredMemoryRev, DomainError> {
-    conn.query_row(
-        "SELECT m.rev, m.logical_id, m.kind, m.text_id, t.text_hash, t.text, m.story, m.archived,
-                m.pinned, m.last_touch, m.origin, m.verification_status, m.evidence_path,
-                m.evidence_symbol, m.evidence_blob, m.supersedes_json, m.contradicts_json,
-                m.scope_paths_json, m.title, m.evidence_span_json, m.extra_evidence_json,
-                m.draft, m.expires_at, m.session, m.outcomes_json, m.predicate_json
+    record_memory_rev_select();
+    let sql = format!(
+        "SELECT {MEMORY_REV_SELECT_COLS}
          FROM memory_rev m JOIN memory_text t ON t.text_id = m.text_id
-         WHERE m.rev = ?1",
-        params![rev.as_slice()],
-        decode_memory_rev_row,
-    )
-    .map_err(|e| map_sqlite_read_err(&e, "missing memory_rev row"))?
+         WHERE m.rev = ?1"
+    );
+    conn.query_row(&sql, params![rev.as_slice()], decode_memory_rev_row)
+        .map_err(|e| map_sqlite_read_err(&e, "missing memory_rev row"))?
+}
+
+/// Bulk-loads every memory revision in `revs` using bounded `IN` batches inside the caller's
+/// transaction. Fails with `Corrupt` if any requested revision row is missing or malformed.
+pub fn load_memory_revs_by_hash(
+    conn: &Connection,
+    revs: &BTreeSet<[u8; 32]>,
+) -> Result<BTreeMap<[u8; 32], StoredMemoryRev>, DomainError> {
+    if revs.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let ordered: Vec<[u8; 32]> = revs.iter().copied().collect();
+    let mut loaded: BTreeMap<[u8; 32], StoredMemoryRev> = BTreeMap::new();
+
+    for chunk in ordered.chunks(MEMORY_REV_BATCH) {
+        record_memory_rev_select();
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT {MEMORY_REV_SELECT_COLS}
+             FROM memory_rev m JOIN memory_text t ON t.text_id = m.text_id
+             WHERE m.rev IN ({placeholders})"
+        );
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| map_sqlite_read_err(&e, "failed preparing memory revisions"))?;
+        let rows = stmt
+            .query_map(
+                params_from_iter(chunk.iter().map(|rev| rev.as_slice())),
+                decode_memory_rev_row,
+            )
+            .map_err(|e| map_sqlite_read_err(&e, "failed reading memory revisions"))?;
+        for row in rows {
+            let stored =
+                row.map_err(|e| map_sqlite_read_err(&e, "memory revision decode failed"))??;
+            loaded.insert(stored.rev, stored);
+        }
+    }
+
+    if loaded.len() != revs.len() {
+        return Err(DomainError::new(
+            ErrorCode::Corrupt,
+            "missing memory_rev row",
+        ));
+    }
+    Ok(loaded)
 }
 
 fn decode_evidence(
@@ -322,4 +390,130 @@ fn decode_memory_rev_row(r: &Row<'_>) -> rusqlite::Result<Result<StoredMemoryRev
             predicate: pred_raw.as_deref().map(decode_predicate).transpose()?,
         })
     })())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "test setup fails loudly")]
+mod tests {
+    use super::*;
+    use crate::store::ledger_boot::load_live_memories;
+    use crate::store::migrations::apply_pending_migrations;
+
+    fn open_ledger() -> Connection {
+        let mut conn = Connection::open_in_memory().unwrap();
+        apply_pending_migrations(&mut conn, 1_795_700_000).unwrap();
+        conn
+    }
+
+    fn seed_memories(conn: &mut Connection, count: usize) -> BTreeMap<String, [u8; 32]> {
+        let tx = conn.transaction().unwrap();
+        let mut active = BTreeMap::new();
+        let mut prev_hex: Option<String> = None;
+        for i in 0..count {
+            let id = format!("M-{i:04}");
+            let (text_id, text_hash) =
+                intern_memory_text(&tx, &format!("memory body {i}")).unwrap();
+            let contradicts = if i % 50 == 1 {
+                prev_hex.iter().cloned().collect()
+            } else {
+                Vec::new()
+            };
+            let pre = MemoryRevPreimage {
+                id: id.clone(),
+                kind: MemoryKind::Finding,
+                text_hash,
+                story: None,
+                archived: false,
+                pinned: false,
+                last_touch: 1_795_700_000,
+                origin: "agent".to_owned(),
+                verification_status: VerificationStatus::Unverified,
+                evidence: None,
+                supersedes: Vec::new(),
+                contradicts,
+                scope_paths: Vec::new(),
+                title: None,
+                extra_evidence: Vec::new(),
+                draft: false,
+                expires_at: None,
+                session: None,
+                outcomes: OutcomeCounts::default(),
+                predicate: None,
+            };
+            let rev = insert_memory_rev(&tx, &pre, text_id).unwrap();
+            prev_hex = Some(hex::encode(rev));
+            active.insert(id, rev);
+        }
+        tx.commit().unwrap();
+        active
+    }
+
+    fn reset_selects() {
+        MEMORY_REV_SELECTS.with(|c| c.set(0));
+    }
+
+    fn selects() -> usize {
+        MEMORY_REV_SELECTS.with(std::cell::Cell::get)
+    }
+
+    #[test]
+    fn bulk_memory_reader_matches_per_revision_and_bounds_selects() {
+        let mut conn = open_ledger();
+        let empty = BTreeSet::new();
+        reset_selects();
+        assert!(load_memory_revs_by_hash(&conn, &empty).unwrap().is_empty());
+        assert_eq!(selects(), 0);
+
+        let active = seed_memories(&mut conn, 2_048);
+        let rev_set: BTreeSet<[u8; 32]> = active.values().copied().collect();
+
+        reset_selects();
+        let mut per_rev = BTreeMap::new();
+        for rev in &rev_set {
+            per_rev.insert(*rev, load_memory_rev(&conn, rev).unwrap());
+        }
+        assert_eq!(selects(), active.len());
+
+        reset_selects();
+        let bulk = load_memory_revs_by_hash(&conn, &rev_set).unwrap();
+        assert_eq!(bulk, per_rev);
+        assert_eq!(selects(), 3, "2,048 memory revs must use three IN batches");
+
+        // `load_live_memories` resolves all active memories AND in-set links in those same 3 queries.
+        reset_selects();
+        let live = load_live_memories(&conn, &active, 1_795_700_000).unwrap();
+        assert_eq!(live.len(), 2_048);
+        assert_eq!(
+            selects(),
+            3,
+            "load_live_memories must not issue per-link SELECTs for already-loaded revs"
+        );
+        assert_eq!(live[0].contradicted_by, vec!["M-0001".to_owned()]);
+    }
+
+    #[test]
+    fn bulk_memory_reader_keeps_missing_and_corrupt_revision_errors() {
+        let mut conn = open_ledger();
+        let active = seed_memories(&mut conn, 2);
+        let revs: BTreeSet<[u8; 32]> = active.values().copied().collect();
+        conn.execute(
+            "UPDATE memory_rev SET supersedes_json = '{bad' WHERE logical_id = 'M-0000'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            load_memory_revs_by_hash(&conn, &revs).unwrap_err().code,
+            ErrorCode::Corrupt
+        );
+
+        let mut conn = open_ledger();
+        let active = seed_memories(&mut conn, 2);
+        let revs: BTreeSet<[u8; 32]> = active.values().copied().collect();
+        conn.execute("DELETE FROM memory_rev WHERE logical_id = 'M-0001'", [])
+            .unwrap();
+        assert_eq!(
+            load_memory_revs_by_hash(&conn, &revs).unwrap_err().code,
+            ErrorCode::Corrupt
+        );
+    }
 }

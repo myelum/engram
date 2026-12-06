@@ -179,7 +179,66 @@ EOF
     || fail "sessionEnd left the claim"
 }
 
+test_payload_argv_free_and_term_kill() {
+  local shim_dir="$tmp/jq-shim" argv_log="$tmp/jq-argv.log" real_jq
+  local canary="SECRET_ARGV_CANARY_9f8e7d6c"
+  mkdir -p "$shim_dir"
+  real_jq="$(command -v jq)"
+  cat >"$shim_dir/jq" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$argv_log"
+exec "$real_jq" "\$@"
+EOF
+  chmod +x "$shim_dir/jq"
+  : >"$argv_log"
+
+  # Parse a Write payload carrying secret content: payload must flow via stdin, never argv.
+  local parsed
+  parsed="$(PATH="$shim_dir:$PATH" bash -c '
+    set -euo pipefail
+    source "$1/payload.sh"
+    engram_grok_read_payload
+    engram_grok_parse
+    printf "%s|%s|%s\n" "$ENGRAM_GROK_SURFACE" "$ENGRAM_GROK_TOOL" "$ENGRAM_GROK_FILE"
+  ' _ "$GROK" <<<"$(jq -cn --arg c "$canary" \
+    '{hook_event_name:"postToolUse", session_id:"s1", cwd:"/tmp", cursor_version:"1.0.0",
+      tool_name:"Write", tool_input:{file_path:"src/secret.rs", content:$c}}')")"
+  [[ "$parsed" == "agents|Write|src/secret.rs" ]] || fail "payload stdin parse: $parsed"
+  if grep -Fq "$canary" "$argv_log"; then
+    fail "payload leaked into jq argv: $(cat "$argv_log")"
+  fi
+
+  # Invalid/truncated JSON also keeps the canary out of argv and falls back safely.
+  parsed="$(PATH="$shim_dir:$PATH" bash -c '
+    set -euo pipefail
+    source "$1/payload.sh"
+    engram_grok_read_payload
+    engram_grok_parse
+    printf "%s|%s\n" "$ENGRAM_GROK_SURFACE" "$ENGRAM_GROK_FILE"
+  ' _ "$GROK" <<<"{\"tool_input\":{\"content\":\"$canary")"
+  [[ "$parsed" == "agents|" ]] || fail "truncated payload fallback: $parsed"
+  if grep -Fq "$canary" "$argv_log"; then
+    fail "truncated payload leaked into jq argv"
+  fi
+
+  # TERM-ignoring child under engram-handoff-start.sh must be force-killed by timeout -k.
+  local fake="$tmp/term-ignoring-engram" start elapsed out
+  cat >"$fake" <<'EOF'
+#!/usr/bin/env bash
+trap '' TERM
+exec sleep 15
+EOF
+  chmod +x "$fake"
+  start="$SECONDS"
+  out="$(ENGRAM_BIN="$fake" hook "$script_dir/lib/engram-handoff-start.sh" \
+    "$(jq -cn --arg cwd "$tmp" '{cwd:$cwd}')")"
+  elapsed=$((SECONDS - start))
+  expect_empty "$out" "TERM-ignoring handoff-start child"
+  ((elapsed <= 6)) || fail "TERM-ignoring handoff-start child was not force-killed (${elapsed}s)"
+}
+
 test_hook_timeouts
 test_surfaces
 test_checkpoint_and_lease
+test_payload_argv_free_and_term_kill
 printf 'ok\n'

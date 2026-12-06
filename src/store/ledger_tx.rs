@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use crate::contract::{
     CommitArgs, CommitData, DomainError, EffectiveBudget, EnvelopeMeasurement, EnvelopeOk,
     ErrorCode, ErrorDetails, ReleaseClaimSpec, RollbackArgs, RollbackData, WIRE_VERSION,
-    encode_envelope_with_lf, fits, retry_hint,
+    encode_envelope_if_fits, encode_envelope_with_lf, retry_hint,
 };
 use crate::core::activity::validate_fenced_release;
 use crate::core::ledger::{SnapshotPreimage, hash_changes, hash_snapshot};
@@ -440,26 +440,31 @@ pub fn preflight_envelope<T: serde::Serialize>(
         data,
         truncated: false,
     };
-    let (encoded, meas) = encode_envelope_with_lf(&env)
-        .map_err(|_| DomainError::new(ErrorCode::InternalError, "receipt encoding failed"))?;
-    if !fits(meas, budget) {
-        let needed = retry_hint(meas);
-        return Err(
-            DomainError::new(ErrorCode::BudgetTooSmall, "mutation receipt exceeds budget")
-                .with_details(ErrorDetails {
-                    needed_tokens: Some(needed.tokens),
-                    needed_bytes: Some(needed.bytes),
-                    ..ErrorDetails::default()
-                }),
-        );
+    if let Some(encoded) = encode_envelope_if_fits(&env, budget)
+        .map_err(|_| DomainError::new(ErrorCode::InternalError, "receipt encoding failed"))?
+    {
+        return Ok(encoded);
     }
-    Ok(encoded)
+    let (_, meas) = encode_envelope_with_lf(&env)
+        .map_err(|_| DomainError::new(ErrorCode::InternalError, "receipt encoding failed"))?;
+    let needed = retry_hint(meas);
+    Err(
+        DomainError::new(ErrorCode::BudgetTooSmall, "mutation receipt exceeds budget")
+            .with_details(ErrorDetails {
+                needed_tokens: Some(needed.tokens),
+                needed_bytes: Some(needed.bytes),
+                ..ErrorDetails::default()
+            }),
+    )
 }
 
 /// Verifies a replayed receipt fits the caller's current budget without mutating state.
 pub fn verify_receipt_fits(receipt: &str, budget: EffectiveBudget) -> Result<String, DomainError> {
-    let tokens = crate::contract::count_tokens(receipt);
     let bytes = receipt.len();
+    if bytes <= budget.bytes && bytes <= budget.tokens {
+        return Ok(receipt.to_owned());
+    }
+    let tokens = crate::contract::count_tokens(receipt);
     if tokens > budget.tokens || bytes > budget.bytes {
         let needed = retry_hint(EnvelopeMeasurement { tokens, bytes });
         return Err(

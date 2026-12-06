@@ -242,23 +242,26 @@ fn replay(trace: &[Action]) {
             Action::Tick | Action::Rewind => None,
             Action::Claim(h) => Some(run_json(&mut app, claim_request(h, &ids.next()))),
             Action::BeatNext(_)
+            | Action::BeatNextCustomTtl(_)
             | Action::BeatReplay(_)
+            | Action::BeatReplayCustomTtl(_)
             | Action::BeatReplayChangedModel(_)
             | Action::BeatSkip(_) => {
                 let model = match action {
                     Action::BeatReplayChangedModel(_) => "other-model",
                     _ => holder.unwrap().model(),
                 };
+                let mut args = json!({
+                    "story": STORY, "claimId": claim_id,
+                    "run": holder.unwrap().run(), "beatSeq": state.beat_seq(action),
+                    "model": model
+                });
+                if let Some(ttl) = action.ttl_override() {
+                    args["ttlSeconds"] = json!(ttl);
+                }
                 Some(run_json(
                     &mut app,
-                    json!({
-                        "v": 1, "op": "heartbeat",
-                        "args": {
-                            "story": STORY, "claimId": claim_id,
-                            "run": holder.unwrap().run(), "beatSeq": state.beat_seq(action),
-                            "model": model
-                        }
-                    }),
+                    json!({ "v": 1, "op": "heartbeat", "args": args }),
                 ))
             }
             Action::Release(h) => Some(run_json(
@@ -365,4 +368,98 @@ fn v17_two_connections_serialize_competing_claims() {
         .collect();
     assert_eq!(granted_events.len(), 1, "{events}");
     assert_eq!(granted_events[0]["claimId"], fence, "{events}");
+}
+
+#[test]
+fn v172_heartbeat_replay_rejects_conflicting_ttl_and_accepts_equal_effective_ttl() {
+    let (_tmp, mut app, clock, _) = setup(T0);
+    let mut ids = Ids(0);
+    let (claimed, rc) = run_json(&mut app, claim_request(Holder::A, &ids.next()));
+    assert_eq!(rc, 0, "{claimed}");
+    let claim_id = claimed["data"]["claimId"].as_str().unwrap().to_owned();
+
+    // Beat 1 with ttlSeconds=30.
+    let (hb1, rc) = run_json(
+        &mut app,
+        json!({
+            "v": 1, "op": "heartbeat",
+            "args": {
+                "story": STORY, "claimId": claim_id, "run": Holder::A.run(),
+                "beatSeq": 1, "model": Holder::A.model(), "ttlSeconds": 30
+            }
+        }),
+    );
+    assert_eq!(rc, 0, "{hb1}");
+    let exp1 = hb1["data"]["expiresAt"].as_str().unwrap().to_owned();
+
+    // Exact replay with ttlSeconds=30 succeeds without extending expiry.
+    clock.0.store(T0 + 10, Ordering::SeqCst);
+    let (replay_ok, rc) = run_json(
+        &mut app,
+        json!({
+            "v": 1, "op": "heartbeat",
+            "args": {
+                "story": STORY, "claimId": claim_id, "run": Holder::A.run(),
+                "beatSeq": 1, "model": Holder::A.model(), "ttlSeconds": 30
+            }
+        }),
+    );
+    assert_eq!(rc, 0, "{replay_ok}");
+    assert_eq!(replay_ok["data"]["expiresAt"], exp1);
+
+    // Conflicting replay with ttlSeconds=7200 must fail with idempotency_mismatch.
+    let (conflict_hi, rc) = run_json(
+        &mut app,
+        json!({
+            "v": 1, "op": "heartbeat",
+            "args": {
+                "story": STORY, "claimId": claim_id, "run": Holder::A.run(),
+                "beatSeq": 1, "model": Holder::A.model(), "ttlSeconds": 7200
+            }
+        }),
+    );
+    assert_eq!(rc, 3, "{conflict_hi}");
+    assert_eq!(conflict_hi["error"]["code"], "idempotency_mismatch");
+
+    // Conflicting replay omitting ttlSeconds (effective 90 != 30) also fails.
+    let (conflict_omitted, rc) = run_json(
+        &mut app,
+        json!({
+            "v": 1, "op": "heartbeat",
+            "args": {
+                "story": STORY, "claimId": claim_id, "run": Holder::A.run(),
+                "beatSeq": 1, "model": Holder::A.model()
+            }
+        }),
+    );
+    assert_eq!(rc, 3, "{conflict_omitted}");
+    assert_eq!(conflict_omitted["error"]["code"], "idempotency_mismatch");
+
+    // Beat 2 omitting ttlSeconds (effective 90s for timer mode); explicit 90 replays cleanly.
+    let (hb2, rc) = run_json(
+        &mut app,
+        json!({
+            "v": 1, "op": "heartbeat",
+            "args": {
+                "story": STORY, "claimId": claim_id, "run": Holder::A.run(),
+                "beatSeq": 2, "model": Holder::A.model()
+            }
+        }),
+    );
+    assert_eq!(rc, 0, "{hb2}");
+    let exp2 = hb2["data"]["expiresAt"].as_str().unwrap().to_owned();
+
+    clock.0.store(T0 + 20, Ordering::SeqCst);
+    let (replay_eq, rc) = run_json(
+        &mut app,
+        json!({
+            "v": 1, "op": "heartbeat",
+            "args": {
+                "story": STORY, "claimId": claim_id, "run": Holder::A.run(),
+                "beatSeq": 2, "model": Holder::A.model(), "ttlSeconds": 90
+            }
+        }),
+    );
+    assert_eq!(rc, 0, "{replay_eq}");
+    assert_eq!(replay_eq["data"]["expiresAt"], exp2);
 }
