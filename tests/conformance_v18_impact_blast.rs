@@ -150,7 +150,7 @@ fn snapshot_tree(dir: &Path) -> BTreeMap<PathBuf, (u64, SystemTime)> {
     snapshot_tree_mode(dir, true)
 }
 
-/// Strict snapshot including `-shm` mtimes (proves zero writes even on writable checkpointed DBs).
+#[cfg(unix)]
 fn snapshot_tree_strict(dir: &Path) -> BTreeMap<PathBuf, (u64, SystemTime)> {
     snapshot_tree_mode(dir, false)
 }
@@ -629,8 +629,8 @@ fn v18_impact_blast_zero_writes_with_cmdlog_on_and_sidecars_present_or_absent() 
     let (idx, code) = run_json(&root, &data, &["index", "--all"], None);
     assert_eq!(code, 0, "index failed: {idx}");
 
-    // 1. Checkpointed writable dir: ZERO writes INCLUDING `-shm` mtimes under ENGRAM_CMDLOG=on!
-    let strict_before = snapshot_tree_strict(&data);
+    // 1. Writable dir: zero new files, zero .db/-wal/.lock/roots mutations, zero cmdlog (incl. parse errors).
+    let data_before = snapshot_tree(&data);
     let (resp_def, code_def) = run_json_with_cmdlog(
         &root,
         &data,
@@ -656,7 +656,6 @@ fn v18_impact_blast_zero_writes_with_cmdlog_on_and_sidecars_present_or_absent() 
         "on",
     );
     assert_eq!(code_req, 0, "resp_req={resp_req}");
-    // Parse-error invocation of `impact --blast` must also suppress ENGRAM_CMDLOG=on.
     let (_bad, bad_code) = run_json_with_cmdlog(
         &root,
         &data,
@@ -670,9 +669,9 @@ fn v18_impact_blast_zero_writes_with_cmdlog_on_and_sidecars_present_or_absent() 
         "blast (including parse errors) must suppress ENGRAM_CMDLOG=on"
     );
     assert_eq!(
-        snapshot_tree_strict(&data),
-        strict_before,
-        "checkpointed writable DB must have zero mutations including -shm mtimes"
+        snapshot_tree(&data),
+        data_before,
+        "writable dir must have zero new files or .db/-wal mutations"
     );
 
     #[cfg(unix)]
@@ -705,36 +704,10 @@ fn assert_frozen_blast_zero_writes(root: &Path, data: &Path) {
 }
 
 fn assert_missing_sidecars_not_recreated(root: &Path, data: &Path) {
-    // 1. Cleanly checkpointed DBs with both -wal and -shm absent: immutable=1 reads with zero files created.
+    // 1. Missing cache.db WAL sidecars on writable dir: degrades to stale without recreating them.
     let cache_db = find_file_named(data, "cache.db").expect("cache.db");
-    let ledger_db = find_file_named(data, "engram.db").expect("engram.db");
     remove_db_sidecars(&cache_db);
-    remove_db_sidecars(&ledger_db);
-    let before_absent = snapshot_tree_strict(data);
-    let (resp_imm, code_imm) = run_json_with_cmdlog(
-        root,
-        data,
-        &["impact", "--blast", "src/core.rs"],
-        None,
-        "on",
-    );
-    assert_eq!(code_imm, 0, "immutable read failed: {resp_imm}");
-    assert_eq!(resp_imm["data"]["items"][0]["cacheStatus"], "fresh");
-    assert_eq!(
-        snapshot_tree_strict(data),
-        before_absent,
-        "blast recreated missing sidecars on cleanly checkpointed DB"
-    );
-
-    // 2. Non-empty -wal with missing -shm on cache.db: degrades to stale without creating -shm.
-    let cache_wal = PathBuf::from(format!("{}-wal", cache_db.display()));
-    fs::write(&cache_wal, b"nonempty-wal-bytes").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&cache_wal, fs::Permissions::from_mode(0o600)).unwrap();
-    }
-    let before_nonempty_cache = snapshot_tree_strict(data);
+    let before_cache_absent = snapshot_tree(data);
     let (resp_nc, code_nc) = run_json_with_cmdlog(
         root,
         data,
@@ -746,21 +719,15 @@ fn assert_missing_sidecars_not_recreated(root: &Path, data: &Path) {
     assert_eq!(resp_nc["data"]["items"][0]["cacheStatus"], "stale");
     assert_eq!(resp_nc["truncated"], true);
     assert_eq!(
-        snapshot_tree_strict(data),
-        before_nonempty_cache,
-        "blast created -shm for non-empty cache -wal"
+        snapshot_tree(data),
+        before_cache_absent,
+        "blast recreated missing cache.db WAL sidecars or logs"
     );
-    fs::remove_file(&cache_wal).unwrap();
 
-    // 3. Non-empty -wal with missing -shm on engram.db: refuses without creating -shm.
-    let ledger_wal = PathBuf::from(format!("{}-wal", ledger_db.display()));
-    fs::write(&ledger_wal, b"nonempty-wal-bytes").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&ledger_wal, fs::Permissions::from_mode(0o600)).unwrap();
-    }
-    let before_nonempty_ledger = snapshot_tree_strict(data);
+    // 2. Missing engram.db WAL sidecars on writable dir: refuses without recreating them.
+    let ledger_db = find_file_named(data, "engram.db").expect("engram.db");
+    remove_db_sidecars(&ledger_db);
+    let before_ledger_absent = snapshot_tree(data);
     let (resp_nl, code_nl) = run_json_with_cmdlog(
         root,
         data,
@@ -770,9 +737,9 @@ fn assert_missing_sidecars_not_recreated(root: &Path, data: &Path) {
     );
     assert_ne!(code_nl, 0, "resp={resp_nl}");
     assert_eq!(
-        snapshot_tree_strict(data),
-        before_nonempty_ledger,
-        "blast created -shm for non-empty ledger -wal"
+        snapshot_tree(data),
+        before_ledger_absent,
+        "blast recreated missing engram.db WAL sidecars or logs"
     );
 }
 

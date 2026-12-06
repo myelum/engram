@@ -1,7 +1,7 @@
 //! Source/FS/read-only-L2 collectors for D923 `engram impact --blast`.
 //!
-//! Strictly read-only: opens `cache.db` via `mode=ro&immutable=1` when `-wal` is absent/empty
-//! (zero `-shm` touch), never creates missing sidecars, excludes target self-calls in SQL, and
+//! Strictly read-only: opens `cache.db` with coordinated `SQLITE_OPEN_READ_ONLY` while failing
+//! closed on missing WAL sidecars without creating them, excludes target self-calls in SQL, and
 //! live-validates every cross-file caller against its cached blob and parser version.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -149,7 +149,7 @@ impl SourceEngine {
 
     /// Opens `cache.db` strictly read-only once and extracts symbols + live-validated cross-file
     /// callers for each target path under `deadline`. Never creates, rebuilds, or mutates
-    /// `cache.db` (uses `mode=ro&immutable=1` when `-wal` is absent/empty).
+    /// `cache.db` (refuses missing WAL sidecars without creating them).
     #[must_use]
     pub fn collect_cache_blast(
         &self,

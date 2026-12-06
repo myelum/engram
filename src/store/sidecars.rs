@@ -1,7 +1,5 @@
-//! SQLite WAL sidecar retention (`INV-3e66e624`) and strict zero-write read-only open helpers.
+//! SQLite WAL sidecar retention (`INV-3e66e624`) and read-only missing-sidecar checks.
 
-use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -18,22 +16,10 @@ pub fn has_missing_sidecars(db: &Path) -> bool {
         .any(|suffix| !sidecar_path(db, suffix).exists())
 }
 
-/// Returns true when the `-wal` sidecar for `db` is absent or has length 0 bytes (meaning the
-/// database is cleanly checkpointed and has no unmerged WAL frames).
-#[must_use]
-pub(crate) fn is_wal_empty_or_absent(db: &Path) -> bool {
-    let wal = sidecar_path(db, "-wal");
-    match fs::symlink_metadata(&wal) {
-        Err(e) if e.kind() == ErrorKind::NotFound => true,
-        Ok(meta) => meta.is_file() && meta.len() == 0,
-        Err(_) => false,
-    }
-}
-
 /// Encodes an absolute UTF-8 path as a SQLite `file:...?mode=ro&immutable=1` URI.
 /// Returns `None` for non-UTF-8 or relative paths so callers can safely fall back.
 #[must_use]
-pub(crate) fn sqlite_immutable_uri(db: &Path) -> Option<String> {
+fn sqlite_immutable_uri(db: &Path) -> Option<String> {
     if !db.is_absolute() {
         return None;
     }
@@ -58,21 +44,10 @@ pub(crate) fn sqlite_immutable_uri(db: &Path) -> Option<String> {
     Some(encoded)
 }
 
-/// Returns true when `open_strict_readonly_sqlite` can read `db` via `immutable=1` without
-/// touching or creating `-wal`/`-shm` sidecars.
-#[must_use]
-pub fn can_open_strict_immutable(db: &Path) -> bool {
-    is_wal_empty_or_absent(db) && sqlite_immutable_uri(db).is_some()
-}
-
-/// Opens a SQLite DB strictly read-only:
-/// - When `-wal` is absent or 0 bytes (cleanly checkpointed), opens via SQLite URI
-///   `file:...?mode=ro&immutable=1` so zero `-wal`/`-shm` files are created or touched.
-/// - When `-wal` is non-empty, opens with `SQLITE_OPEN_READ_ONLY` so live WAL frames are read.
-pub(crate) fn open_strict_readonly_sqlite(db: &Path) -> Result<Connection, rusqlite::Error> {
-    if is_wal_empty_or_absent(db)
-        && let Some(uri) = sqlite_immutable_uri(db)
-    {
+/// Opens an unpublished private staged SQLite file exclusively owned under an exclusive lock
+/// via `file:...?mode=ro&immutable=1` (never for live databases where concurrent writers may run).
+pub(crate) fn open_staged_immutable_sqlite(db: &Path) -> Result<Connection, rusqlite::Error> {
+    if let Some(uri) = sqlite_immutable_uri(db) {
         return Connection::open_with_flags(
             uri,
             OpenFlags::SQLITE_OPEN_READ_ONLY

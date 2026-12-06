@@ -24,8 +24,8 @@ use crate::store::migrations::{
     verify_ledger_on_open,
 };
 pub(crate) use crate::store::sidecars::{
-    SidecarKeeper, can_open_strict_immutable, explain_missing_sidecars, has_missing_sidecars,
-    keep_sidecars, missing_sidecars_error, open_strict_readonly_sqlite,
+    SidecarKeeper, explain_missing_sidecars, has_missing_sidecars, keep_sidecars,
+    missing_sidecars_error,
 };
 use crate::store::{
     MaintenanceLockGuard, ProjectPaths, is_sqlite_disk_full, map_sqlite_read_err, path_fs_identity,
@@ -68,32 +68,23 @@ impl LedgerStore {
         Self::open_with_mode(paths, false)
     }
 
-    /// Strictly zero-write open (`impact --blast`): uses `mode=ro&immutable=1` when `-wal` is
-    /// absent or empty (zero `-shm` touch), and refuses missing sidecars without creating them
-    /// when `-wal` is non-empty.
+    /// Strictly zero-write coordinated read-only open (`impact --blast`): refuses missing WAL
+    /// sidecars before invoking SQLite so even a writable data directory never creates files, then
+    /// opens with standard coordinated `SQLITE_OPEN_READ_ONLY` (`INV-3e66e624`).
     pub fn open_strict_read_only(paths: ProjectPaths) -> Result<Self, DomainError> {
-        Self::open_inner(paths, true, true)
+        verify_private_path(&paths.project_dir, true)?;
+        verify_db_and_sidecars(&paths.ledger_db)?;
+        if has_missing_sidecars(&paths.ledger_db) {
+            return Err(missing_sidecars_error());
+        }
+        Self::open_with_mode(paths, true)
     }
 
     /// Opens an existing `engram.db`, checking permissions, sidecars, maintenance lock, header,
     /// `PRAGMA quick_check`, root registration, and project identity (`ARCHITECTURE.md:171`).
     pub fn open_with_mode(paths: ProjectPaths, read_only: bool) -> Result<Self, DomainError> {
-        Self::open_inner(paths, read_only, false)
-    }
-
-    fn open_inner(
-        paths: ProjectPaths,
-        read_only: bool,
-        strict_zero_write: bool,
-    ) -> Result<Self, DomainError> {
         verify_private_path(&paths.project_dir, true)?;
         verify_db_and_sidecars(&paths.ledger_db)?;
-        if strict_zero_write
-            && !can_open_strict_immutable(&paths.ledger_db)
-            && has_missing_sidecars(&paths.ledger_db)
-        {
-            return Err(missing_sidecars_error());
-        }
         let lock = MaintenanceLockGuard::acquire_shared(&paths.maintenance_lock, read_only)?;
 
         let flags = if read_only {
@@ -103,12 +94,8 @@ impl LedgerStore {
         };
         // Declared before `conn`, so a failed open also closes the connection first.
         let sidecars = (!read_only).then(|| SidecarKeeper::new(&paths.ledger_db));
-        let conn = if strict_zero_write {
-            open_strict_readonly_sqlite(&paths.ledger_db)
-        } else {
-            Connection::open_with_flags(&paths.ledger_db, flags)
-        }
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening engram.db"))?;
+        let conn = Connection::open_with_flags(&paths.ledger_db, flags)
+            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening engram.db"))?;
         // Set in-memory busy_timeout BEFORE verification so concurrent checkpoints do not look corrupt.
         conn.busy_timeout(Duration::from_millis(250))
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting busy_timeout"))?;

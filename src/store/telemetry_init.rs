@@ -9,8 +9,9 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use uuid::Uuid;
 
 use crate::contract::{DomainError, ErrorCode};
-use crate::store::ledger::{keep_sidecars, open_strict_readonly_sqlite};
+use crate::store::ledger::keep_sidecars;
 use crate::store::ledger_init::sidecar_path;
+use crate::store::sidecars::open_staged_immutable_sqlite;
 use crate::store::telemetry::{
     TELEMETRY_APPLICATION_ID, TELEMETRY_SCHEMA_SQL, TELEMETRY_SCHEMA_VERSION,
     configure_writable_wal,
@@ -165,7 +166,7 @@ fn build_staged_telemetry_db(staged: &Path) -> Result<(), DomainError> {
 /// confirming `application_id`, `user_version`, and `elr_telemetry` exist in the main file before
 /// atomic publish via `fs::rename`.
 fn verify_staged_standalone(staged: &Path) -> Result<(), DomainError> {
-    let conn = open_strict_readonly_sqlite(staged).map_err(|_| {
+    let conn = open_staged_immutable_sqlite(staged).map_err(|_| {
         DomainError::new(ErrorCode::IoError, "failed verifying staged telemetry.db")
     })?;
     let app_id: i32 = conn

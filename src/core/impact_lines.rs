@@ -62,12 +62,15 @@ fn count_rust_product_lines(lines: &[&str]) -> usize {
             && is_cfg_test_attr_start(lines[i].trim_start())
             && let Some((end_idx, end_col)) = find_inline_test_mod_end(lines, i)
         {
-            // Advance lexical state over any trailing tokens after closing `}` on `end_idx`.
-            lex.advance_slice(&lines[end_idx][end_col..]);
+            // Advance lexical state over any trailing text after closing `}` on `end_idx`.
+            // If non-whitespace, non-comment code follows `}` on that line, count it as a product line.
+            if lex.advance_slice_has_code(&lines[end_idx][end_col..]) {
+                product += 1;
+            }
             i = end_idx + 1;
             continue;
         }
-        lex.advance_slice(lines[i]);
+        let _ = lex.advance_slice_has_code(lines[i]);
         product += 1;
         i += 1;
     }
@@ -196,20 +199,43 @@ impl RustLexState {
         self.block_comment_depth == 0 && !self.in_string && self.raw_string_hashes.is_none()
     }
 
-    /// Advances lexical state across a full line/slice without inspecting braces.
-    fn advance_slice(&mut self, slice: &str) {
+    /// Advances lexical state across a slice and returns `true` iff any non-whitespace,
+    /// non-comment token appears outside block/line comments.
+    fn advance_slice_has_code(&mut self, slice: &str) -> bool {
         let b = slice.as_bytes();
         let mut i = 0;
+        let mut has_code = false;
         while i < b.len() {
-            if let Some(next_i) = self.step_non_code(b, i) {
-                i = next_i;
+            if self.block_comment_depth > 0 {
+                i = self.step_block_comment(b, i);
+                continue;
+            }
+            if let Some(hashes) = self.raw_string_hashes {
+                has_code = true;
+                i = self.step_raw_string(b, i, hashes);
+                continue;
+            }
+            if self.in_string {
+                has_code = true;
+                i = self.step_string(b, i);
                 continue;
             }
             if b.get(i..i + 2) == Some(b"//") {
                 break;
             }
-            i += 1;
+            if b.get(i..i + 2) == Some(b"/*") {
+                self.block_comment_depth = 1;
+                i += 2;
+                continue;
+            }
+            if b[i].is_ascii_whitespace() {
+                i += 1;
+                continue;
+            }
+            has_code = true;
+            i = self.step_non_code(b, i).unwrap_or(i + 1);
         }
+        has_code
     }
 
     fn step_non_code(&mut self, b: &[u8], i: usize) -> Option<usize> {

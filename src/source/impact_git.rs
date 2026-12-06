@@ -39,10 +39,10 @@ impl Drop for GitCoChangeHandle {
         if let Some(mut child) = self.child.take() {
             kill_and_reap(&mut child);
         }
+        // Detach reader without blocking `join()` so an inherited stdout pipe held by a
+        // descendant process can never hang drop past the service deadline.
         let _ = self.rx.take();
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
+        let _ = self.reader.take();
     }
 }
 
@@ -76,13 +76,16 @@ impl GitCoChangeHandle {
 
     /// Collects bounded NUL-delimited `git log` stdout before `deadline`, enforcing the deadline
     /// through child exit with `try_wait` and killing/reaping on timeout or byte cap.
-    /// Returns `(co_changed_map, truncated)`.
+    /// Detaches the reader thread on timeout/cap/error so an inherited descendant stdout fd
+    /// never blocks past the deadline. Returns `(co_changed_map, truncated)`.
     pub fn finish(
         mut self,
         target_paths: &[String],
         deadline: Instant,
     ) -> (BTreeMap<String, Vec<ImpactCoChange>>, bool) {
-        let (Some(mut child), Some(rx)) = (self.child.take(), self.rx.take()) else {
+        let (Some(mut child), Some(rx), reader) =
+            (self.child.take(), self.rx.take(), self.reader.take())
+        else {
             return (empty_co_changed(target_paths), true);
         };
         let now = Instant::now();
@@ -91,20 +94,30 @@ impl GitCoChangeHandle {
 
         let Ok(res) = rx.recv_timeout(recv_wait) else {
             kill_and_reap(&mut child);
+            drop(rx);
+            drop(reader); // Detach without blocking join on descendant-held pipe.
             return (empty_co_changed(target_paths), true);
         };
 
         if res.capped {
             kill_and_reap(&mut child);
+            drop(rx);
+            drop(reader);
             let complete_prefix = truncate_to_last_commit_boundary(&res.bytes);
             return (parse_co_changed(complete_prefix, target_paths), true);
         }
 
         if res.io_error {
             kill_and_reap(&mut child);
+            drop(rx);
+            drop(reader);
             return (empty_co_changed(target_paths), true);
         }
 
+        // Clean EOF received before deadline: reader thread is already done; join cleanly.
+        if let Some(handle) = reader {
+            let _ = handle.join();
+        }
         match wait_child_until(&mut child, wait_until) {
             Some(status) if status.success() => (parse_co_changed(&res.bytes, target_paths), false),
             Some(_) | None => (empty_co_changed(target_paths), true),
@@ -120,8 +133,8 @@ impl SourceEngine {
         if self.git.git_dir.is_none() || paths.is_empty() {
             return None;
         }
-        let child = Command::new("git")
-            .arg("-C")
+        let mut cmd = Command::new("git");
+        cmd.arg("-C")
             .arg(self.root.path())
             .arg("--no-pager")
             .args([
@@ -139,9 +152,13 @@ impl SourceEngine {
             .env("GIT_OPTIONAL_LOCKS", "0")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
+            .stderr(Stdio::null());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        let child = cmd.spawn().ok()?;
         GitCoChangeHandle::from_child(child, MAX_GIT_LOG_BYTES, MAX_GIT_LOG_WAIT)
     }
 }
@@ -300,6 +317,50 @@ mod tests {
         assert!(
             !std::path::Path::new(&format!("/proc/{pid}")).exists(),
             "child pid {pid} must be reaped, not alive or zombie"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn grandchild_holding_stdout_open_never_blocks_timeout_finish_or_drop() {
+        // Grandchild inherits stdout fd 1 and sleeps 5s; direct child also sleeps 5s.
+        // Neither timeout `finish()` nor early `Drop` may block waiting for the grandchild pipe.
+        let child_timeout = Command::new("sh")
+            .args(["-c", "(sleep 5) & printf '\\036\\0\\nsrc/a.rs\\0'; sleep 5"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let handle_timeout =
+            GitCoChangeHandle::from_child(child_timeout, 4096, Duration::from_millis(35)).unwrap();
+        let targets = vec!["src/a.rs".to_owned()];
+        let t0 = Instant::now();
+        let (map, truncated) =
+            handle_timeout.finish(&targets, Instant::now() + Duration::from_secs(5));
+        assert!(truncated);
+        assert!(map["src/a.rs"].is_empty());
+        assert!(
+            t0.elapsed() < Duration::from_millis(300),
+            "timeout finish blocked on grandchild stdout (took {:?})",
+            t0.elapsed()
+        );
+
+        let child_drop = Command::new("sh")
+            .args(["-c", "(sleep 5) & sleep 5"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let handle_drop =
+            GitCoChangeHandle::from_child(child_drop, 4096, Duration::from_secs(5)).unwrap();
+        let t1 = Instant::now();
+        drop(handle_drop);
+        assert!(
+            t1.elapsed() < Duration::from_millis(300),
+            "Drop blocked on grandchild stdout (took {:?})",
+            t1.elapsed()
         );
     }
 

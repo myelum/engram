@@ -6,7 +6,7 @@ use crate::source::discovery::{PublishFileInput, RefreshOutcome, publish_verifie
 use crate::source::parser::PARSER_VERSION;
 use crate::source::paths::{FileSkipReason, SourceLanguage, VerifiedFileRead};
 use crate::store::cache::{CacheOpenResult, CachedSymbolRow, WorktreeCache};
-use crate::store::{can_open_strict_immutable, has_missing_sidecars};
+use crate::store::has_missing_sidecars;
 
 impl SourceEngine {
     #[expect(
@@ -162,7 +162,6 @@ impl SourceEngine {
         }
         if !allow_cache_refresh
             && self.cache_db_path.exists()
-            && !can_open_strict_immutable(&self.cache_db_path)
             && has_missing_sidecars(&self.cache_db_path)
         {
             return Ok(CacheOpenResult::Unreadable(DomainError::new(

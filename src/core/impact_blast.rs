@@ -477,7 +477,10 @@ mod tests {
         let b_after = compute_line_budget("src/after.rs", &after_test_mod);
         assert_eq!(b_after.product_lines, 470);
         assert_eq!(b_after.status, LineBudgetStatus::Watch);
+    }
 
+    #[test]
+    fn line_budget_lexical_comments_same_line_and_closing_line_code() {
         // #[cfg(test)] inside a /* ... */ block comment or r#"..."# raw string must NOT be skipped.
         let in_comment_and_raw = concat!(
             "/*\n",
@@ -511,6 +514,40 @@ mod tests {
         let b_same = compute_line_budget("src/same.rs", same_line_tests);
         assert_eq!(b_same.total_lines, 7);
         assert_eq!(b_same.product_lines, 3);
+
+        // Product code on a test module's closing line must be counted; trailing comments alone must not.
+        assert_eq!(
+            compute_line_budget(
+                "src/c1.rs",
+                "#[cfg(test)] mod tests {} pub fn product() {}\n"
+            )
+            .product_lines,
+            1
+        );
+        assert_eq!(
+            compute_line_budget(
+                "src/c2.rs",
+                "#[cfg(test)]\nmod tests {\n    #[test] fn t() {}\n} pub fn after() {}\n",
+            )
+            .product_lines,
+            1
+        );
+        assert_eq!(
+            compute_line_budget(
+                "src/c3.rs",
+                "#[cfg(test)]\nmod tests {\n    #[test] fn t() {}\n} // just a comment\n",
+            )
+            .product_lines,
+            0
+        );
+        assert_eq!(
+            compute_line_budget(
+                "src/c4.rs",
+                "#[cfg(test)]\nmod tests {\n    #[test] fn t() {}\n} /* c */ pub fn after_comment() {}\n",
+            )
+            .product_lines,
+            1
+        );
     }
 
     #[test]

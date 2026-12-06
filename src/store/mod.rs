@@ -56,7 +56,7 @@ pub use self::roots::{
     RegisteredRootEntry, RootRegistryFile, load_root_registry, resolve_registered_root,
     save_root_registry, update_root_registry,
 };
-pub use self::sidecars::{can_open_strict_immutable, has_missing_sidecars};
+pub use self::sidecars::has_missing_sidecars;
 use crate::contract::{DomainError, ErrorCode, error_fits_floor};
 
 /// Default local ledger storage cap (512 MiB, with 32 MiB reserved WAL headroom).

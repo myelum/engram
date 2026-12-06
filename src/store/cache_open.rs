@@ -11,9 +11,7 @@ use crate::store::cache::{
     CACHE_APPLICATION_ID, CACHE_FORMAT_VERSION, WorktreeCache, is_sqlite_busy,
 };
 use crate::store::cache_rows::create_cache_db;
-use crate::store::ledger::{
-    SidecarKeeper, can_open_strict_immutable, has_missing_sidecars, open_strict_readonly_sqlite,
-};
+use crate::store::ledger::{SidecarKeeper, has_missing_sidecars};
 use crate::store::ledger_init::sidecar_path;
 use crate::store::{
     ensure_private_dir, open_private_file_create, verify_db_and_sidecars, verify_private_path,
@@ -46,8 +44,8 @@ impl WorktreeCache {
         Self::open_existing_mode(db_path, project_id, root_id, read_only, false)
     }
 
-    /// Strictly zero-write open for `impact --blast`: opens via `mode=ro&immutable=1` when `-wal`
-    /// is absent or empty (zero `-shm` touch), and never creates missing sidecars.
+    /// Strictly coordinated read-only open for `impact --blast`: refuses missing WAL sidecars
+    /// without creating them and opens with coordinated `SQLITE_OPEN_READ_ONLY` (`INV-3e66e624`).
     pub fn open_strict_read_only(
         db_path: &Path,
         project_id: &str,
@@ -61,7 +59,7 @@ impl WorktreeCache {
         project_id: &str,
         root_id: &str,
         read_only: bool,
-        strict_zero_write: bool,
+        require_existing_sidecars: bool,
     ) -> Result<CacheOpenResult, DomainError> {
         #[cfg(test)]
         std::thread::sleep(TEST_OPEN_DELAY.get());
@@ -84,20 +82,12 @@ impl WorktreeCache {
             return Ok(CacheOpenResult::NeedsRebuild);
         }
         verify_db_and_sidecars(db_path)?;
-        if strict_zero_write && !can_open_strict_immutable(db_path) && has_missing_sidecars(db_path)
-        {
+        if require_existing_sidecars && has_missing_sidecars(db_path) {
             return Ok(CacheOpenResult::Unreadable(unreadable_cache_error(
                 "cache.db WAL sidecars (-wal/-shm) are missing; run `engram index` with a writable data directory",
             )));
         }
-        open_and_check_handle(
-            db_path,
-            project_id,
-            root_id,
-            read_only,
-            strict_zero_write,
-            lock_file,
-        )
+        open_and_check_handle(db_path, project_id, root_id, read_only, lock_file)
     }
 
     /// Acquires an exclusive lifecycle lock (`cache.lock`), double-checks whether a concurrent
@@ -192,7 +182,7 @@ fn recheck_existing_cache_locked(
         };
     }
     let check_lock = open_cache_lock_file(lock_path, false)?;
-    match open_and_check_handle(db_path, project_id, root_id, false, false, check_lock)? {
+    match open_and_check_handle(db_path, project_id, root_id, false, check_lock)? {
         CacheOpenResult::Ready(c) => {
             let healthy = !deep_verify || verify_cache_tables_healthy(&c.conn);
             Ok(if healthy {
@@ -252,7 +242,6 @@ fn open_and_check_handle(
     project_id: &str,
     root_id: &str,
     read_only: bool,
-    strict_zero_write: bool,
     lock_file: File,
 ) -> Result<CacheOpenResult, DomainError> {
     let flags = if read_only {
@@ -264,7 +253,7 @@ fn open_and_check_handle(
     let attempt = retry_sidecar_block_once(
         db_path,
         read_only,
-        || open_and_check_inner(db_path, project_id, root_id, flags, strict_zero_write),
+        || open_and_check_inner(db_path, project_id, root_id, flags),
         || std::thread::sleep(Duration::from_millis(10)),
     );
     match attempt {
@@ -286,14 +275,8 @@ fn open_and_check_inner(
     project_id: &str,
     root_id: &str,
     flags: OpenFlags,
-    strict_zero_write: bool,
 ) -> Result<Connection, OpenCheckErr> {
-    let conn = if strict_zero_write {
-        open_strict_readonly_sqlite(db_path)
-    } else {
-        Connection::open_with_flags(db_path, flags)
-    }
-    .map_err(OpenCheckErr::Sqlite)?;
+    let conn = Connection::open_with_flags(db_path, flags).map_err(OpenCheckErr::Sqlite)?;
     if conn.busy_timeout(Duration::from_millis(0)).is_err() {
         return Err(OpenCheckErr::Rebuild);
     }
