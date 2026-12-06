@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -11,8 +12,9 @@ permissions:
 jobs:
   lease-conformance:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Require lease model coverage review
@@ -21,9 +23,9 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: bash tools/check-lease-model-drift.sh "$BASE" "$HEAD"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: myelum/ci/actions/setup-rust@5a51ad37b7cd1031295e68a82d0de6ff6a5131d4
         with:
           toolchain: "1.99"
-      - uses: Swatinem/rust-cache@v2
+          cache-key: engram-lease
       - name: Check the finite model and replay against SQLite
         run: cargo test --locked --test conformance_v17_lease_model --test conformance_v17_lease_sqlite

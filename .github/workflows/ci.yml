@@ -1,14 +1,11 @@
 # Quality gate from AGENTS.md, on the MSRV in Cargo.toml (`rust-version = "1.99"`).
-# Tests use the debug test profile. The release profile sets thin LTO and
-# codegen-units = 1, which makes a test build much slower.
-# Outline deadline retries live in .config/nextest.toml, not on this command.
-
 name: CI
 
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -17,31 +14,33 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
-  rust:
-    name: fmt, clippy, test
+  gate:
+    uses: myelum/ci/.github/workflows/rust-linux-gate.yml@b6a02ce6db2305b3cab9369ca8b39b07f3d15b57
+    with:
+      toolchain: "1.99"
+      cache-key: engram-linux-gate
+
+  hygiene:
+    uses: myelum/ci/.github/workflows/hygiene-gate.yml@b6a02ce6db2305b3cab9369ca8b39b07f3d15b57
+    with:
+      check-plans: false
+      privkey-fixture-paths: "src/contract/secrets.rs,src/transport/cli_hints.rs,tests/conformance_v16_fr1.rs"
+
+  adapter-shell-tests:
+    name: adapter shell tests
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: myelum/ci/actions/setup-rust@5a51ad37b7cd1031295e68a82d0de6ff6a5131d4
         with:
           toolchain: "1.99"
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: nextest
-      - name: cargo fmt
-        run: cargo fmt --all -- --check
-      - name: cargo clippy
-        run: cargo clippy --all-targets -- -D warnings
-      - name: cargo nextest
-        run: cargo nextest run
-      - name: adapter shell tests
+          cache-key: engram-linux-gate
+      - name: build debug binary and run adapter shell tests
         run: |
+          set -euo pipefail
+          cargo build --locked --bin engram
           export PATH="$PWD/target/debug:$PATH"
           export ENGRAM_BIN="$PWD/target/debug/engram"
           # adapters/test-handoff-start.sh is the adapter-handoff-start job.
@@ -56,15 +55,16 @@ jobs:
   adapter-handoff-start:
     name: adapter-handoff-start
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: myelum/ci/actions/setup-rust@5a51ad37b7cd1031295e68a82d0de6ff6a5131d4
         with:
           toolchain: "1.99"
-      - uses: Swatinem/rust-cache@v2
-      - uses: oven-sh/setup-bun@v2
+          cache-key: engram-release
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - name: release binary
-        run: cargo build --release
+        run: cargo build --locked --release
       - name: handoff-start adapter test
         run: |
           export PATH="$PWD/target/release:$PATH"
@@ -72,17 +72,3 @@ jobs:
           adapters/test-handoff-start.sh
       - name: Pi adapter unit tests
         run: bun test adapters/pi/engram-match.test.ts
-
-  deny:
-    name: cargo deny
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.99"
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deny
-      - name: cargo deny
-        run: cargo deny check
