@@ -10,6 +10,7 @@ pub mod facts;
 pub mod git;
 mod graph;
 pub mod impact;
+pub mod impact_blast;
 mod indexing;
 pub mod parser;
 pub mod paths;

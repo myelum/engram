@@ -212,3 +212,17 @@ pub(super) struct CliHandoffSaveArgs {
     )]
     pub(super) continues_session: Option<String>,
 }
+
+/// CLI arguments for `engram impact [--blast] [--json] <PATH...>`.
+#[derive(Debug, Args)]
+pub(super) struct CliImpactArgs {
+    /// Emit full pre-flight blast-radius & gate radar (`lineBudget`, `symbols`, `callers`, `coChanged`, `memories`, `gates`).
+    #[arg(long)]
+    pub(super) blast: bool,
+    /// Explicit JSON output flag (accepted for compatibility; `engram` always emits JSON).
+    #[arg(long)]
+    pub(super) json: bool,
+    /// Root-relative changed paths.
+    #[arg(value_name = "PATH", required = true)]
+    pub(super) paths: Vec<String>,
+}

@@ -9,6 +9,7 @@ pub mod requests;
 pub mod requests_v16;
 pub mod responses;
 mod responses_activity;
+mod responses_impact;
 mod responses_resume;
 pub mod responses_v16;
 pub mod secrets;
@@ -33,6 +34,7 @@ pub use json::{
 pub use requests::*;
 pub use requests_v16::*;
 pub use responses::*;
+pub use responses_impact::*;
 pub use responses_v16::*;
 pub use secrets::{SecretMatch, detect_secret};
 pub use types::*;

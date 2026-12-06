@@ -75,7 +75,9 @@ impl OperationV1 {
             Self::Boot(_) | Self::Decay(_) | Self::Resume(_) | Self::Brief(_) => {
                 BudgetProfile::BootOrDecay
             }
-            Self::Outline(_) => BudgetProfile::Outline,
+            Self::Outline(_) | Self::Impact(ImpactArgs { blast: true, .. }) => {
+                BudgetProfile::Outline
+            }
             _ => BudgetProfile::Standard,
         }
     }

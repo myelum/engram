@@ -1,11 +1,13 @@
 //! Bounded one-hop graph queries (callers, test callers, test declarations, and siblings)
 //! over the worktree `cache.db` (v1.6 RT1).
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::contract::{DomainError, ErrorCode, SymbolHit};
 use crate::store::cache::{CachedSymbolRow, WorktreeCache};
-use crate::store::cache_rows::{decode_joined_call_row, decode_joined_decl_row};
+use crate::store::cache_rows::{
+    decode_decl_for_file, decode_joined_call_row, decode_joined_decl_row,
+};
 
 /// SQL superset of the RT1 test-path rule (`source::graph::is_test_path` re-filters precisely):
 /// a `tests`/`test`/`__tests__` directory component, or a `*_test.*`, `*.test.*`, `*.spec.*` or
@@ -88,6 +90,46 @@ impl WorktreeCache {
             params![hit.path, hit.name, hit.first_line, hit.last_line, cap],
             decode_joined_decl_row,
         )
+    }
+
+    /// Bounded declared symbols for one verified `(path_key, blob_id, parser_version)` file row
+    /// using `idx_symbols_file` (`&self`, strictly read-only). Returns `Ok(None)` when absent or stale.
+    pub fn list_file_symbols(
+        &self,
+        path_key: &str,
+        blob_id: &str,
+        parser_version: i64,
+        limit: usize,
+    ) -> Result<Option<Vec<CachedSymbolRow>>, DomainError> {
+        let file_id: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT file_id FROM files WHERE path_key = ?1 AND blob_id = ?2 AND parser_version = ?3",
+                params![path_key, blob_id, parser_version],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "graph file lookup failed"))?;
+        let Some(fid) = file_id else {
+            return Ok(None);
+        };
+        let cap = i64::try_from(limit).unwrap_or(i64::MAX);
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT rowid, kind, name, enclosing_symbol, signature, first_line, last_line, ordinal, span_hash
+                 FROM symbols WHERE file_id = ?1
+                 ORDER BY first_line ASC, ordinal ASC, rowid ASC LIMIT ?2",
+            )
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "graph symbols prepare failed"))?;
+        let rows = stmt
+            .query_map(params![fid, cap], |r| {
+                decode_decl_for_file(r, path_key, blob_id, parser_version)
+            })
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "graph symbols query failed"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| DomainError::new(ErrorCode::Corrupt, "graph symbols decode failed"))?;
+        Ok(Some(rows))
     }
 }
 

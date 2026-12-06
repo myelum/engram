@@ -24,7 +24,10 @@ pub(super) fn command_to_operation(command: Command) -> Result<OperationV1, Doma
         | Command::Ready { .. } => map_ledger_read_cmd(command),
         Command::Recall { .. } => map_recall_cmd(command),
         Command::Match { path, exclude } => Ok(OperationV1::Match(MatchArgs { path, exclude })),
-        Command::Impact { paths } => Ok(OperationV1::Impact(ImpactArgs { paths })),
+        Command::Impact(a) => Ok(OperationV1::Impact(ImpactArgs {
+            paths: a.paths,
+            blast: a.blast,
+        })),
         Command::Outline { .. }
         | Command::Index { .. }
         | Command::Commit { .. }

@@ -8,8 +8,8 @@ use crate::transport::cli_admin_ops::AdminCommand;
 use crate::transport::cli_telemetry::TelemetryArgs;
 use crate::transport::cli_ticket::TicketArgs;
 pub(super) use crate::transport::cli_values::{
-    CliClaimState, CliHandoffSaveArgs, CliInspectKind, CliInspectView, CliLeaseMode, CliMemStatus,
-    CliMemoryKind, CliRememberArgs,
+    CliClaimState, CliHandoffSaveArgs, CliImpactArgs, CliInspectKind, CliInspectView, CliLeaseMode,
+    CliMemStatus, CliMemoryKind, CliRememberArgs,
 };
 
 #[derive(Debug, Parser)]
@@ -263,13 +263,9 @@ pub(super) enum Command {
         #[arg(long, value_name = "REV")]
         exclude: Vec<String>,
     },
-    /// Test commands suggested for changed paths (never executed).
+    /// Test commands and optional `--blast` pre-flight radar for changed paths (never executed).
     #[command(hide = true)]
-    Impact {
-        /// Root-relative changed paths.
-        #[arg(value_name = "PATH", required = true)]
-        paths: Vec<String>,
-    },
+    Impact(CliImpactArgs),
     /// Refresh derived L2 cache for one path, one discovery page, or the full worktree (`--all`).
     #[command(hide = true)]
     Index {
