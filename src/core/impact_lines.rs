@@ -14,9 +14,10 @@ pub const HARD_LINE_LIMIT: usize = 600;
 /// Computes `ImpactLineBudget` purely from file path and UTF-8 text.
 ///
 /// For Rust (`.rs`) files, `product_lines` counts every line outside actual inline
-/// `#[cfg(test)]` `mod ... { ... }` blocks (so standalone `#[cfg(test)]` items and product code
-/// appearing after an inline test module are both counted, while inline test modules are excluded
-/// per `AGENTS.md`). `status` is evaluated strictly on `product_lines`:
+/// `#[cfg(test)]` `mod ... { ... }` blocks (maintaining full lexical state across block comments,
+/// strings, and raw strings before recognizing `#[cfg(test)]`, and recognizing same-line
+/// `#[cfg(test)] mod tests { ... }` as well as multi-line attributes). `status` is evaluated
+/// strictly on `product_lines`:
 /// - `SPLIT_REQUIRED` when `product_lines >= 550`
 /// - `WATCH` when `product_lines >= 450`
 /// - `OK` otherwise.
@@ -49,77 +50,137 @@ pub fn compute_line_budget(path: &str, text: &str) -> ImpactLineBudget {
     }
 }
 
-/// Counts lines outside all inline Rust `#[cfg(test)] ... mod <name> { ... }` blocks.
+/// Counts lines outside all actual inline Rust `#[cfg(test)] ... mod <name> { ... }` blocks,
+/// maintaining lexical state continuously from line 0 so commented or string-embedded
+/// `#[cfg(test)]` text is never misclassified.
 fn count_rust_product_lines(lines: &[&str]) -> usize {
+    let mut lex = RustLexState::default();
     let mut product = 0;
     let mut i = 0;
     while i < lines.len() {
-        let trimmed = lines[i].trim_start();
-        let is_cfg_test =
-            trimmed.starts_with("#[cfg(test)]") || trimmed.starts_with("#[cfg(all(test,");
-        if is_cfg_test && let Some(end_idx) = find_inline_test_mod_end(lines, i) {
+        if lex.is_normal()
+            && is_cfg_test_attr_start(lines[i].trim_start())
+            && let Some((end_idx, end_col)) = find_inline_test_mod_end(lines, i)
+        {
+            // Advance lexical state over any trailing tokens after closing `}` on `end_idx`.
+            lex.advance_slice(&lines[end_idx][end_col..]);
             i = end_idx + 1;
             continue;
         }
+        lex.advance_slice(lines[i]);
         product += 1;
         i += 1;
     }
     product
 }
 
-/// If the `#[cfg(test)]` attribute at `start` attaches to an inline `mod <name> { ... }` block,
-/// returns the inclusive closing line index of that block. Returns `None` for standalone items
-/// (e.g. `thread_local!`) and external `mod tests;` declarations.
-fn find_inline_test_mod_end(lines: &[&str], start: usize) -> Option<usize> {
-    let mod_line = cfg_test_mod_decl_line(lines, start)?;
+fn is_cfg_test_attr_start(trimmed: &str) -> bool {
+    trimmed.starts_with("#[cfg(test)]") || trimmed.starts_with("#[cfg(all(test,")
+}
+
+/// If the `#[cfg(test)]` attribute at `start` attaches to an inline `mod <name> { ... }` block
+/// (either on the same line or on a subsequent line after attributes/comments), returns
+/// `(end_line_idx, byte_col_after_closing_brace)`. Returns `None` for standalone items and
+/// external `mod tests;` declarations.
+fn find_inline_test_mod_end(lines: &[&str], start: usize) -> Option<(usize, usize)> {
+    let (mod_line, mod_col) = locate_attached_mod(lines, start)?;
     let mut lex = RustLexState::default();
     let mut brace_depth: usize = 0;
     let mut saw_open = false;
 
     for (idx, line) in lines.iter().enumerate().skip(mod_line) {
-        let outcome = lex.scan_line(line, &mut brace_depth, &mut saw_open);
-        if outcome == ScanOutcome::ExternalMod {
-            return None;
-        }
-        if saw_open && brace_depth == 0 {
-            return Some(idx);
+        let start_col = if idx == mod_line { mod_col } else { 0 };
+        match lex.scan_mod_slice(line, start_col, &mut brace_depth, &mut saw_open) {
+            ScanOutcome::ExternalMod => return None,
+            ScanOutcome::ClosedAt(col) => return Some((idx, col)),
+            ScanOutcome::Continue => {}
         }
     }
-    saw_open.then_some(lines.len().saturating_sub(1))
+    saw_open.then(|| (lines.len().saturating_sub(1), lines[lines.len() - 1].len()))
 }
 
-fn cfg_test_mod_decl_line(lines: &[&str], start: usize) -> Option<usize> {
-    let mut j = start + 1;
-    let mut attr_depth = update_bracket_depth(0, lines[start].trim());
-    while j < lines.len() {
-        let trimmed = lines[j].trim();
+/// Walks past `#[cfg(test)]` and any intervening attributes, whitespace, or comments (on the same
+/// line or following lines) to locate the attached `mod` keyword, returning `(line_idx, byte_col)`.
+fn locate_attached_mod(lines: &[&str], start: usize) -> Option<(usize, usize)> {
+    let first_col = lines[start].len() - lines[start].trim_start().len();
+    let mut line_idx = start;
+    let mut col = first_col;
+    let mut attr_depth: usize = 0;
+    let mut block_comment: usize = 0;
+
+    while line_idx < lines.len() {
+        let line = lines[line_idx];
+        let b = line.as_bytes();
+        if col >= b.len() {
+            line_idx += 1;
+            col = 0;
+            continue;
+        }
+        if block_comment > 0 {
+            col = step_comment_only(b, col, &mut block_comment);
+            continue;
+        }
         if attr_depth > 0 {
-            attr_depth = update_bracket_depth(attr_depth, trimmed);
-            j += 1;
+            col = step_attr_brackets(b, col, &mut attr_depth);
             continue;
         }
-        if trimmed.is_empty() || trimmed.starts_with("//") {
-            j += 1;
+        if b[col].is_ascii_whitespace() {
+            col += 1;
             continue;
         }
-        if trimmed.starts_with("#[") {
-            attr_depth = update_bracket_depth(0, trimmed);
-            j += 1;
+        if b.get(col..col + 2) == Some(b"//") {
+            line_idx += 1;
+            col = 0;
             continue;
         }
-        let is_mod = trimmed.starts_with("mod ")
-            || trimmed.starts_with("pub mod ")
-            || trimmed.starts_with("pub(crate) mod ")
-            || trimmed.starts_with("pub(super) mod ")
-            || (trimmed.starts_with("pub(in ") && trimmed.contains(") mod "));
-        return is_mod.then_some(j);
+        if b.get(col..col + 2) == Some(b"/*") {
+            block_comment = 1;
+            col += 2;
+            continue;
+        }
+        if b.get(col..col + 2) == Some(b"#[") {
+            attr_depth = 1;
+            col += 2;
+            continue;
+        }
+        return is_mod_decl_prefix(&line[col..]).then_some((line_idx, col));
     }
     None
+}
+
+fn is_mod_decl_prefix(rest: &str) -> bool {
+    rest.starts_with("mod ")
+        || rest.starts_with("pub mod ")
+        || rest.starts_with("pub(crate) mod ")
+        || rest.starts_with("pub(super) mod ")
+        || (rest.starts_with("pub(in ") && rest.contains(") mod "))
+}
+
+fn step_comment_only(b: &[u8], col: usize, depth: &mut usize) -> usize {
+    if b.get(col..col + 2) == Some(b"/*") {
+        *depth += 1;
+        return col + 2;
+    }
+    if b.get(col..col + 2) == Some(b"*/") {
+        *depth -= 1;
+        return col + 2;
+    }
+    col + 1
+}
+
+fn step_attr_brackets(b: &[u8], col: usize, depth: &mut usize) -> usize {
+    match b[col] {
+        b'[' => *depth = depth.saturating_add(1),
+        b']' => *depth = depth.saturating_sub(1),
+        _ => {}
+    }
+    col + 1
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScanOutcome {
     Continue,
+    ClosedAt(usize),
     ExternalMod,
 }
 
@@ -131,7 +192,27 @@ struct RustLexState {
 }
 
 impl RustLexState {
-    fn step_active_mode(&mut self, b: &[u8], i: usize) -> Option<usize> {
+    const fn is_normal(&self) -> bool {
+        self.block_comment_depth == 0 && !self.in_string && self.raw_string_hashes.is_none()
+    }
+
+    /// Advances lexical state across a full line/slice without inspecting braces.
+    fn advance_slice(&mut self, slice: &str) {
+        let b = slice.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            if let Some(next_i) = self.step_non_code(b, i) {
+                i = next_i;
+                continue;
+            }
+            if b.get(i..i + 2) == Some(b"//") {
+                break;
+            }
+            i += 1;
+        }
+    }
+
+    fn step_non_code(&mut self, b: &[u8], i: usize) -> Option<usize> {
         if self.block_comment_depth > 0 {
             return Some(self.step_block_comment(b, i));
         }
@@ -140,6 +221,21 @@ impl RustLexState {
         }
         if self.in_string {
             return Some(self.step_string(b, i));
+        }
+        if b.get(i..i + 2) == Some(b"/*") {
+            self.block_comment_depth = 1;
+            return Some(i + 2);
+        }
+        if let Some((hashes, next_i)) = try_raw_string_start(b, i) {
+            self.raw_string_hashes = Some(hashes);
+            return Some(next_i);
+        }
+        if b[i] == b'"' {
+            self.in_string = true;
+            return Some(i + 1);
+        }
+        if b[i] == b'\'' {
+            return try_skip_char_literal(b, i);
         }
         None
     }
@@ -175,46 +271,26 @@ impl RustLexState {
         i + 1
     }
 
-    fn scan_line(
+    fn scan_mod_slice(
         &mut self,
         line: &str,
+        start_col: usize,
         brace_depth: &mut usize,
         saw_open: &mut bool,
     ) -> ScanOutcome {
         let b = line.as_bytes();
-        let mut i = 0;
+        let mut i = start_col;
         while i < b.len() {
-            if let Some(next_i) = self.step_active_mode(b, i) {
+            if let Some(next_i) = self.step_non_code(b, i) {
                 i = next_i;
                 continue;
             }
             if b.get(i..i + 2) == Some(b"//") {
                 break;
             }
-            if b.get(i..i + 2) == Some(b"/*") {
-                self.block_comment_depth = 1;
-                i += 2;
-                continue;
-            }
-            if let Some((hashes, next_i)) = try_raw_string_start(b, i) {
-                self.raw_string_hashes = Some(hashes);
-                i = next_i;
-                continue;
-            }
-            if b[i] == b'"' {
-                self.in_string = true;
-                i += 1;
-                continue;
-            }
-            if b[i] == b'\''
-                && let Some(next_i) = try_skip_char_literal(b, i)
-            {
-                i = next_i;
-                continue;
-            }
             match step_brace_byte(b[i], brace_depth, saw_open) {
                 BraceStep::ExternalMod => return ScanOutcome::ExternalMod,
-                BraceStep::Closed => return ScanOutcome::Continue,
+                BraceStep::Closed => return ScanOutcome::ClosedAt(i + 1),
                 BraceStep::Next => i += 1,
             }
         }
@@ -284,15 +360,4 @@ fn try_skip_char_literal(b: &[u8], i: usize) -> Option<usize> {
     let ch = rest.chars().next()?;
     let close_idx = i + 1 + ch.len_utf8();
     (b.get(close_idx) == Some(&b'\'')).then_some(close_idx + 1)
-}
-
-fn update_bracket_depth(mut depth: usize, line: &str) -> usize {
-    for ch in line.chars() {
-        match ch {
-            '[' => depth = depth.saturating_add(1),
-            ']' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    depth
 }

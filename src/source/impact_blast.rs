@@ -1,14 +1,16 @@
 //! Source/FS/read-only-L2 collectors for D923 `engram impact --blast`.
 //!
-//! Strictly read-only: never writes `cache.db`, never creates missing WAL sidecars, and
+//! Strictly read-only: opens `cache.db` via `mode=ro&immutable=1` when `-wal` is absent/empty
+//! (zero `-shm` touch), never creates missing sidecars, excludes target self-calls in SQL, and
 //! live-validates every cross-file caller against its cached blob and parser version.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use crate::contract::{ImpactCacheStatus, ImpactCaller, ImpactSymbol};
 use crate::core::impact_blast::{
-    RawCaller, RawSymbol, caller_query_names, rank_blast_callers, select_blast_symbols,
+    MAX_BLAST_CALLERS, RawCaller, RawSymbol, caller_query_names, rank_blast_callers,
+    select_blast_symbols,
 };
 use crate::source::cursors::verify_live_blob;
 use crate::source::git::hash_working_blob;
@@ -17,13 +19,12 @@ use crate::source::parser::PARSER_VERSION;
 use crate::source::paths::read_confined_file;
 use crate::source::{MAX_FILE_VALIDATIONS_PER_PAGE, SourceEngine};
 use crate::store::cache::{CacheOpenResult, CachedSymbolRow, WorktreeCache};
-use crate::store::has_missing_sidecars;
 
 /// Max symbols queried per target file for cross-file call sites.
 const MAX_CALLER_QUERY_SYMBOLS: usize = 16;
 /// Max declared symbols read per file from `cache.db` before filtering to public/top-level.
 const FILE_SYMBOLS_FETCH: usize = 64;
-/// Bounded call-site overfetch per queried symbol name.
+/// Bounded cross-file call-site cap per queried symbol name (fetched as `+ 1` to detect truncation).
 const CALLERS_PER_SYMBOL_FETCH: usize = 16;
 
 /// Root-confined repository sentinel flags passed into pure gate calculation.
@@ -51,7 +52,7 @@ pub struct CacheFileBlast {
 
 /// Shared per-request call-site query cache and live-validation state for cross-file callers.
 struct CallerValidator {
-    call_cache: BTreeMap<String, Option<Vec<CachedSymbolRow>>>,
+    call_cache: BTreeMap<(String, String), Option<Vec<CachedSymbolRow>>>,
     live_blobs: BTreeMap<String, Option<String>>,
     validated_files: usize,
 }
@@ -71,18 +72,22 @@ impl CallerValidator {
         }
     }
 
+    /// Fetches up to `CALLERS_PER_SYMBOL_FETCH + 1` cross-file call sites excluding `exclude_path`
+    /// in SQL so self-calls never consume the fetch quota.
     fn cached_sites(
         &mut self,
         cache: &WorktreeCache,
         sym_name: &str,
+        exclude_path: &str,
     ) -> Option<&[CachedSymbolRow]> {
-        if !self.call_cache.contains_key(sym_name) {
+        let key = (sym_name.to_owned(), exclude_path.to_owned());
+        if !self.call_cache.contains_key(&key) {
             let fetched = cache
-                .graph_call_sites(sym_name, CALLERS_PER_SYMBOL_FETCH)
+                .graph_call_sites_excluding(sym_name, exclude_path, CALLERS_PER_SYMBOL_FETCH + 1)
                 .ok();
-            self.call_cache.insert(sym_name.to_owned(), fetched);
+            self.call_cache.insert(key.clone(), fetched);
         }
-        self.call_cache.get(sym_name).and_then(|v| v.as_deref())
+        self.call_cache.get(&key).and_then(|v| v.as_deref())
     }
 
     /// True iff `site` matches the current parser version and the live working file's blob digest.
@@ -103,6 +108,12 @@ impl CallerValidator {
             .and_then(|b| b.as_deref())
             == Some(site.blob_id.as_str())
     }
+}
+
+struct CallerFetchOutcome {
+    raw_callers: Vec<RawCaller>,
+    degraded: bool,
+    capped: bool,
 }
 
 impl SourceEngine {
@@ -138,27 +149,17 @@ impl SourceEngine {
 
     /// Opens `cache.db` strictly read-only once and extracts symbols + live-validated cross-file
     /// callers for each target path under `deadline`. Never creates, rebuilds, or mutates
-    /// `cache.db` (nor creates missing WAL sidecars on writable directories).
+    /// `cache.db` (uses `mode=ro&immutable=1` when `-wal` is absent/empty).
     #[must_use]
     pub fn collect_cache_blast(
         &self,
         targets: &[(String, Option<&LiveFileBlastInfo>)],
         deadline: Instant,
     ) -> (Vec<CacheFileBlast>, bool) {
-        if self.cache_db_path.exists() && has_missing_sidecars(&self.cache_db_path) {
-            return (
-                targets
-                    .iter()
-                    .map(|_| empty_cache_blast(ImpactCacheStatus::Stale))
-                    .collect(),
-                true,
-            );
-        }
-        let opened = WorktreeCache::open_existing(
+        let opened = WorktreeCache::open_strict_read_only(
             &self.cache_db_path,
             &self.project_id,
             &self.root_id,
-            true,
         );
         let cache = match opened {
             Ok(CacheOpenResult::Ready(c)) => c,
@@ -187,9 +188,9 @@ impl SourceEngine {
         let mut incomplete = false;
 
         for (_, info) in targets {
-            let (entry, degraded) =
+            let (entry, item_incomplete) =
                 self.collect_one_file_blast(&cache, *info, &mut validator, deadline);
-            incomplete |= degraded;
+            incomplete |= item_incomplete;
             out.push(entry);
         }
         (out, incomplete)
@@ -227,10 +228,12 @@ impl SourceEngine {
             .collect();
         let symbols = select_blast_symbols(&raw_syms);
         let query_names = caller_query_names(&symbols, MAX_CALLER_QUERY_SYMBOLS);
-        let (raw_callers, degraded) =
+        let outcome =
             self.fetch_verified_callers(cache, &live.path_key, &query_names, validator, deadline);
-        let callers = rank_blast_callers(&live.path_key, raw_callers);
-        let cache_status = if degraded {
+        let distinct_verified = count_distinct_callers(&outcome.raw_callers);
+        let callers = rank_blast_callers(&live.path_key, outcome.raw_callers);
+        let truncated = outcome.degraded || outcome.capped || distinct_verified > MAX_BLAST_CALLERS;
+        let cache_status = if outcome.degraded {
             ImpactCacheStatus::Stale
         } else {
             ImpactCacheStatus::Fresh
@@ -241,7 +244,7 @@ impl SourceEngine {
                 symbols,
                 callers,
             },
-            degraded,
+            truncated,
         )
     }
 
@@ -252,48 +255,56 @@ impl SourceEngine {
         query_names: &[String],
         validator: &mut CallerValidator,
         deadline: Instant,
-    ) -> (Vec<RawCaller>, bool) {
+    ) -> CallerFetchOutcome {
         let mut raw_callers = Vec::new();
         let mut degraded = false;
+        let mut capped = false;
         for sym_name in query_names {
             if Instant::now() >= deadline {
-                return (raw_callers, true);
+                return CallerFetchOutcome {
+                    raw_callers,
+                    degraded: true,
+                    capped,
+                };
             }
             let sites = validator
-                .cached_sites(cache, sym_name)
+                .cached_sites(cache, sym_name, target_path_key)
                 .map(<[CachedSymbolRow]>::to_vec);
             let Some(sites) = sites else {
                 degraded = true;
                 continue;
             };
-            let (hit_deadline, had_stale) = self.append_verified_sites(
-                &sites,
-                target_path_key,
-                validator,
-                deadline,
-                &mut raw_callers,
-            );
+            if sites.len() > CALLERS_PER_SYMBOL_FETCH {
+                capped = true;
+            }
+            let bounded = &sites[..sites.len().min(CALLERS_PER_SYMBOL_FETCH)];
+            let (hit_deadline, had_stale) =
+                self.append_verified_sites(bounded, validator, deadline, &mut raw_callers);
             degraded |= had_stale || hit_deadline;
             if hit_deadline {
-                return (raw_callers, true);
+                return CallerFetchOutcome {
+                    raw_callers,
+                    degraded: true,
+                    capped,
+                };
             }
         }
-        (raw_callers, degraded)
+        CallerFetchOutcome {
+            raw_callers,
+            degraded,
+            capped,
+        }
     }
 
     fn append_verified_sites(
         &self,
         sites: &[CachedSymbolRow],
-        target_path_key: &str,
         validator: &mut CallerValidator,
         deadline: Instant,
         out: &mut Vec<RawCaller>,
     ) -> (bool, bool) {
         let mut had_stale = false;
         for site in sites {
-            if site.path_key == target_path_key {
-                continue;
-            }
             if Instant::now() >= deadline {
                 return (true, had_stale);
             }
@@ -310,6 +321,14 @@ impl SourceEngine {
         }
         (false, had_stale)
     }
+}
+
+fn count_distinct_callers(raw: &[RawCaller]) -> usize {
+    let mut seen = BTreeSet::new();
+    for c in raw {
+        seen.insert((c.path.as_str(), c.symbol.as_str(), c.line));
+    }
+    seen.len()
 }
 
 fn empty_cache_blast(status: ImpactCacheStatus) -> CacheFileBlast {

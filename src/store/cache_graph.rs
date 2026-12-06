@@ -37,6 +37,28 @@ impl WorktreeCache {
         graph_rows(&self.conn, sql, params![name, cap], decode_joined_call_row)
     }
 
+    /// Cross-file call-site rows whose called name equals `name` and whose file is NOT
+    /// `exclude_path`, ordered by `(path, line, rowid)` and bounded by `limit`.
+    /// Excluding self-calls in SQL ensures self-calls never consume the cross-file fetch quota.
+    pub fn graph_call_sites_excluding(
+        &self,
+        name: &str,
+        exclude_path: &str,
+        limit: usize,
+    ) -> Result<Vec<CachedSymbolRow>, DomainError> {
+        let sql = "SELECT cs.rowid, f.path_key, f.blob_id, f.parser_version, cs.name, cs.enclosing_symbol, cs.first_line, cs.last_line, cs.ordinal
+             FROM call_sites cs JOIN files f ON f.file_id = cs.file_id
+             WHERE cs.name = ?1 AND f.path_key != ?2
+             ORDER BY f.path_key ASC, cs.first_line ASC, cs.rowid ASC LIMIT ?3";
+        let cap = i64::try_from(limit).unwrap_or(i64::MAX);
+        graph_rows(
+            &self.conn,
+            sql,
+            params![name, exclude_path, cap],
+            decode_joined_call_row,
+        )
+    }
+
     /// Declaration rows named `name` under test paths, ordered by (path, line, rowid) and
     /// bounded (RT1 test-path symbols). The SQL filter is a superset; the source layer
     /// re-filters with its precise test-path rule.

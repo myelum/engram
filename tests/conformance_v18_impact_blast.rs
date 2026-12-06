@@ -150,8 +150,7 @@ fn snapshot_tree(dir: &Path) -> BTreeMap<PathBuf, (u64, SystemTime)> {
     snapshot_tree_mode(dir, true)
 }
 
-/// Strict snapshot including `-shm` mtimes (used under `chmod 0500/0400` read-only dirs).
-#[cfg(unix)]
+/// Strict snapshot including `-shm` mtimes (proves zero writes even on writable checkpointed DBs).
 fn snapshot_tree_strict(dir: &Path) -> BTreeMap<PathBuf, (u64, SystemTime)> {
     snapshot_tree_mode(dir, false)
 }
@@ -630,7 +629,8 @@ fn v18_impact_blast_zero_writes_with_cmdlog_on_and_sidecars_present_or_absent() 
     let (idx, code) = run_json(&root, &data, &["index", "--all"], None);
     assert_eq!(code, 0, "index failed: {idx}");
 
-    let data_before = snapshot_tree(&data);
+    // 1. Checkpointed writable dir: ZERO writes INCLUDING `-shm` mtimes under ENGRAM_CMDLOG=on!
+    let strict_before = snapshot_tree_strict(&data);
     let (resp_def, code_def) = run_json_with_cmdlog(
         &root,
         &data,
@@ -656,11 +656,24 @@ fn v18_impact_blast_zero_writes_with_cmdlog_on_and_sidecars_present_or_absent() 
         "on",
     );
     assert_eq!(code_req, 0, "resp_req={resp_req}");
+    // Parse-error invocation of `impact --blast` must also suppress ENGRAM_CMDLOG=on.
+    let (_bad, bad_code) = run_json_with_cmdlog(
+        &root,
+        &data,
+        &["impact", "--blast", "--bogus-flag"],
+        None,
+        "on",
+    );
+    assert_ne!(bad_code, 0);
     assert!(
         !data.join("logs").exists(),
-        "blast must suppress ENGRAM_CMDLOG=on"
+        "blast (including parse errors) must suppress ENGRAM_CMDLOG=on"
     );
-    assert_eq!(snapshot_tree(&data), data_before);
+    assert_eq!(
+        snapshot_tree_strict(&data),
+        strict_before,
+        "checkpointed writable DB must have zero mutations including -shm mtimes"
+    );
 
     #[cfg(unix)]
     assert_frozen_blast_zero_writes(&root, &data);
@@ -692,40 +705,74 @@ fn assert_frozen_blast_zero_writes(root: &Path, data: &Path) {
 }
 
 fn assert_missing_sidecars_not_recreated(root: &Path, data: &Path) {
+    // 1. Cleanly checkpointed DBs with both -wal and -shm absent: immutable=1 reads with zero files created.
     let cache_db = find_file_named(data, "cache.db").expect("cache.db");
+    let ledger_db = find_file_named(data, "engram.db").expect("engram.db");
     remove_db_sidecars(&cache_db);
-    let before_cache_absent = snapshot_tree(data);
-    let (resp_no_cache_sc, code_no_cache_sc) = run_json_with_cmdlog(
+    remove_db_sidecars(&ledger_db);
+    let before_absent = snapshot_tree_strict(data);
+    let (resp_imm, code_imm) = run_json_with_cmdlog(
         root,
         data,
         &["impact", "--blast", "src/core.rs"],
         None,
         "on",
     );
-    assert_eq!(code_no_cache_sc, 0, "resp={resp_no_cache_sc}");
-    assert_eq!(resp_no_cache_sc["data"]["items"][0]["cacheStatus"], "stale");
-    assert_eq!(resp_no_cache_sc["truncated"], true);
+    assert_eq!(code_imm, 0, "immutable read failed: {resp_imm}");
+    assert_eq!(resp_imm["data"]["items"][0]["cacheStatus"], "fresh");
     assert_eq!(
-        snapshot_tree(data),
-        before_cache_absent,
-        "blast recreated missing cache.db WAL sidecars or logs"
+        snapshot_tree_strict(data),
+        before_absent,
+        "blast recreated missing sidecars on cleanly checkpointed DB"
     );
 
-    let ledger_db = find_file_named(data, "engram.db").expect("engram.db");
-    remove_db_sidecars(&ledger_db);
-    let before_ledger_absent = snapshot_tree(data);
-    let (resp_no_ledger_sc, code_no_ledger_sc) = run_json_with_cmdlog(
+    // 2. Non-empty -wal with missing -shm on cache.db: degrades to stale without creating -shm.
+    let cache_wal = PathBuf::from(format!("{}-wal", cache_db.display()));
+    fs::write(&cache_wal, b"nonempty-wal-bytes").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&cache_wal, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let before_nonempty_cache = snapshot_tree_strict(data);
+    let (resp_nc, code_nc) = run_json_with_cmdlog(
         root,
         data,
         &["impact", "--blast", "src/core.rs"],
         None,
         "on",
     );
-    assert_ne!(code_no_ledger_sc, 0, "resp={resp_no_ledger_sc}");
+    assert_eq!(code_nc, 0, "resp={resp_nc}");
+    assert_eq!(resp_nc["data"]["items"][0]["cacheStatus"], "stale");
+    assert_eq!(resp_nc["truncated"], true);
     assert_eq!(
-        snapshot_tree(data),
-        before_ledger_absent,
-        "blast recreated missing engram.db WAL sidecars or logs"
+        snapshot_tree_strict(data),
+        before_nonempty_cache,
+        "blast created -shm for non-empty cache -wal"
+    );
+    fs::remove_file(&cache_wal).unwrap();
+
+    // 3. Non-empty -wal with missing -shm on engram.db: refuses without creating -shm.
+    let ledger_wal = PathBuf::from(format!("{}-wal", ledger_db.display()));
+    fs::write(&ledger_wal, b"nonempty-wal-bytes").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&ledger_wal, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let before_nonempty_ledger = snapshot_tree_strict(data);
+    let (resp_nl, code_nl) = run_json_with_cmdlog(
+        root,
+        data,
+        &["impact", "--blast", "src/core.rs"],
+        None,
+        "on",
+    );
+    assert_ne!(code_nl, 0, "resp={resp_nl}");
+    assert_eq!(
+        snapshot_tree_strict(data),
+        before_nonempty_ledger,
+        "blast created -shm for non-empty ledger -wal"
     );
 }
 
@@ -856,6 +903,65 @@ fn v18_impact_blast_cochange_utf8_spaces_rename_delete_and_shallow() {
     );
     assert_eq!(sh_code, 0, "sh_resp={sh_resp}");
     assert_eq!(sh_resp["ok"], true);
+}
+
+#[test]
+fn v18_impact_blast_self_calls_never_hide_cross_file_callers_and_overflow_marks_truncated() {
+    let (_tmp, root, data) = build_git_fixture();
+
+    // 1. Add 20 self-calls in src/core.rs (>16 fetch cap): cross-file callers MUST still appear
+    //    and coverage stays complete (`truncated == false`).
+    let mut self_heavy = String::from("pub fn compute_score(x: i32) -> i32 {\n    x + 1\n}\n");
+    for i in 0..20 {
+        self_heavy.push_str(&format!(
+            "fn self_call_{i}() -> i32 {{ compute_score({i}) }}\n"
+        ));
+    }
+    write_file(&root, "src/core.rs", &self_heavy);
+    let (idx, code) = run_json(&root, &data, &["index", "--all"], None);
+    assert_eq!(code, 0, "index failed: {idx}");
+
+    let (resp, code) = run_json(&root, &data, &["impact", "--blast", "src/core.rs"], None);
+    assert_eq!(code, 0, "resp={resp}");
+    assert_eq!(
+        resp["truncated"], false,
+        "self-calls must not cause truncation: {resp}"
+    );
+    let item = &resp["data"]["items"][0];
+    assert_eq!(item["cacheStatus"], "fresh");
+    let callers = item["callers"].as_array().unwrap();
+    assert!(
+        callers.iter().any(|c| c["path"] == "src/caller.rs"),
+        "src/caller.rs hidden by self-calls: {callers:?}"
+    );
+    assert!(
+        callers.iter().any(|c| c["path"] == "tests/core_test.rs"),
+        "tests/core_test.rs hidden by self-calls: {callers:?}"
+    );
+
+    // 2. Add 18 cross-file callers (>16 per-symbol fetch cap): MUST set `truncated == true`
+    //    and still surface cross-file callers.
+    for i in 0..18 {
+        write_file(
+            &root,
+            &format!("src/xcaller_{i:02}.rs"),
+            &format!("pub fn call_{i:02}() -> i32 {{ crate::core::compute_score({i}) }}\n"),
+        );
+    }
+    let (idx2, code2) = run_json(&root, &data, &["index", "--all"], None);
+    assert_eq!(code2, 0, "index 2 failed: {idx2}");
+    let (resp2, code2) = run_json(&root, &data, &["impact", "--blast", "src/core.rs"], None);
+    assert_eq!(code2, 0, "resp2={resp2}");
+    assert_eq!(
+        resp2["truncated"], true,
+        ">16 cross-file callers must mark truncated: {resp2}"
+    );
+    assert!(
+        !resp2["data"]["items"][0]["callers"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

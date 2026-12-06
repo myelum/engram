@@ -9,7 +9,7 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use uuid::Uuid;
 
 use crate::contract::{DomainError, ErrorCode};
-use crate::store::ledger::keep_sidecars;
+use crate::store::ledger::{keep_sidecars, open_strict_readonly_sqlite};
 use crate::store::ledger_init::sidecar_path;
 use crate::store::telemetry::{
     TELEMETRY_APPLICATION_ID, TELEMETRY_SCHEMA_SQL, TELEMETRY_SCHEMA_VERSION,
@@ -85,6 +85,7 @@ pub(super) fn stage_and_publish_telemetry_db(
 
     let prepared = build_staged_telemetry_db(&staged).and_then(|()| {
         remove_sidecars(&staged);
+        verify_staged_standalone(&staged)?;
         File::open(&staged)
             .and_then(|f| f.sync_all())
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed syncing staged telemetry.db"))
@@ -113,6 +114,11 @@ pub(super) fn stage_and_publish_telemetry_db(
     Ok(())
 }
 
+/// Initializes the unpublished private (`0600`) staged database and checkpoints its WAL into the
+/// main file. Intentionally omits `SidecarKeeper` on the temporary staging file so the writable
+/// close flushes cleanly into one standalone file before atomic `fs::rename`; `keep_sidecars`
+/// restores `-wal`/`-shm` on the published `telemetry.db` immediately after publish while still
+/// holding the exclusive lock (matching `store::ledger_init::stage_and_publish_genesis_db`).
 fn build_staged_telemetry_db(staged: &Path) -> Result<(), DomainError> {
     let mut conn = Connection::open_with_flags(
         staged,
@@ -136,7 +142,52 @@ fn build_staged_telemetry_db(staged: &Path) -> Result<(), DomainError> {
         })?;
     tx.commit()
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed committing telemetry init"))?;
-    let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    let (busy, log, checkpointed): (i64, i64, i64) = conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .map_err(|_| {
+            DomainError::new(
+                ErrorCode::IoError,
+                "failed checkpointing staged telemetry WAL",
+            )
+        })?;
+    if busy != 0 || log != checkpointed {
+        return Err(DomainError::new(
+            ErrorCode::Busy,
+            "staged telemetry WAL checkpoint was incomplete",
+        ));
+    }
+    Ok(())
+}
+
+/// Verifies the standalone staged file via `mode=ro&immutable=1` after removing staged sidecars,
+/// confirming `application_id`, `user_version`, and `elr_telemetry` exist in the main file before
+/// atomic publish via `fs::rename`.
+fn verify_staged_standalone(staged: &Path) -> Result<(), DomainError> {
+    let conn = open_strict_readonly_sqlite(staged).map_err(|_| {
+        DomainError::new(ErrorCode::IoError, "failed verifying staged telemetry.db")
+    })?;
+    let app_id: i32 = conn
+        .pragma_query_value(None, "application_id", |r| r.get(0))
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "staged telemetry app_id unreadable"))?;
+    let user_ver: i32 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "staged telemetry version unreadable"))?;
+    let has_table: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'elr_telemetry'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|_| DomainError::new(ErrorCode::Corrupt, "staged telemetry schema unreadable"))?;
+    if app_id != TELEMETRY_APPLICATION_ID || user_ver != TELEMETRY_SCHEMA_VERSION || has_table != 1
+    {
+        return Err(DomainError::new(
+            ErrorCode::Corrupt,
+            "staged telemetry.db failed standalone verification",
+        ));
+    }
     Ok(())
 }
 

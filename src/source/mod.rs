@@ -62,6 +62,7 @@ pub struct SourceEngine {
     pub(super) project_id: String,
     pub(super) root_id: String,
     pub(super) git: GitWorktreeInfo,
+    pub(super) strict_zero_write: bool,
     pub(super) warm_cache: std::cell::RefCell<Option<(bool, WorktreeCache)>>,
 }
 
@@ -82,8 +83,15 @@ impl SourceEngine {
             project_id,
             root_id,
             git,
+            strict_zero_write: false,
             warm_cache: std::cell::RefCell::new(None),
         })
+    }
+
+    /// Enables strict zero-write SQLite opens (`mode=ro&immutable=1` when `-wal` is absent/empty)
+    /// for all read-only `cache.db` opens on this engine (`impact --blast`).
+    pub fn set_strict_zero_write(&mut self, strict: bool) {
+        self.strict_zero_write = strict;
     }
 
     /// Returns the current worktree Git HEAD commit hash as lowercase hex, if available.

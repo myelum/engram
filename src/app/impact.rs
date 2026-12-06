@@ -24,13 +24,14 @@ impl AppDispatcher {
         clock: Arc<dyn Clock>,
     ) -> Result<Self, DomainError> {
         let ledger = LedgerStore::open_strict_read_only(paths.clone())?;
-        let source = SourceEngine::new(
+        let mut source = SourceEngine::new(
             paths.root_path.clone(),
             paths.cache_db.clone(),
             ledger.project_id().to_owned(),
             paths.root_id.clone(),
             ledger.root_fs_identity().to_owned(),
         )?;
+        source.set_strict_zero_write(true);
         Ok(Self {
             ledger: Some(ledger),
             source,

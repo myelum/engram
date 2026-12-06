@@ -1,12 +1,14 @@
 //! Bounded read-only `git log -z` co-change collector for D923 `engram impact --blast`.
 //!
 //! Sets `GIT_OPTIONAL_LOCKS=0`, enforces a 1 MiB byte cap and hard deadline through child exit
-//! via `try_wait`, and kills + reaps the subprocess on timeout or cap.
+//! via `try_wait`, kills + reaps on timeout or cap, and implements [`Drop`] so early errors never
+//! leak orphaned `git` processes.
 
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::contract::ImpactCoChange;
@@ -26,16 +28,29 @@ struct GitReadResult {
 
 /// In-flight bounded `git log` child process collecting co-changed files in parallel with SQLite reads.
 pub struct GitCoChangeHandle {
-    child: Child,
-    rx: Receiver<GitReadResult>,
+    child: Option<Child>,
+    rx: Option<Receiver<GitReadResult>>,
+    reader: Option<JoinHandle<()>>,
     wait_cap: Duration,
+}
+
+impl Drop for GitCoChangeHandle {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            kill_and_reap(&mut child);
+        }
+        let _ = self.rx.take();
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
 }
 
 impl GitCoChangeHandle {
     fn from_child(mut child: Child, max_bytes: u64, wait_cap: Duration) -> Option<Self> {
         let stdout = child.stdout.take()?;
         let (tx, rx) = mpsc::sync_channel(1);
-        std::thread::spawn(move || {
+        let reader = std::thread::spawn(move || {
             let mut buf = Vec::new();
             let io_error = stdout
                 .take(max_bytes.saturating_add(1))
@@ -52,8 +67,9 @@ impl GitCoChangeHandle {
             });
         });
         Some(Self {
-            child,
-            rx,
+            child: Some(child),
+            rx: Some(rx),
+            reader: Some(reader),
             wait_cap,
         })
     }
@@ -66,27 +82,30 @@ impl GitCoChangeHandle {
         target_paths: &[String],
         deadline: Instant,
     ) -> (BTreeMap<String, Vec<ImpactCoChange>>, bool) {
+        let (Some(mut child), Some(rx)) = (self.child.take(), self.rx.take()) else {
+            return (empty_co_changed(target_paths), true);
+        };
         let now = Instant::now();
         let wait_until = now + deadline.saturating_duration_since(now).min(self.wait_cap);
         let recv_wait = wait_until.saturating_duration_since(Instant::now());
 
-        let Ok(res) = self.rx.recv_timeout(recv_wait) else {
-            kill_and_reap(&mut self.child);
+        let Ok(res) = rx.recv_timeout(recv_wait) else {
+            kill_and_reap(&mut child);
             return (empty_co_changed(target_paths), true);
         };
 
         if res.capped {
-            kill_and_reap(&mut self.child);
+            kill_and_reap(&mut child);
             let complete_prefix = truncate_to_last_commit_boundary(&res.bytes);
             return (parse_co_changed(complete_prefix, target_paths), true);
         }
 
         if res.io_error {
-            kill_and_reap(&mut self.child);
+            kill_and_reap(&mut child);
             return (empty_co_changed(target_paths), true);
         }
 
-        match wait_child_until(&mut self.child, wait_until) {
+        match wait_child_until(&mut child, wait_until) {
             Some(status) if status.success() => (parse_co_changed(&res.bytes, target_paths), false),
             Some(_) | None => (empty_co_changed(target_paths), true),
         }
@@ -179,7 +198,7 @@ fn truncate_to_last_commit_boundary(bytes: &[u8]) -> &[u8] {
 #[allow(
     clippy::unwrap_used,
     clippy::expect_used,
-    reason = "unit tests for bounded subprocess timeouts and byte-cap truncation"
+    reason = "unit tests for bounded subprocess timeouts, drop cleanup, and byte-cap truncation"
 )]
 mod tests {
     use super::*;
@@ -256,6 +275,32 @@ mod tests {
         assert!(truncated);
         assert!(map["src/a.rs"].is_empty());
         assert!(t0.elapsed() < Duration::from_millis(500));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_live_handle_kills_and_reaps_child_promptly() {
+        let child = Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let handle = GitCoChangeHandle::from_child(child, 4096, Duration::from_secs(5)).unwrap();
+        let t0 = Instant::now();
+        drop(handle);
+        assert!(
+            t0.elapsed() < Duration::from_millis(500),
+            "dropping handle must kill and reap promptly"
+        );
+        // On Linux, a reaped process disappears from /proc/<pid> immediately.
+        #[cfg(target_os = "linux")]
+        assert!(
+            !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+            "child pid {pid} must be reaped, not alive or zombie"
+        );
     }
 
     #[cfg(unix)]

@@ -477,6 +477,40 @@ mod tests {
         let b_after = compute_line_budget("src/after.rs", &after_test_mod);
         assert_eq!(b_after.product_lines, 470);
         assert_eq!(b_after.status, LineBudgetStatus::Watch);
+
+        // #[cfg(test)] inside a /* ... */ block comment or r#"..."# raw string must NOT be skipped.
+        let in_comment_and_raw = concat!(
+            "/*\n",
+            "#[cfg(test)]\n",
+            "mod fake_commented {\n",
+            "    fn f() {}\n",
+            "}\n",
+            "*/\n",
+            "pub const DOC: &str = r#\"\n",
+            "#[cfg(test)]\n",
+            "mod fake_in_raw_str {\n",
+            "    fn g() {}\n",
+            "}\n",
+            "\"#;\n",
+            "pub fn real_fn() {}\n",
+        );
+        let b_lit = compute_line_budget("src/lit.rs", in_comment_and_raw);
+        assert_eq!(b_lit.product_lines, b_lit.total_lines);
+        assert_eq!(b_lit.product_lines, 13);
+
+        // Same-line `#[cfg(test)] mod tests { ... }` and `#[cfg(test)] pub mod tests { ... }`.
+        let same_line_tests = concat!(
+            "pub fn a() {}\n",
+            "#[cfg(test)] mod t1 {\n",
+            "    #[test] fn x() {}\n",
+            "}\n",
+            "pub fn b() {}\n",
+            "#[cfg(test)] #[allow(dead_code)] pub mod t2 { #[test] fn y() {} }\n",
+            "pub fn c() {}\n",
+        );
+        let b_same = compute_line_budget("src/same.rs", same_line_tests);
+        assert_eq!(b_same.total_lines, 7);
+        assert_eq!(b_same.product_lines, 3);
     }
 
     #[test]

@@ -43,7 +43,7 @@ pub fn run() -> ExitCode {
         }
         // Parsing first keeps bad global values an error for `engram admin` too.
         Err(err) if lists_admin && only_lacks_command(err.kind()) => {
-            if !argv_has_read_only(&argv) {
+            if !argv_suppresses_cmdlog(&argv) {
                 cmdlog::start("admin", &argv);
             }
             print_admin_help()
@@ -59,12 +59,22 @@ fn suppresses_cmdlog(cli: &Cli) -> bool {
     cli.read_only || matches!(&cli.command, Command::Impact(args) if args.blast)
 }
 
-/// True when `--read-only` was supplied before `--` on an unparsed or bare-admin command line.
-fn argv_has_read_only(argv: &[std::ffi::OsString]) -> bool {
-    argv.iter()
-        .skip(1)
-        .take_while(|arg| *arg != "--")
-        .any(|arg| *arg == "--read-only")
+/// True when raw args before `--` request `--read-only` or `impact --blast` so even CLI parse
+/// failures never create or append a command log.
+fn argv_suppresses_cmdlog(argv: &[std::ffi::OsString]) -> bool {
+    let mut saw_impact = false;
+    let mut saw_blast = false;
+    for arg in argv.iter().skip(1).take_while(|arg| *arg != "--") {
+        if *arg == "--read-only" {
+            return true;
+        }
+        if *arg == "impact" {
+            saw_impact = true;
+        } else if *arg == "--blast" {
+            saw_blast = true;
+        }
+    }
+    saw_impact && saw_blast
 }
 
 /// Parse failures that mean nothing is wrong except that no command was named.
@@ -93,7 +103,7 @@ fn report_parse_outcome(err: &clap::Error, argv: &[std::ffi::OsString]) -> ExitC
         let _ = err.print();
         return ExitCode::SUCCESS;
     }
-    if !argv_has_read_only(argv) {
+    if !argv_suppresses_cmdlog(argv) {
         cmdlog::start("cli_parse", argv);
     }
     cli_hints::emit_parse_error(
