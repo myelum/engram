@@ -131,10 +131,13 @@ def _is_valid_engram_v1_packet(packet: Any) -> bool:
     if not isinstance(packet, dict):
         return False
     version = packet.get("v")
-    if version != 1 or isinstance(version, bool) or packet.get("ok") is not True:
+    if type(version) is not int or version != 1 or packet.get("ok") is not True:
         return False
     data = packet.get("data")
-    return isinstance(data, dict) and isinstance(data.get("hot"), list)
+    if not isinstance(data, dict):
+        return False
+    hot = data.get("hot")
+    return isinstance(hot, list) and all(isinstance(item, dict) for item in hot)
 
 
 def git_dirty_context(root: str) -> tuple[list[str], int]:
@@ -205,7 +208,7 @@ def _record_warning(raw_boot: str, meta: dict[str, Any], warning: str) -> tuple[
 
 def _parse_validated_rerank(
     stdout: str, hot_total: int,
-) -> tuple[dict[str, Any] | None, dict[str, int] | None, str | None]:
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, str | None]:
     """Validate `decide rerank-engram` JSON under D911/D912 fail-closed rules."""
     if not stdout or not stdout.strip():
         return None, None, f"WARNING: decide rerank-engram returned empty stdout{FALLBACK_SUFFIX}"
@@ -237,7 +240,7 @@ def _parse_validated_rerank(
     if not _is_valid_engram_v1_packet(packet):
         msg = (
             "WARNING: decide rerank-engram returned an invalid packet envelope "
-            f"(expected v == 1, ok == true, data.hot list){FALLBACK_SUFFIX}"
+            f"(expected integer v == 1, ok == true, object-only data.hot list){FALLBACK_SUFFIX}"
         )
         return None, None, msg
 
@@ -247,7 +250,17 @@ def _parse_validated_rerank(
     if rerank_ms is None or hot_kept is None or hot_total_stat is None:
         return None, None, f"WARNING: decide rerank-engram returned non-numeric stats{FALLBACK_SUFFIX}"
 
-    return packet, {"rerank_ms": rerank_ms, "hot_kept": hot_kept, "hot_total": hot_total_stat}, None
+    backend = "offline_rust" if stats.get("offline") is True else str(stats.get("provider") or "openrouter")
+    model_raw = stats.get("model")
+    model = model_raw.strip() if isinstance(model_raw, str) and model_raw.strip() else None
+    parsed_meta: dict[str, Any] = {
+        "rerank_ms": rerank_ms,
+        "hot_kept": hot_kept,
+        "hot_total": hot_total_stat,
+        "backend": backend,
+        "model": model,
+    }
+    return packet, parsed_meta, None
 
 
 def maybe_rerank_boot(
@@ -352,6 +365,44 @@ def _try_auto_init(engram_bin: str, root: str) -> bool:
         return False
 
 
+def _emit_telemetry_async(
+    engram_bin: str,
+    root: str,
+    *,
+    kind: str,
+    backend: str,
+    model: str | None,
+    raw_tokens: int,
+    emitted_tokens: int,
+    latency_ms: int,
+) -> None:
+    """Emit best-effort non-blocking WAL telemetry without slowing down or failing the hook."""
+    if os.environ.get("ENGRAM_TELEMETRY_DISABLE") == "1":
+        return
+    if not _is_executable_file(pathlib.Path(engram_bin)):
+        return
+    cmd = [
+        engram_bin, "--root", root, "telemetry", "record",
+        "--kind", kind,
+        "--backend", backend[:64] or "unknown",
+        "--raw-tokens", str(max(0, raw_tokens)),
+        "--emitted-tokens", str(max(0, emitted_tokens)),
+        "--latency-ms", str(max(0, latency_ms)),
+    ]
+    if model:
+        cmd.extend(["--model", model[:128]])
+    try:
+        subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        pass
+
+
 def build_claude_hook_output(
     payload: dict[str, Any], *, engram_bin: str | None = None, decide_bin: str | None = None,
 ) -> dict[str, Any]:
@@ -400,6 +451,16 @@ def build_claude_hook_output(
     )
     boot_tokens = max(1, len(pruned_boot) // 4) if rr_meta["reranked"] else raw_tokens
     if rr_meta["reranked"]:
+        _emit_telemetry_async(
+            engram,
+            cwd,
+            kind="rerank",
+            backend=str(rr_meta.get("backend") or "openrouter"),
+            model=rr_meta.get("model"),
+            raw_tokens=raw_tokens,
+            emitted_tokens=boot_tokens,
+            latency_ms=int(rr_meta.get("rerank_ms") or 0),
+        )
         mode_note = (
             f"reranked via `decide rerank-engram`: {rr_meta['hot_kept']}/{rr_meta['hot_total']} hot "
             f"in {rr_meta['rerank_ms']}ms, ~{boot_tokens} tok down from ~{raw_tokens} tok"

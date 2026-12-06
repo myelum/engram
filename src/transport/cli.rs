@@ -26,6 +26,7 @@ use crate::transport::cli_ops::{
     write_stdout,
 };
 use crate::transport::cli_remember::{cmd_remember, cmd_unpin};
+use crate::transport::cli_telemetry::cmd_telemetry;
 use crate::transport::cli_ticket::{TicketCommand, TicketRead, cmd_ticket_read, cmd_ticket_write};
 use crate::transport::{cli_hints, cmdlog};
 
@@ -109,6 +110,7 @@ fn run_command(cli: Cli, via_admin: bool) -> ExitCode {
         } => reject_ro_or(cli.read_only, || {
             cmd_revoke(cli.root.as_deref(), &story, &expect_claim, confirm)
         }),
+        Command::Telemetry(args) => cmd_telemetry(cli.root.as_deref(), cli.read_only, args),
         Command::Mcp {
             allow_cache_refresh,
             allow_write,

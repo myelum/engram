@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::transport::cli_admin_ops::AdminCommand;
+use crate::transport::cli_telemetry::TelemetryArgs;
 use crate::transport::cli_ticket::TicketArgs;
 pub(super) use crate::transport::cli_values::{
     CliClaimState, CliHandoffSaveArgs, CliInspectKind, CliInspectView, CliLeaseMode, CliMemStatus,
@@ -579,4 +580,7 @@ pub(super) enum Command {
         #[arg(long)]
         confirm: bool,
     },
+    /// Record or summarize local ELR v2.0 WAL token-savings telemetry.
+    #[command(hide = true)]
+    Telemetry(TelemetryArgs),
 }

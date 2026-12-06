@@ -37,6 +37,7 @@ pub mod review_store;
 pub mod roots;
 pub mod settings_store;
 mod status_v16;
+pub mod telemetry;
 mod ticket_commit;
 
 use std::fs::{self, File, OpenOptions};

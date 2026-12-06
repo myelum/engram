@@ -7,7 +7,8 @@ engram error.
 | Adapter | Harness | What it does | Writes the ledger |
 | --- | --- | --- | --- |
 | `claude-code/engram-context.sh`, `pi/engram-context.ts` | Claude Code, Pi | boot block at session start (Pi also: whole handoff) | only with `ENGRAM_AUTO_INIT=on` |
-| `claude-code/engram-elr-context.py` | Claude Code | standalone portable ELR boot hook (optional `decide` reranking, zero-egress guards, verification rule) | only with `ENGRAM_AUTO_INIT=on` |
+| `claude-code/engram-elr-context.py` | Claude Code | standalone portable ELR boot hook (optional `decide` reranking, zero-egress guards, verification rule, best-effort WAL telemetry) | only with `ENGRAM_AUTO_INIT=on` |
+| `claude-code/engram-elr-v2.py` | Claude Code / CLI | portable ELR v2.0 `ci-triage` (`engram-lens ci-slice \| decide extract`) and spawn-time-only `spawn-route` (`decide route`) helpers | WAL `telemetry.db` only (best-effort) |
 | `claude-code/engram-handoff-start.sh` | Claude Code | whole latest handoff at session start | no |
 | `claude-code/engram-match.sh` | Claude Code | notes about the file just read or edited | no |
 | `claude-code/engram-hook.sh` | Claude Code | story leases; auto checkpoint at session end | yes |
@@ -114,6 +115,12 @@ Wire the standalone hook in `~/.claude/settings.json`:
 - Per-repo sentinel: create `.engram/no-egress` in a repository root (`mkdir -p .engram && touch .engram/no-egress`). Any session started inside that repository or its subdirectories skips `decide`.
 - Environment opt-outs: set `DECIDE_OFFLINE=1` or `ENGRAM_RERANK_DISABLE=1` in your shell or `~/.claude/settings.json` `env` block.
 - Fail-closed guarantee: if `decide` exits non-zero, times out, returns `ok != true`, sets `stats.fallback_used: true` or `stats.error`, or returns a malformed v1 envelope, the hook emits a warning and falls back to the unpruned local `engram boot` packet.
+
+**ELR v2.0 helpers & WAL token-savings telemetry (`adapters/claude-code/engram-elr-v2.py`):**
+
+- `python3 adapters/claude-code/engram-elr-v2.py ci-triage --schema failure.v1 < ci.log`: pipes through `engram-lens ci-slice --format ir | decide extract --schema failure.v1 --from-ci-slice --compact` (falling back cleanly if either optional binary is absent or offline).
+- `python3 adapters/claude-code/engram-elr-v2.py spawn-route --role api-builder --path src/lib.rs --brief "..."`: calls `decide route` strictly once at subagent/atom spawn (never mutating mid-session `tools[]`).
+- `engram telemetry summary [--kind rerank|ci_slice|extract|route] [--since-hours 24] [--recent 10]`: reads local token-savings metrics from `<project_dir>/telemetry.db` (set `ENGRAM_TELEMETRY_DISABLE=1` to opt out of helper recording).
 
 ## Pi
 

@@ -14,4 +14,5 @@ pub mod predicate;
 pub mod query;
 pub mod resume;
 pub mod task_brief;
+pub mod telemetry;
 pub mod tickets;

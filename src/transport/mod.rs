@@ -10,6 +10,7 @@ mod cli_init;
 mod cli_map;
 pub mod cli_ops;
 mod cli_remember;
+mod cli_telemetry;
 mod cli_ticket;
 mod cli_values;
 mod cmdlog;
