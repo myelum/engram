@@ -16,9 +16,11 @@ use crate::core::telemetry::{
     TelemetryEventInput, TelemetryKind, TelemetryRow, validate_telemetry_input,
 };
 use crate::store::ledger::SidecarKeeper;
-use crate::store::ledger_init::sidecar_path;
+use crate::store::telemetry_init::{
+    ensure_telemetry_db_initialized, is_incomplete_telemetry_conn, stage_and_publish_telemetry_db,
+};
 use crate::store::{
-    map_sqlite_read_err, map_sqlite_stmt_err, open_lock_file, open_private_file_create,
+    has_missing_sidecars, map_sqlite_read_err, map_sqlite_stmt_err, open_lock_file,
     verify_db_and_sidecars, verify_private_path,
 };
 
@@ -30,7 +32,7 @@ pub const TELEMETRY_SCHEMA_VERSION: i32 = 1;
 const TELEMETRY_DB_NAME: &str = "telemetry.db";
 const TELEMETRY_LOCK_NAME: &str = "telemetry.lock";
 
-const TELEMETRY_SCHEMA_SQL: &str = r#"
+pub(super) const TELEMETRY_SCHEMA_SQL: &str = r#"
 CREATE TABLE elr_telemetry (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     at INTEGER NOT NULL,
@@ -65,63 +67,76 @@ pub fn record_telemetry(
     let lock_path = project_dir.join(TELEMETRY_LOCK_NAME);
     ensure_telemetry_db_initialized(&db_path, &lock_path)?;
 
-    let lock = acquire_shared_lock(&lock_path, false)?;
-    verify_db_and_sidecars(&db_path)?;
+    let mut recovered = false;
+    loop {
+        let lock = acquire_shared_lock(&lock_path, false)?;
+        verify_db_and_sidecars(&db_path)?;
 
-    // Declared BEFORE `conn` and AFTER `lock`: `conn` closes first, then `SidecarKeeper`
-    // restores `-wal`/`-shm` while the lock is still held (`INV-3e66e624`).
-    let _sidecars = SidecarKeeper::new(&db_path);
-    let mut conn = Connection::open_with_flags(
-        &db_path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening telemetry.db"))?;
-    conn.busy_timeout(Duration::from_millis(250))
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting telemetry timeout"))?;
-    verify_telemetry_header(&conn)?;
-    configure_writable_wal(&conn)?;
+        // Declared BEFORE `conn` and AFTER `lock`: `conn` closes first, then `SidecarKeeper`
+        // restores `-wal`/`-shm` while the lock is still held (`INV-3e66e624`).
+        let _sidecars = SidecarKeeper::new(&db_path);
+        let mut conn = Connection::open_with_flags(
+            &db_path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening telemetry.db"))?;
+        conn.busy_timeout(Duration::from_millis(250)).map_err(|_| {
+            DomainError::new(ErrorCode::IoError, "failed setting telemetry timeout")
+        })?;
+        if !recovered && is_incomplete_telemetry_conn(&conn) {
+            drop(conn);
+            drop(_sidecars);
+            drop(lock);
+            stage_and_publish_telemetry_db(&db_path, &lock_path)?;
+            recovered = true;
+            continue;
+        }
+        verify_telemetry_header(&conn)?;
+        configure_writable_wal(&conn)?;
 
-    let raw_i64 = i64::try_from(input.raw_tokens)
-        .map_err(|_| DomainError::new(ErrorCode::InvalidInput, "raw_tokens out of range"))?;
-    let emitted_i64 = i64::try_from(input.emitted_tokens)
-        .map_err(|_| DomainError::new(ErrorCode::InvalidInput, "emitted_tokens out of range"))?;
-    let latency_i64 = i64::try_from(input.latency_ms)
-        .map_err(|_| DomainError::new(ErrorCode::InvalidInput, "latency_ms out of range"))?;
+        let raw_i64 = i64::try_from(input.raw_tokens)
+            .map_err(|_| DomainError::new(ErrorCode::InvalidInput, "raw_tokens out of range"))?;
+        let emitted_i64 = i64::try_from(input.emitted_tokens).map_err(|_| {
+            DomainError::new(ErrorCode::InvalidInput, "emitted_tokens out of range")
+        })?;
+        let latency_i64 = i64::try_from(input.latency_ms)
+            .map_err(|_| DomainError::new(ErrorCode::InvalidInput, "latency_ms out of range"))?;
 
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| map_sqlite_stmt_err(&e, "failed starting telemetry write transaction"))?;
-    tx.execute(
-        "INSERT INTO elr_telemetry (at, kind, backend, model, raw_tokens, emitted_tokens, latency_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![
-            now_secs,
-            input.kind.as_str(),
-            input.backend,
-            input.model,
-            raw_i64,
-            emitted_i64,
-            latency_i64,
-        ],
-    )
-    .map_err(|e| map_sqlite_stmt_err(&e, "failed inserting telemetry event"))?;
-    let id = tx.last_insert_rowid();
-    tx.commit()
-        .map_err(|e| map_sqlite_stmt_err(&e, "failed committing telemetry event"))?;
-    drop(conn);
-    drop(_sidecars);
-    drop(lock);
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| map_sqlite_stmt_err(&e, "failed starting telemetry write transaction"))?;
+        tx.execute(
+            "INSERT INTO elr_telemetry (at, kind, backend, model, raw_tokens, emitted_tokens, latency_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                now_secs,
+                input.kind.as_str(),
+                input.backend,
+                input.model,
+                raw_i64,
+                emitted_i64,
+                latency_i64,
+            ],
+        )
+        .map_err(|e| map_sqlite_stmt_err(&e, "failed inserting telemetry event"))?;
+        let id = tx.last_insert_rowid();
+        tx.commit()
+            .map_err(|e| map_sqlite_stmt_err(&e, "failed committing telemetry event"))?;
+        drop(conn);
+        drop(_sidecars);
+        drop(lock);
 
-    Ok(TelemetryRow {
-        id,
-        at: now_secs,
-        kind: input.kind,
-        backend: input.backend.clone(),
-        model: input.model.clone(),
-        raw_tokens: input.raw_tokens,
-        emitted_tokens: input.emitted_tokens,
-        latency_ms: input.latency_ms,
-    })
+        return Ok(TelemetryRow {
+            id,
+            at: now_secs,
+            kind: input.kind,
+            backend: input.backend.clone(),
+            model: input.model.clone(),
+            raw_tokens: input.raw_tokens,
+            emitted_tokens: input.emitted_tokens,
+            latency_ms: input.latency_ms,
+        });
+    }
 }
 
 /// Loads persisted telemetry rows using a read-only SQLite connection.
@@ -173,71 +188,6 @@ pub fn load_telemetry_rows(
     Ok(rows_out)
 }
 
-fn ensure_telemetry_db_initialized(db_path: &Path, lock_path: &Path) -> Result<(), DomainError> {
-    match fs::symlink_metadata(db_path) {
-        Ok(_) => return Ok(()),
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(_) => {
-            return Err(DomainError::new(
-                ErrorCode::IoError,
-                "failed checking telemetry.db existence",
-            ));
-        }
-    }
-
-    let lock = open_lock_file(lock_path, false)?;
-    lock.lock().map_err(|_| {
-        DomainError::new(
-            ErrorCode::Busy,
-            "telemetry lock held exclusively; retry shortly",
-        )
-    })?;
-
-    // Re-check under exclusive lock in case a concurrent process just initialized it.
-    match fs::symlink_metadata(db_path) {
-        Ok(_) => return Ok(()),
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(_) => {
-            return Err(DomainError::new(
-                ErrorCode::IoError,
-                "failed re-checking telemetry.db under lock",
-            ));
-        }
-    }
-
-    let _pre = open_private_file_create(db_path, true)?;
-    drop(_pre);
-
-    // Declared BEFORE `conn` so writable close restores `-wal`/`-shm` (`INV-3e66e624`).
-    let _sidecars = SidecarKeeper::new(db_path);
-    let mut conn = Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|_| DomainError::new(ErrorCode::IoError, "failed creating telemetry.db"))?;
-    conn.busy_timeout(Duration::from_millis(250))
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting telemetry timeout"))?;
-    configure_writable_wal(&conn)?;
-
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed starting telemetry init tx"))?;
-    tx.execute_batch(TELEMETRY_SCHEMA_SQL)
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed creating telemetry schema"))?;
-    tx.pragma_update(None, "application_id", TELEMETRY_APPLICATION_ID)
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting telemetry app_id"))?;
-    tx.pragma_update(None, "user_version", TELEMETRY_SCHEMA_VERSION)
-        .map_err(|_| {
-            DomainError::new(ErrorCode::IoError, "failed setting telemetry user_version")
-        })?;
-    tx.commit()
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed committing telemetry init"))?;
-    drop(conn);
-    drop(_sidecars);
-    drop(lock);
-    Ok(())
-}
-
 fn acquire_shared_lock(lock_path: &Path, read_only: bool) -> Result<File, DomainError> {
     let file = open_lock_file(lock_path, read_only)?;
     file.lock_shared()
@@ -245,7 +195,7 @@ fn acquire_shared_lock(lock_path: &Path, read_only: bool) -> Result<File, Domain
     Ok(file)
 }
 
-fn configure_writable_wal(conn: &Connection) -> Result<(), DomainError> {
+pub(super) fn configure_writable_wal(conn: &Connection) -> Result<(), DomainError> {
     conn.execute_batch(
         "PRAGMA foreign_keys = ON;\
          PRAGMA journal_mode = WAL;\
@@ -328,12 +278,6 @@ fn verify_telemetry_header(conn: &Connection) -> Result<(), DomainError> {
     Ok(())
 }
 
-fn has_missing_sidecars(db_path: &Path) -> bool {
-    ["-wal", "-shm"]
-        .iter()
-        .any(|suffix| !sidecar_path(db_path, suffix).exists())
-}
-
 fn decode_telemetry_row(
     r: &rusqlite::Row<'_>,
 ) -> rusqlite::Result<Result<TelemetryRow, DomainError>> {
@@ -375,7 +319,9 @@ fn decode_telemetry_row(
 )]
 mod tests {
     use super::*;
-    use crate::store::ensure_private_dir;
+    use crate::store::ledger_init::sidecar_path;
+    use crate::store::telemetry_init::remove_db_and_sidecars;
+    use crate::store::{ensure_private_dir, open_private_file_create};
 
     fn project_dir() -> (tempfile::TempDir, PathBuf) {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -502,5 +448,43 @@ mod tests {
                 .code,
             ErrorCode::Corrupt
         );
+    }
+
+    #[test]
+    fn recovers_from_empty_or_incomplete_telemetry_db_without_leaving_staged_files() {
+        let (_tmp, dir) = project_dir();
+        let db = telemetry_db_path(&dir);
+
+        // 1. Interrupted creation left a 0-byte telemetry.db.
+        drop(open_private_file_create(&db, true).unwrap());
+        assert_eq!(fs::metadata(&db).unwrap().len(), 0);
+        let r1 =
+            record_telemetry(&dir, &event(TelemetryKind::Rerank, 2000, 800, 90), 1000).unwrap();
+        assert_eq!(r1.id, 1);
+        assert_eq!(
+            load_telemetry_rows(&dir, None, None, true).unwrap().len(),
+            1
+        );
+
+        // 2. Interrupted init left a valid SQLite file with app_id=0, user_version=0, 0 tables.
+        remove_db_and_sidecars(&db);
+        drop(open_private_file_create(&db, true).unwrap());
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch("PRAGMA journal_mode = WAL;").unwrap();
+        }
+        let r2 =
+            record_telemetry(&dir, &event(TelemetryKind::Extract, 5000, 400, 50), 2000).unwrap();
+        assert_eq!(r2.id, 1);
+        assert_eq!(
+            load_telemetry_rows(&dir, None, None, true).unwrap().len(),
+            1
+        );
+
+        // Verify zero leftover `.telemetry-init-*` staged temp files.
+        for entry in fs::read_dir(&dir).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(!name.starts_with(".telemetry-init-"), "leftover {name}");
+        }
     }
 }

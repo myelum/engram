@@ -6,6 +6,7 @@ pub mod fields;
 pub mod json;
 mod operations;
 pub mod requests;
+mod requests_session;
 pub mod requests_v16;
 pub mod responses;
 mod responses_activity;

@@ -1,0 +1,278 @@
+//! Bounded read-only `git log -z` co-change collector for D923 `engram impact --blast`.
+//!
+//! Sets `GIT_OPTIONAL_LOCKS=0`, enforces a 1 MiB byte cap and hard deadline through child exit
+//! via `try_wait`, and kills + reaps the subprocess on timeout or cap.
+
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use crate::contract::ImpactCoChange;
+use crate::core::impact_blast::parse_co_changed;
+use crate::source::SourceEngine;
+
+/// Hard byte cap on `git log --name-only -z` stdout (1 MiB).
+const MAX_GIT_LOG_BYTES: u64 = 1_048_576;
+/// Hard ceiling on waiting for the bounded `git log` child process.
+const MAX_GIT_LOG_WAIT: Duration = Duration::from_millis(40);
+
+struct GitReadResult {
+    bytes: Vec<u8>,
+    capped: bool,
+    io_error: bool,
+}
+
+/// In-flight bounded `git log` child process collecting co-changed files in parallel with SQLite reads.
+pub struct GitCoChangeHandle {
+    child: Child,
+    rx: Receiver<GitReadResult>,
+    wait_cap: Duration,
+}
+
+impl GitCoChangeHandle {
+    fn from_child(mut child: Child, max_bytes: u64, wait_cap: Duration) -> Option<Self> {
+        let stdout = child.stdout.take()?;
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let io_error = stdout
+                .take(max_bytes.saturating_add(1))
+                .read_to_end(&mut buf)
+                .is_err();
+            let capped = (buf.len() as u64) > max_bytes;
+            if capped {
+                buf.truncate(usize::try_from(max_bytes).unwrap_or(usize::MAX));
+            }
+            let _ = tx.send(GitReadResult {
+                bytes: buf,
+                capped,
+                io_error,
+            });
+        });
+        Some(Self {
+            child,
+            rx,
+            wait_cap,
+        })
+    }
+
+    /// Collects bounded NUL-delimited `git log` stdout before `deadline`, enforcing the deadline
+    /// through child exit with `try_wait` and killing/reaping on timeout or byte cap.
+    /// Returns `(co_changed_map, truncated)`.
+    pub fn finish(
+        mut self,
+        target_paths: &[String],
+        deadline: Instant,
+    ) -> (BTreeMap<String, Vec<ImpactCoChange>>, bool) {
+        let now = Instant::now();
+        let wait_until = now + deadline.saturating_duration_since(now).min(self.wait_cap);
+        let recv_wait = wait_until.saturating_duration_since(Instant::now());
+
+        let Ok(res) = self.rx.recv_timeout(recv_wait) else {
+            kill_and_reap(&mut self.child);
+            return (empty_co_changed(target_paths), true);
+        };
+
+        if res.capped {
+            kill_and_reap(&mut self.child);
+            let complete_prefix = truncate_to_last_commit_boundary(&res.bytes);
+            return (parse_co_changed(complete_prefix, target_paths), true);
+        }
+
+        if res.io_error {
+            kill_and_reap(&mut self.child);
+            return (empty_co_changed(target_paths), true);
+        }
+
+        match wait_child_until(&mut self.child, wait_until) {
+            Some(status) if status.success() => (parse_co_changed(&res.bytes, target_paths), false),
+            Some(_) | None => (empty_co_changed(target_paths), true),
+        }
+    }
+}
+
+impl SourceEngine {
+    /// Spawns one bounded read-only `git log -n 200 --no-renames --full-diff --format=%x1e --name-only -z`
+    /// process covering all confined target paths. Returns `None` outside a git repo or on spawn failure.
+    #[must_use]
+    pub fn start_co_changed(&self, paths: &[String]) -> Option<GitCoChangeHandle> {
+        if self.git.git_dir.is_none() || paths.is_empty() {
+            return None;
+        }
+        let child = Command::new("git")
+            .arg("-C")
+            .arg(self.root.path())
+            .arg("--no-pager")
+            .args([
+                "log",
+                "-n",
+                "200",
+                "--no-renames",
+                "--full-diff",
+                "--format=%x1e",
+                "--name-only",
+                "-z",
+                "--",
+            ])
+            .args(paths)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        GitCoChangeHandle::from_child(child, MAX_GIT_LOG_BYTES, MAX_GIT_LOG_WAIT)
+    }
+}
+
+/// Returns an empty `coChanged` entry per requested target path.
+#[must_use]
+pub fn empty_co_changed(target_paths: &[String]) -> BTreeMap<String, Vec<ImpactCoChange>> {
+    target_paths
+        .iter()
+        .map(|p| (p.clone(), Vec::new()))
+        .collect()
+}
+
+fn kill_and_reap(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn wait_child_until(child: &mut Child, wait_until: Instant) -> Option<ExitStatus> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => {
+                let rem = wait_until.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    kill_and_reap(child);
+                    return None;
+                }
+                std::thread::sleep(rem.min(Duration::from_millis(1)));
+            }
+            Err(_) => {
+                kill_and_reap(child);
+                return None;
+            }
+        }
+    }
+}
+
+/// Drops the trailing partial commit block (starting at the last `\x1e\0` marker) when stdout
+/// was truncated by the 1 MiB cap, preserving every complete commit block before it.
+fn truncate_to_last_commit_boundary(bytes: &[u8]) -> &[u8] {
+    if bytes.len() < 2 {
+        return &[];
+    }
+    for i in (0..=bytes.len() - 2).rev() {
+        if bytes[i] == 0x1e && bytes[i + 1] == 0 {
+            return &bytes[..i];
+        }
+    }
+    &[]
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "unit tests for bounded subprocess timeouts and byte-cap truncation"
+)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn early_stdout_close_then_hang_is_killed_within_deadline_and_marked_truncated() {
+        let child = Command::new("sh")
+            .args([
+                "-c",
+                "printf '\\036\\0\\nsrc/a.rs\\0src/b.rs\\0'; exec 1>&-; sleep 10",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let handle = GitCoChangeHandle::from_child(child, 4096, Duration::from_millis(35)).unwrap();
+        let targets = vec!["src/a.rs".to_owned()];
+        let t0 = Instant::now();
+        let (map, truncated) = handle.finish(&targets, Instant::now() + Duration::from_secs(5));
+        let elapsed = t0.elapsed();
+        assert!(
+            truncated,
+            "hanging child after stdout EOF must be truncated"
+        );
+        assert!(map["src/a.rs"].is_empty());
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "must not block on hanging child (took {elapsed:?})"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn byte_cap_kills_child_marks_truncated_and_keeps_complete_commits() {
+        let child = Command::new("sh")
+            .args([
+                "-c",
+                "printf '\\036\\0\\nsrc/a.rs\\0src/b.rs\\0\\036\\0\\nsrc/a.rs\\0src/cccccccccccccccccccccccccccccccccccc.rs\\0'; sleep 10",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let handle = GitCoChangeHandle::from_child(child, 40, Duration::from_secs(2)).unwrap();
+        let targets = vec!["src/a.rs".to_owned()];
+        let t0 = Instant::now();
+        let (map, truncated) = handle.finish(&targets, Instant::now() + Duration::from_secs(5));
+        assert!(truncated, "exceeding byte cap must mark truncated");
+        assert!(
+            t0.elapsed() < Duration::from_millis(500),
+            "exceeding byte cap must kill child without waiting"
+        );
+        assert_eq!(map["src/a.rs"].len(), 1);
+        assert_eq!(map["src/a.rs"][0].path, "src/b.rs");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn silent_timeout_kills_child_and_marks_truncated() {
+        let child = Command::new("sh")
+            .args(["-c", "sleep 10"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let handle = GitCoChangeHandle::from_child(child, 4096, Duration::from_millis(30)).unwrap();
+        let targets = vec!["src/a.rs".to_owned()];
+        let t0 = Instant::now();
+        let (map, truncated) = handle.finish(&targets, Instant::now() + Duration::from_secs(5));
+        assert!(truncated);
+        assert!(map["src/a.rs"].is_empty());
+        assert!(t0.elapsed() < Duration::from_millis(500));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clean_nul_output_returns_not_truncated() {
+        let child = Command::new("sh")
+            .args(["-c", "printf '\\036\\0\\nsrc/a.rs\\0src/b.rs\\0'"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let handle = GitCoChangeHandle::from_child(child, 4096, Duration::from_secs(2)).unwrap();
+        let targets = vec!["src/a.rs".to_owned()];
+        let (map, truncated) = handle.finish(&targets, Instant::now() + Duration::from_secs(5));
+        assert!(!truncated);
+        assert_eq!(map["src/a.rs"].len(), 1);
+        assert_eq!(map["src/a.rs"][0].path, "src/b.rs");
+    }
+}

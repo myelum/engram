@@ -1,19 +1,44 @@
 //! Application dispatch for `impact` (v1.6 RT8 + v1.8 D923 `--blast` radar).
 
+use std::sync::Arc;
 use std::time::Instant;
 
-use crate::app::AppDispatcher;
 use crate::app::match_op::Probes;
+use crate::app::{AppDispatcher, Capabilities, Clock};
 use crate::contract::{DomainError, EffectiveBudget, ImpactArgs, ImpactData, ImpactItem};
 use crate::core::heat::floor_to_minute_secs;
 use crate::core::impact_blast::{
     GateContext, compute_gates, compute_line_budget, pack_impact_envelope, rank_blast_memories,
 };
-use crate::source::L2_SERVICE_DEADLINE;
 use crate::source::impact_blast::{LiveFileBlastInfo, empty_co_changed};
+use crate::source::{L2_SERVICE_DEADLINE, SourceEngine};
+use crate::store::ProjectPaths;
+use crate::store::ledger::LedgerStore;
 use crate::store::ledger_sets::StoredMemoryRev;
 
 impl AppDispatcher {
+    /// Strictly zero-write dispatcher open for `impact --blast`: opens `engram.db` read-only
+    /// without creating missing WAL sidecars and sets `Capabilities::read_only()`.
+    pub fn open_strict_read_only(
+        paths: ProjectPaths,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, DomainError> {
+        let ledger = LedgerStore::open_strict_read_only(paths.clone())?;
+        let source = SourceEngine::new(
+            paths.root_path.clone(),
+            paths.cache_db.clone(),
+            ledger.project_id().to_owned(),
+            paths.root_id.clone(),
+            ledger.root_fs_identity().to_owned(),
+        )?;
+        Ok(Self {
+            ledger: Some(ledger),
+            source,
+            paths,
+            caps: Capabilities::read_only(),
+            clock,
+        })
+    }
     /// Handles `impact`: fixed-template test commands (default, RT4b/RT8 exact parity) or
     /// full read-only pre-flight blast-radius & gate radar when `args.blast` is true (D923).
     pub(super) fn impact_op(
@@ -92,8 +117,7 @@ impl AppDispatcher {
                 commands: &item.commands,
                 line_budget: line_budget.as_ref(),
                 has_no_egress_sentinel: signals.has_no_egress_sentinel,
-                has_cargo_deny_toml: signals.has_cargo_deny_toml,
-                has_wincheck_script: signals.has_wincheck_script,
+                wincheck_script: signals.wincheck_script.as_deref(),
             });
             let mem_candidates = probes.matches(&stored_live, &item.path, as_of_secs);
             item.line_budget = line_budget;

@@ -28,7 +28,6 @@ DEFAULT_MAX_LINES = 250
 LENS_TIMEOUT_SECS = 10.0
 DECIDE_EXTRACT_TIMEOUT_SECS = 5.0
 DECIDE_ROUTE_TIMEOUT_SECS = 3.0
-MAX_WARNING_DETAIL_CHARS = 200
 MAX_PLAYBOOKS = 2
 
 
@@ -71,19 +70,51 @@ def find_decide_bin() -> str | None:
     return find_bin("decide", env_var="DECIDE_BIN")
 
 
-def has_no_egress_sentinel(cwd: str) -> bool:
-    """Return True if cwd or any ancestor up to the enclosing git root has `.engram/no-egress`."""
+def resolve_work_dir(cwd: str | None) -> pathlib.Path | None:
+    """Resolve and validate the target working directory; return None if invalid or inaccessible."""
     try:
-        current = pathlib.Path(cwd).expanduser().resolve()
+        raw = cwd if cwd is not None else os.getcwd()
+        if not raw or not raw.strip():
+            return None
+        resolved = pathlib.Path(raw).expanduser().resolve(strict=True)
+        if not resolved.is_dir():
+            return None
+        if not os.access(resolved, os.R_OK | os.X_OK):
+            return None
+        return resolved
     except OSError:
+        return None
+
+
+def _path_exists_fail_closed(path: pathlib.Path) -> bool:
+    """Return True if path exists OR cannot be inspected safely (e.g. PermissionError)."""
+    try:
+        os.lstat(path)
+        return True
+    except (FileNotFoundError, NotADirectoryError):
         return False
-    if not current.is_dir():
-        return False
-    for directory in (current, *current.parents):
-        if (directory / ".engram" / "no-egress").exists():
+    except OSError:
+        return True
+
+
+def has_no_egress_sentinel(cwd: str) -> bool:
+    """Return True if cwd or any ancestor up to the enclosing git root has `.engram/no-egress`.
+
+    Fails closed (returns True) when cwd or any sentinel path cannot be inspected.
+    """
+    resolved = resolve_work_dir(cwd)
+    if resolved is None:
+        return True
+    for directory in (resolved, *resolved.parents):
+        if _path_exists_fail_closed(directory / ".engram" / "no-egress"):
             return True
-        if (directory / ".git").exists():
+        try:
+            os.lstat(directory / ".git")
             break
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return True
     return False
 
 
@@ -100,13 +131,6 @@ def _estimate_tokens(text: str) -> int:
     if not text:
         return 0
     return max(1, len(text.encode("utf-8")) // 4)
-
-
-def _summarize_diagnostic(text: str) -> str:
-    collapsed = " ".join(text.split())
-    if len(collapsed) <= MAX_WARNING_DETAIL_CHARS:
-        return collapsed
-    return collapsed[:MAX_WARNING_DETAIL_CHARS] + "..."
 
 
 def record_wal_telemetry(
@@ -138,6 +162,7 @@ def record_wal_telemetry(
     try:
         subprocess.Popen(
             cmd,
+            cwd=root,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -170,7 +195,14 @@ def triage_ci_log(
     if schema not in VALID_EXTRACT_SCHEMAS:
         return {"ok": False, "error": f"unsupported extract schema: {schema}"}
 
-    work_dir = cwd or os.getcwd()
+    resolved_cwd = resolve_work_dir(cwd)
+    if resolved_cwd is None:
+        return {
+            "ok": False,
+            "error": "invalid or inaccessible working directory",
+            "offline": True,
+        }
+    work_dir = str(resolved_cwd)
     effective_offline = is_offline_required(work_dir, offline)
     lens = lens_bin if lens_bin is not None else find_lens_bin()
     decide = decide_bin if decide_bin is not None else find_decide_bin()
@@ -189,6 +221,7 @@ def triage_ci_log(
         try:
             lens_proc = subprocess.run(
                 lens_cmd,
+                cwd=work_dir,
                 input=raw_log,
                 capture_output=True,
                 text=True,
@@ -198,11 +231,20 @@ def triage_ci_log(
             if lens_proc.returncode == 0 and lens_proc.stdout.strip():
                 sliced_text = lens_proc.stdout
                 from_ci_slice = True
+            elif lens_proc.returncode != 0:
+                warnings.append(
+                    f"engram-lens ci-slice exited {lens_proc.returncode}; using bounded tail fallback"
+                )
             else:
-                detail = _summarize_diagnostic(lens_proc.stderr or f"exit {lens_proc.returncode}")
-                warnings.append(f"engram-lens ci-slice failed ({detail}); using bounded tail fallback")
+                warnings.append(
+                    "engram-lens ci-slice returned empty output; using bounded tail fallback"
+                )
+        except subprocess.TimeoutExpired:
+            warnings.append("engram-lens ci-slice timed out; using bounded tail fallback")
         except (OSError, subprocess.SubprocessError) as exc:
-            warnings.append(f"engram-lens ci-slice error ({_summarize_diagnostic(str(exc))}); using bounded tail fallback")
+            warnings.append(
+                f"engram-lens ci-slice error ({type(exc).__name__}); using bounded tail fallback"
+            )
     else:
         warnings.append("engram-lens binary not found; using bounded tail fallback")
 
@@ -248,15 +290,25 @@ def triage_ci_log(
     try:
         dec_proc = subprocess.run(
             decide_cmd,
+            cwd=work_dir,
             input=extract_input,
             capture_output=True,
             text=True,
             timeout=DECIDE_EXTRACT_TIMEOUT_SECS,
             check=False,
         )
+    except subprocess.TimeoutExpired:
+        warnings.append("decide extract timed out")
+        return {
+            "ok": True,
+            "fallback": "ci_slice_only" if sliced_text else "tail_only",
+            "offline": effective_offline,
+            "schema": "ir.v1" if sliced_text else schema,
+            "data": _safe_json_or_raw(extract_input),
+            "warnings": warnings,
+        }
     except (OSError, subprocess.SubprocessError) as exc:
-        detail = _summarize_diagnostic(str(exc))
-        warnings.append(f"decide extract failed ({detail})")
+        warnings.append(f"decide extract error ({type(exc).__name__})")
         return {
             "ok": True,
             "fallback": "ci_slice_only" if sliced_text else "tail_only",
@@ -268,8 +320,10 @@ def triage_ci_log(
 
     elapsed_ms = int((time.monotonic() - t0) * 1000)
     if dec_proc.returncode != 0 or not dec_proc.stdout.strip():
-        detail = _summarize_diagnostic(dec_proc.stderr or dec_proc.stdout or f"exit {dec_proc.returncode}")
-        warnings.append(f"decide extract exited {dec_proc.returncode} ({detail})")
+        if dec_proc.returncode != 0:
+            warnings.append(f"decide extract exited {dec_proc.returncode}")
+        else:
+            warnings.append("decide extract returned empty output")
         return {
             "ok": True,
             "fallback": "ci_slice_only" if sliced_text else "tail_only",
@@ -281,8 +335,8 @@ def triage_ci_log(
 
     try:
         parsed = json.loads(dec_proc.stdout)
-    except json.JSONDecodeError as exc:
-        warnings.append(f"decide extract emitted invalid JSON ({_summarize_diagnostic(str(exc))})")
+    except json.JSONDecodeError:
+        warnings.append("decide extract emitted invalid JSON")
         return {
             "ok": True,
             "fallback": "ci_slice_only" if sliced_text else "tail_only",
@@ -338,8 +392,10 @@ def route_spawn(
     engram_bin: str | None = None,
 ) -> dict[str, Any]:
     """Run spawn-time-only `decide route` (never mutates mid-session `tools[]` per D918)."""
-    effective_phase = os.environ.get("ENGRAM_ROUTE_PHASE", phase).strip().lower()
-    if effective_phase != "spawn":
+    explicit_phase = (phase or "").strip().lower()
+    env_phase_raw = os.environ.get("ENGRAM_ROUTE_PHASE")
+    env_phase = env_phase_raw.strip().lower() if env_phase_raw is not None else None
+    if explicit_phase != "spawn" or (env_phase is not None and env_phase != "spawn"):
         return {
             "ok": False,
             "error": "decide route is strictly spawn-time only (D918); mid-session tools[] mutation is forbidden",
@@ -347,7 +403,16 @@ def route_spawn(
             "mutates_tools": False,
         }
 
-    work_dir = cwd or os.getcwd()
+    resolved_cwd = resolve_work_dir(cwd)
+    if resolved_cwd is None:
+        return {
+            "ok": False,
+            "error": "invalid or inaccessible working directory",
+            "spawn_only": True,
+            "mutates_tools": False,
+            "offline": True,
+        }
+    work_dir = str(resolved_cwd)
     effective_offline = is_offline_required(work_dir, offline)
     decide = decide_bin if decide_bin is not None else find_decide_bin()
     engram = engram_bin if engram_bin is not None else find_engram_bin()
@@ -385,12 +450,26 @@ def route_spawn(
     try:
         proc = subprocess.run(
             cmd,
+            cwd=work_dir,
             input=brief,
             capture_output=True,
             text=True,
             timeout=DECIDE_ROUTE_TIMEOUT_SECS,
             check=False,
         )
+    except subprocess.TimeoutExpired:
+        return {
+            "ok": True,
+            "schema": "route.v1",
+            "spawn_only": True,
+            "mutates_tools": False,
+            "offline": effective_offline,
+            "fallback": True,
+            "selected_playbooks": [],
+            "recommended_tier": fallback_tier,
+            "risk_flags": [],
+            "warning": "decide route timed out",
+        }
     except (OSError, subprocess.SubprocessError) as exc:
         return {
             "ok": True,
@@ -402,12 +481,16 @@ def route_spawn(
             "selected_playbooks": [],
             "recommended_tier": fallback_tier,
             "risk_flags": [],
-            "warning": f"decide route failed ({_summarize_diagnostic(str(exc))})",
+            "warning": f"decide route error ({type(exc).__name__})",
         }
 
     elapsed_ms = int((time.monotonic() - t0) * 1000)
     if proc.returncode != 0 or not proc.stdout.strip():
-        detail = _summarize_diagnostic(proc.stderr or proc.stdout or f"exit {proc.returncode}")
+        warning = (
+            f"decide route exited {proc.returncode}"
+            if proc.returncode != 0
+            else "decide route returned empty output"
+        )
         return {
             "ok": True,
             "schema": "route.v1",
@@ -418,12 +501,12 @@ def route_spawn(
             "selected_playbooks": [],
             "recommended_tier": fallback_tier,
             "risk_flags": [],
-            "warning": f"decide route exited {proc.returncode} ({detail})",
+            "warning": warning,
         }
 
     try:
         parsed = json.loads(proc.stdout)
-    except json.JSONDecodeError as exc:
+    except json.JSONDecodeError:
         return {
             "ok": True,
             "schema": "route.v1",
@@ -434,7 +517,7 @@ def route_spawn(
             "selected_playbooks": [],
             "recommended_tier": fallback_tier,
             "risk_flags": [],
-            "warning": f"decide route emitted invalid JSON ({_summarize_diagnostic(str(exc))})",
+            "warning": "decide route emitted invalid JSON",
         }
 
     if not _is_valid_route_payload(parsed):
@@ -508,7 +591,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 raw_log = pathlib.Path(args.input_file).read_text(encoding="utf-8", errors="replace")
             except OSError as exc:
-                print(json.dumps({"ok": False, "error": _summarize_diagnostic(str(exc))}))
+                print(json.dumps({"ok": False, "error": f"failed reading input file ({type(exc).__name__})"}))
                 return 2
         else:
             raw_log = sys.stdin.read()

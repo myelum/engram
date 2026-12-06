@@ -1,6 +1,7 @@
 //! L2 source verification engine: verified `recall`, `outline`, `index`, and live evidence checks.
 
 pub mod anchor;
+mod cache_session;
 pub mod commits;
 mod cursors;
 pub mod dirty;
@@ -11,6 +12,7 @@ pub mod git;
 mod graph;
 pub mod impact;
 pub mod impact_blast;
+mod impact_git;
 mod indexing;
 pub mod parser;
 pub mod paths;
@@ -30,10 +32,10 @@ use crate::contract::{
     EvidenceRef, OutlineArgs, SkippedCounts, TrackedFileRef, validate_limit_with_default,
     validate_relative_path,
 };
+use crate::source::cache_session::{count_text_lines, map_evidence_skip_reason};
 use crate::source::cursors::{
     empty_partial_recall, read_live_with_retry, validate_blob_cursor, verify_live_blob,
 };
-use crate::source::discovery::{PublishFileInput, RefreshOutcome, publish_verified_read};
 use crate::source::git::{GitWorktreeInfo, hash_working_blob, inspect_git_worktree};
 use crate::source::parser::PARSER_VERSION;
 use crate::source::paths::{
@@ -60,7 +62,7 @@ pub struct SourceEngine {
     pub(super) project_id: String,
     pub(super) root_id: String,
     pub(super) git: GitWorktreeInfo,
-    warm_cache: std::cell::RefCell<Option<(bool, WorktreeCache)>>,
+    pub(super) warm_cache: std::cell::RefCell<Option<(bool, WorktreeCache)>>,
 }
 
 impl SourceEngine {
@@ -354,201 +356,5 @@ impl SourceEngine {
                 span_hash: None,
             })
             .collect())
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "checks or publishes warm cache connection with pre-IO file_gen and single-tx read"
-    )]
-    fn try_cache_file_symbols(
-        &self,
-        read: &VerifiedFileRead,
-        live_blob: &str,
-        lang: SourceLanguage,
-        include_calls: bool,
-        can_publish: bool,
-        pre_io_gen: Option<u64>,
-        now_secs: i64,
-        skipped: &mut SkippedCounts,
-    ) -> Result<Option<Vec<CachedSymbolRow>>, DomainError> {
-        let mut cache = match self.checkout_cache(can_publish)? {
-            CacheOpenResult::Ready(c) => c,
-            CacheOpenResult::Busy => {
-                skipped.busy += 1;
-                return Ok(None);
-            }
-            CacheOpenResult::NeedsRebuild | CacheOpenResult::Unreadable(_) => return Ok(None),
-        };
-        if let Ok(Some(rows)) = cache.list_verified_file_symbols(
-            &read.path_key,
-            live_blob,
-            PARSER_VERSION,
-            include_calls,
-        ) {
-            self.return_cache(can_publish, cache);
-            return Ok(Some(rows));
-        }
-        if !can_publish {
-            self.return_cache(false, cache);
-            return Ok(None);
-        }
-        let published = matches!(
-            publish_verified_read(
-                PublishFileInput {
-                    read,
-                    blob_id: live_blob,
-                    lang,
-                    index_oid: None,
-                    expected_file_gen: pre_io_gen,
-                    now_secs,
-                },
-                &mut cache,
-                skipped,
-            ),
-            Ok(RefreshOutcome::Published(_) | RefreshOutcome::Unchanged)
-        );
-        let res = if published {
-            cache
-                .list_verified_file_symbols(
-                    &read.path_key,
-                    live_blob,
-                    PARSER_VERSION,
-                    include_calls,
-                )
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
-        self.return_cache(true, cache);
-        Ok(res)
-    }
-
-    /// Opens the cache in the request's mode (writable also creates or rebuilds it) and keeps the
-    /// handle warm. Call it before an interactive clock starts: an open is not service time. A
-    /// failure is left for the request's own open to report.
-    pub(super) fn prepare_cache(&self, can_publish: bool) {
-        if let Ok(CacheOpenResult::Ready(cache)) = self.checkout_cache(can_publish) {
-            self.return_cache(can_publish, cache);
-        }
-    }
-
-    pub(super) fn drop_warm_cache(&self) {
-        let _ = self.warm_cache.borrow_mut().take();
-    }
-
-    fn checkout_cache(&self, writable: bool) -> Result<CacheOpenResult, DomainError> {
-        if let Some((was_writable, cache)) = self.warm_cache.borrow_mut().take()
-            && (!writable || was_writable)
-            && self.cache_db_path.exists()
-            && cache.read_meta().is_ok()
-        {
-            return Ok(CacheOpenResult::Ready(cache));
-        }
-        self.open_cache_for_recall(writable)
-    }
-
-    fn return_cache(&self, writable: bool, cache: WorktreeCache) {
-        *self.warm_cache.borrow_mut() = Some((writable, cache));
-    }
-
-    pub(super) fn rebuild_corrupt_writable_cache(&self) -> Result<WorktreeCache, DomainError> {
-        match WorktreeCache::rebuild_if_corrupt_quiesced(
-            &self.cache_db_path,
-            &self.project_id,
-            &self.root_id,
-        )? {
-            CacheOpenResult::Ready(c) => Ok(c),
-            CacheOpenResult::Busy | CacheOpenResult::NeedsRebuild => Err(DomainError::new(
-                ErrorCode::Busy,
-                "worktree cache is busy; retry index shortly",
-            )),
-            CacheOpenResult::Unreadable(err) => Err(err),
-        }
-    }
-
-    pub(super) fn open_writable_cache(&self) -> Result<WorktreeCache, DomainError> {
-        match WorktreeCache::open_existing(
-            &self.cache_db_path,
-            &self.project_id,
-            &self.root_id,
-            false,
-        )? {
-            CacheOpenResult::Ready(c) => Ok(c),
-            CacheOpenResult::Unreadable(err) => Err(err),
-            CacheOpenResult::Busy => Err(DomainError::new(
-                ErrorCode::Busy,
-                "worktree cache is busy with another operation",
-            )),
-            CacheOpenResult::NeedsRebuild => match WorktreeCache::open_or_rebuild_quiesced(
-                &self.cache_db_path,
-                &self.project_id,
-                &self.root_id,
-            )? {
-                CacheOpenResult::Ready(c) => Ok(c),
-                CacheOpenResult::Unreadable(err) => Err(err),
-                CacheOpenResult::Busy | CacheOpenResult::NeedsRebuild => Err(DomainError::new(
-                    ErrorCode::Busy,
-                    "worktree cache is busy; retry index shortly",
-                )),
-            },
-        }
-    }
-
-    pub(super) fn open_cache_for_recall(
-        &self,
-        allow_cache_refresh: bool,
-    ) -> Result<CacheOpenResult, DomainError> {
-        self.drop_warm_cache();
-        match WorktreeCache::open_existing(
-            &self.cache_db_path,
-            &self.project_id,
-            &self.root_id,
-            !allow_cache_refresh,
-        )? {
-            CacheOpenResult::NeedsRebuild if allow_cache_refresh => {
-                WorktreeCache::open_or_rebuild_quiesced(
-                    &self.cache_db_path,
-                    &self.project_id,
-                    &self.root_id,
-                )
-            }
-            other => Ok(other),
-        }
-    }
-}
-
-fn count_text_lines(bytes: &[u8]) -> usize {
-    if bytes.is_empty() {
-        return 0;
-    }
-    let newlines = bytes.iter().filter(|&&b| b == b'\n').count();
-    if bytes.last() == Some(&b'\n') {
-        newlines
-    } else {
-        newlines.saturating_add(1)
-    }
-}
-
-fn map_evidence_skip_reason(reason: FileSkipReason) -> DomainError {
-    match reason {
-        FileSkipReason::Missing => DomainError::new(ErrorCode::NotFound, "evidence file not found"),
-        FileSkipReason::TooLarge => {
-            DomainError::new(ErrorCode::InvalidInput, "evidence file exceeds 1 MiB limit")
-        }
-        FileSkipReason::NonUtf8 => {
-            DomainError::new(ErrorCode::InvalidInput, "evidence file must be valid UTF-8")
-        }
-        FileSkipReason::Denied => DomainError::new(
-            ErrorCode::PermissionDenied,
-            "evidence path is denied by root confinement or ignore policy",
-        ),
-        FileSkipReason::Raced => DomainError::new(
-            ErrorCode::Busy,
-            "evidence file changed during verification; retry",
-        ),
-        FileSkipReason::Secret | FileSkipReason::ParseError | FileSkipReason::Unsupported => {
-            DomainError::new(ErrorCode::InvalidInput, "evidence file cannot be verified")
-        }
     }
 }

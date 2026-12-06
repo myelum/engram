@@ -170,36 +170,56 @@ pub fn rank_blast_callers(target_path: &str, raw: Vec<RawCaller>) -> Vec<ImpactC
     primary
 }
 
-/// Parses `\x1e`-delimited `git log --format=%x1e --name-only` stdout into top-5 historically
-/// coupled files per target path, ignoring bulk mega-commits (`> 200` files).
+/// Parses NUL-delimited (`-z`) `\x1e`-separated `git log --format=%x1e --name-only -z` bytes into
+/// top-5 historically coupled files per target path, ignoring bulk mega-commits (`> 200` files).
+///
+/// Parses raw filename bytes without trimming so leading/trailing spaces and non-ASCII UTF-8
+/// paths match verbatim, explicitly rejects non-UTF-8 names, and ignores any non-NUL-terminated
+/// trailing fragment (e.g. if stdout hit a byte cap mid-path).
 #[must_use]
 pub fn parse_co_changed(
-    git_log_stdout: &str,
+    git_log_stdout: &[u8],
     target_paths: &[String],
 ) -> BTreeMap<String, Vec<ImpactCoChange>> {
     let target_set: BTreeSet<&str> = target_paths.iter().map(String::as_str).collect();
     let mut counts: BTreeMap<&str, BTreeMap<String, u32>> = BTreeMap::new();
 
-    for block in git_log_stdout.split('\x1e') {
-        let mut commit_files: BTreeSet<&str> = BTreeSet::new();
-        for raw_line in block.lines() {
-            let path = raw_line.trim();
-            if path.is_empty() {
-                continue;
-            }
-            if validate_relative_path(path, "coChanged").is_ok() && detect_secret(path).is_none() {
-                commit_files.insert(path);
-            }
-        }
-        if commit_files.len() < 2 || commit_files.len() > MAX_COCHANGE_COMMIT_FILES {
+    // Only parse NUL-terminated tokens; drop any partial trailing slice after the final NUL.
+    let mut tokens = git_log_stdout.split(|&b| b == 0);
+    let _ = tokens.next_back();
+
+    let mut in_commit = false;
+    let mut first_file_in_commit = false;
+    let mut commit_files: BTreeSet<&str> = BTreeSet::new();
+
+    for token in tokens {
+        if token == b"\x1e" {
+            flush_commit(&mut commit_files, &target_set, &mut counts);
+            in_commit = true;
+            first_file_in_commit = true;
             continue;
         }
-        for target in &target_set {
-            if commit_files.contains(target) {
-                record_commit_siblings(counts.entry(target).or_default(), target, &commit_files);
-            }
+        if !in_commit {
+            continue;
+        }
+        // `git log --format=%x1e --name-only -z` emits one leading `\n` before the first path.
+        let raw_path = if first_file_in_commit {
+            first_file_in_commit = false;
+            token.strip_prefix(b"\n").unwrap_or(token)
+        } else {
+            token
+        };
+        if raw_path.is_empty() {
+            continue;
+        }
+        let Ok(path) = std::str::from_utf8(raw_path) else {
+            continue;
+        };
+        if validate_relative_path(path, "coChanged").is_ok() && detect_secret(path).is_none() {
+            commit_files.insert(path);
         }
     }
+    flush_commit(&mut commit_files, &target_set, &mut counts);
 
     let mut out = BTreeMap::new();
     for target in target_paths {
@@ -228,6 +248,21 @@ pub fn parse_co_changed(
         out.insert(target.clone(), items);
     }
     out
+}
+
+fn flush_commit<'a>(
+    files: &mut BTreeSet<&str>,
+    target_set: &BTreeSet<&'a str>,
+    counts: &mut BTreeMap<&'a str, BTreeMap<String, u32>>,
+) {
+    if (2..=MAX_COCHANGE_COMMIT_FILES).contains(&files.len()) {
+        for &target in target_set {
+            if files.contains(target) {
+                record_commit_siblings(counts.entry(target).or_default(), target, files);
+            }
+        }
+    }
+    files.clear();
 }
 
 fn record_commit_siblings(
@@ -420,24 +455,61 @@ mod tests {
         assert_eq!(b_seam.product_lines, 102);
         assert_eq!(b_seam.total_lines, 158);
         assert_eq!(b_seam.status, LineBudgetStatus::Ok);
+
+        // Large inline #[cfg(test)] module must NOT trigger a false WATCH or SPLIT_REQUIRED.
+        let big_tests = format!(
+            "{}#[cfg(test)]\nmod tests {{\n{}}}\n",
+            "pub fn p() {}\n".repeat(300),
+            "    #[test] fn t() {}\n".repeat(400),
+        );
+        let b_big_tests = compute_line_budget("src/big_tests.rs", &big_tests);
+        assert_eq!(b_big_tests.product_lines, 300);
+        assert_eq!(b_big_tests.total_lines, 703);
+        assert_eq!(b_big_tests.status, LineBudgetStatus::Ok);
+
+        // Product code AFTER an inline #[cfg(test)] module (with tricky braces in strings/comments)
+        // MUST still be counted in product_lines.
+        let after_test_mod = format!(
+            "{}#[cfg(test)]\nmod tests {{\n    const S: &str = \"}}}}\";\n    const R: &str = r#\"}}}}\"#;\n    const C: char = '}}';\n    /* nested /* }} */ }} */\n    // }}\n}}\n{}",
+            "pub fn before() {}\n".repeat(250),
+            "pub fn after() {}\n".repeat(220),
+        );
+        let b_after = compute_line_budget("src/after.rs", &after_test_mod);
+        assert_eq!(b_after.product_lines, 470);
+        assert_eq!(b_after.status, LineBudgetStatus::Watch);
     }
 
     #[test]
-    fn parse_co_changed_skips_mega_commits_and_ranks_tests() {
-        let log = "\x1esrc/a.rs\ntests/a_test.rs\nsrc/b.rs\n\x1esrc/a.rs\ntests/a_test.rs\n";
+    fn parse_co_changed_skips_mega_commits_and_handles_nul_utf8_and_spaces() {
+        let mut log = Vec::new();
+        log.extend_from_slice(b"\x1e\0\nsrc/a.rs\0tests/a_test.rs\0src/b.rs\0");
+        log.extend_from_slice(b"\x1e\0\nsrc/a.rs\0tests/a_test.rs\0");
+        // Non-ASCII UTF-8, leading/trailing spaces, invalid UTF-8 rejected, partial tail ignored.
+        log.extend_from_slice(
+            b"\x1e\0\nsrc/a.rs\0src/caf\xc3\xa9.rs\0src/ lead.rs\0src/trail.rs \0src/\xffbad.rs\0",
+        );
+        log.extend_from_slice(b"src/unterminated_partial.rs");
         let targets = vec!["src/a.rs".to_owned()];
-        let map = parse_co_changed(log, &targets);
+        let map = parse_co_changed(&log, &targets);
         let items = &map["src/a.rs"];
-        assert_eq!(items.len(), 2);
+        assert_eq!(items.len(), 5);
         assert_eq!(items[0].path, "tests/a_test.rs");
         assert_eq!(items[0].commits, 2);
         assert!(items[0].is_test);
-        assert_eq!(items[1].path, "src/b.rs");
-        assert_eq!(items[1].commits, 1);
+        let paths: Vec<&str> = items.iter().map(|i| i.path.as_str()).collect();
+        assert!(paths.contains(&"src/café.rs"), "paths={paths:?}");
+        assert!(paths.contains(&"src/ lead.rs"), "paths={paths:?}");
+        assert!(paths.contains(&"src/trail.rs "), "paths={paths:?}");
+        assert!(
+            !paths
+                .iter()
+                .any(|p| p.contains("bad") || p.contains("unterminated")),
+            "paths={paths:?}"
+        );
     }
 
     #[test]
-    fn compute_gates_emits_expected_recipes() {
+    fn compute_gates_emits_all_four_rust_checks_and_discovered_wincheck_path() {
         let split_budget = ImpactLineBudget {
             total_lines: 560,
             product_lines: 560,
@@ -452,17 +524,19 @@ mod tests {
             commands: &["cargo nextest run -p navo".to_owned()],
             line_budget: Some(&split_budget),
             has_no_egress_sentinel: true,
-            has_cargo_deny_toml: true,
-            has_wincheck_script: true,
+            wincheck_script: Some("scripts/wincheck.sh"),
         });
         let ids: Vec<&str> = gates.iter().map(|g| g.id.as_str()).collect();
         assert!(ids.contains(&"file-size-split"));
         assert!(ids.contains(&"tests"));
         assert!(ids.contains(&"cargo-fmt"));
         assert!(ids.contains(&"cargo-clippy"));
+        assert!(ids.contains(&"cargo-nextest"));
         assert!(ids.contains(&"cargo-deny"));
         assert!(ids.contains(&"wincheck"));
         assert!(ids.contains(&"no-egress"));
+        let win_gate = gates.iter().find(|g| g.id == "wincheck").unwrap();
+        assert_eq!(win_gate.command.as_deref(), Some("scripts/wincheck.sh"));
 
         let wf_gates = compute_gates(&GateContext {
             path: ".github/workflows/ci.yml",
@@ -470,8 +544,7 @@ mod tests {
             commands: &[],
             line_budget: None,
             has_no_egress_sentinel: false,
-            has_cargo_deny_toml: false,
-            has_wincheck_script: false,
+            wincheck_script: None,
         });
         assert!(wf_gates.iter().any(|g| g.id == "workflow-40-sha"));
     }

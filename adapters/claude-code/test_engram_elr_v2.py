@@ -234,6 +234,138 @@ class EngramElrV2HelperTest(unittest.TestCase):
             self.assertEqual(out_timeout["recommended_tier"], "low")
             self.assertEqual(out_timeout["selected_playbooks"], [])
 
+    def test_spawn_route_rejects_conflicting_phase_and_env_override(self) -> None:
+        with (
+            mock.patch.dict(os.environ, {"ENGRAM_ROUTE_PHASE": "spawn"}, clear=True),
+            mock.patch.object(self.mod.subprocess, "run") as run_mock,
+        ):
+            res = self.mod.route_spawn("Refactor", phase="mid-session", decide_bin="/usr/bin/decide")
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["spawn_only"])
+        self.assertFalse(res["mutates_tools"])
+        run_mock.assert_not_called()
+
+        with (
+            mock.patch.dict(os.environ, {"ENGRAM_ROUTE_PHASE": ""}, clear=True),
+            mock.patch.object(self.mod.subprocess, "run") as run_mock,
+        ):
+            res_empty = self.mod.route_spawn("Refactor", phase="spawn", decide_bin="/usr/bin/decide")
+        self.assertFalse(res_empty["ok"])
+        run_mock.assert_not_called()
+
+    def test_invalid_or_inaccessible_cwd_fails_closed_and_subprocesses_inherit_resolved_cwd(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            missing = str(pathlib.Path(tmpdir) / "does-not-exist")
+            self.assertTrue(self.mod.has_no_egress_sentinel(missing))
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch.object(self.mod.subprocess, "run") as run_mock,
+            ):
+                ci_res = self.mod.triage_ci_log(
+                    "err", cwd=missing, lens_bin="/usr/bin/engram-lens", decide_bin="/usr/bin/decide", engram_bin=""
+                )
+                rt_res = self.mod.route_spawn("brief", cwd=missing, decide_bin="/usr/bin/decide", engram_bin="")
+            self.assertFalse(ci_res["ok"])
+            self.assertTrue(ci_res["offline"])
+            self.assertFalse(rt_res["ok"])
+            self.assertTrue(rt_res["offline"])
+            run_mock.assert_not_called()
+
+            # Inaccessible .engram dir must fail closed (offline=True) on POSIX.
+            if os.name == "posix" and os.geteuid() != 0:
+                locked_repo = pathlib.Path(tmpdir) / "locked"
+                engram_dir = locked_repo / ".engram"
+                engram_dir.mkdir(parents=True)
+                (locked_repo / ".git").mkdir()
+                engram_dir.chmod(0o000)
+                try:
+                    self.assertTrue(self.mod.has_no_egress_sentinel(str(locked_repo)))
+                finally:
+                    engram_dir.chmod(0o700)
+
+            # Valid symlinked cwd resolves and is passed as cwd= to BOTH subprocesses.
+            real_dir = pathlib.Path(tmpdir) / "real_repo"
+            real_dir.mkdir()
+            link_dir = pathlib.Path(tmpdir) / "link_repo"
+            link_dir.symlink_to(real_dir)
+            resolved_str = str(real_dir.resolve())
+            ir_json = json.dumps({"schema": "ir.v1", "lines": ["ok"]})
+            extract_json = json.dumps({"ok": True, "schema": "failure.v1", "data": {}})
+            route_json = json.dumps(
+                {
+                    "ok": True,
+                    "schema": "route.v1",
+                    "selected_playbooks": [],
+                    "recommended_tier": "low",
+                }
+            )
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch.object(
+                    self.mod.subprocess,
+                    "run",
+                    side_effect=[
+                        mock.Mock(returncode=0, stdout=ir_json, stderr=""),
+                        mock.Mock(returncode=0, stdout=extract_json, stderr=""),
+                        mock.Mock(returncode=0, stdout=route_json, stderr=""),
+                    ],
+                ) as run_mock,
+            ):
+                self.assertTrue(
+                    self.mod.triage_ci_log(
+                        "ok", cwd=str(link_dir), lens_bin="/usr/bin/engram-lens", decide_bin="/usr/bin/decide", engram_bin=""
+                    )["ok"]
+                )
+                self.assertTrue(
+                    self.mod.route_spawn("brief", cwd=str(link_dir), decide_bin="/usr/bin/decide", engram_bin="")["ok"]
+                )
+            for call in run_mock.call_args_list:
+                self.assertEqual(call.kwargs.get("cwd"), resolved_str)
+
+    def test_subprocess_stderr_and_stdout_secrets_are_never_leaked_in_warnings(self) -> None:
+        secret_lens = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+        secret_decide = "sk-or-v1-secret-token-should-never-appear-in-json"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch.object(
+                    self.mod.subprocess,
+                    "run",
+                    side_effect=[
+                        mock.Mock(returncode=2, stdout="", stderr=f"auth failed: {secret_lens}"),
+                        mock.Mock(returncode=1, stdout=secret_decide, stderr=f"Bearer {secret_decide}"),
+                    ],
+                ),
+            ):
+                ci_out = self.mod.triage_ci_log(
+                    "plain log line",
+                    cwd=tmpdir,
+                    lens_bin="/usr/bin/engram-lens",
+                    decide_bin="/usr/bin/decide",
+                    engram_bin="",
+                )
+            ci_serialized = json.dumps(ci_out)
+            self.assertNotIn(secret_lens, ci_serialized)
+            self.assertNotIn(secret_decide, ci_serialized)
+            self.assertIn("engram-lens ci-slice exited 2", ci_serialized)
+            self.assertIn("decide extract exited 1", ci_serialized)
+
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch.object(
+                    self.mod.subprocess,
+                    "run",
+                    return_value=mock.Mock(returncode=3, stdout=secret_decide, stderr=f"token={secret_lens}"),
+                ),
+            ):
+                rt_out = self.mod.route_spawn(
+                    "brief", cwd=tmpdir, decide_bin="/usr/bin/decide", engram_bin=""
+                )
+            rt_serialized = json.dumps(rt_out)
+            self.assertNotIn(secret_lens, rt_serialized)
+            self.assertNotIn(secret_decide, rt_serialized)
+            self.assertEqual(rt_out["warning"], "decide route exited 3")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -30,10 +30,16 @@ fn write_file(root: &Path, rel: &str, contents: &str) {
     fs::write(path, contents).unwrap();
 }
 
-fn run_cli(root: &Path, data: &Path, args: &[&str], stdin_bytes: Option<&[u8]>) -> (String, i32) {
+fn run_cli_with_cmdlog(
+    root: &Path,
+    data: &Path,
+    args: &[&str],
+    stdin_bytes: Option<&[u8]>,
+    cmdlog: &str,
+) -> (String, i32) {
     let mut cmd = Command::new(engram_bin());
     cmd.env("ENGRAM_DATA_DIR", data)
-        .env("ENGRAM_CMDLOG", "off")
+        .env("ENGRAM_CMDLOG", cmdlog)
         .args(["--root", root.to_str().unwrap()])
         .args(args)
         .stdout(Stdio::piped())
@@ -48,6 +54,24 @@ fn run_cli(root: &Path, data: &Path, args: &[&str], stdin_bytes: Option<&[u8]>) 
     let out = child.wait_with_output().unwrap();
     let code = out.status.code().unwrap_or(-1);
     (String::from_utf8_lossy(&out.stdout).into_owned(), code)
+}
+
+fn run_cli(root: &Path, data: &Path, args: &[&str], stdin_bytes: Option<&[u8]>) -> (String, i32) {
+    run_cli_with_cmdlog(root, data, args, stdin_bytes, "off")
+}
+
+fn run_json_with_cmdlog(
+    root: &Path,
+    data: &Path,
+    args: &[&str],
+    stdin_bytes: Option<&[u8]>,
+    cmdlog: &str,
+) -> (Value, i32) {
+    let (stdout, code) = run_cli_with_cmdlog(root, data, args, stdin_bytes, cmdlog);
+    let parsed: Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| {
+        panic!("invalid JSON ({e}): stdout={stdout:?}");
+    });
+    (parsed, code)
 }
 
 fn run_json(root: &Path, data: &Path, args: &[&str], stdin_bytes: Option<&[u8]>) -> (Value, i32) {
@@ -76,18 +100,20 @@ fn git(dir: &Path, args: &[&str]) {
     );
 }
 
-fn snapshot_tree(dir: &Path) -> BTreeMap<PathBuf, (u64, SystemTime)> {
+fn snapshot_tree_mode(dir: &Path, ignore_shm_mtime: bool) -> BTreeMap<PathBuf, (u64, SystemTime)> {
     fn record_file(
         base: &Path,
         path: &Path,
         meta: &fs::Metadata,
+        ignore_shm_mtime: bool,
         out: &mut BTreeMap<PathBuf, (u64, SystemTime)>,
     ) {
         let rel = path.strip_prefix(base).unwrap().to_path_buf();
-        let is_shm = rel
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.ends_with("-shm"));
+        let is_shm = ignore_shm_mtime
+            && rel
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with("-shm"));
         let mtime = if is_shm {
             SystemTime::UNIX_EPOCH
         } else {
@@ -95,7 +121,12 @@ fn snapshot_tree(dir: &Path) -> BTreeMap<PathBuf, (u64, SystemTime)> {
         };
         out.insert(rel, (meta.len(), mtime));
     }
-    fn walk(base: &Path, cur: &Path, out: &mut BTreeMap<PathBuf, (u64, SystemTime)>) {
+    fn walk(
+        base: &Path,
+        cur: &Path,
+        ignore_shm_mtime: bool,
+        out: &mut BTreeMap<PathBuf, (u64, SystemTime)>,
+    ) {
         if !cur.exists() {
             return;
         }
@@ -103,15 +134,26 @@ fn snapshot_tree(dir: &Path) -> BTreeMap<PathBuf, (u64, SystemTime)> {
             let path = entry.unwrap().path();
             let meta = fs::symlink_metadata(&path).unwrap();
             if meta.is_dir() {
-                walk(base, &path, out);
+                walk(base, &path, ignore_shm_mtime, out);
             } else {
-                record_file(base, &path, &meta, out);
+                record_file(base, &path, &meta, ignore_shm_mtime, out);
             }
         }
     }
     let mut map = BTreeMap::new();
-    walk(dir, dir, &mut map);
+    walk(dir, dir, ignore_shm_mtime, &mut map);
     map
+}
+
+/// Snapshot tree for writable dirs (SQLite WAL readers take read-marks in writable `-shm`).
+fn snapshot_tree(dir: &Path) -> BTreeMap<PathBuf, (u64, SystemTime)> {
+    snapshot_tree_mode(dir, true)
+}
+
+/// Strict snapshot including `-shm` mtimes (used under `chmod 0500/0400` read-only dirs).
+#[cfg(unix)]
+fn snapshot_tree_strict(dir: &Path) -> BTreeMap<PathBuf, (u64, SystemTime)> {
+    snapshot_tree_mode(dir, false)
 }
 
 fn init_project(root: &Path, data: &Path) -> String {
@@ -363,7 +405,14 @@ fn assert_full_radar_item(item: &Value) {
         .iter()
         .map(|g| g["id"].as_str().unwrap())
         .collect();
-    for expected in ["tests", "cargo-clippy", "cargo-deny", "no-egress"] {
+    for expected in [
+        "tests",
+        "cargo-fmt",
+        "cargo-clippy",
+        "cargo-nextest",
+        "cargo-deny",
+        "no-egress",
+    ] {
         assert!(gate_ids.contains(&expected), "gates={gate_ids:?}");
     }
 }
@@ -419,29 +468,38 @@ fn v18_impact_blast_full_radar_symbols_callers_cochange_memories_and_latency() {
     assert_eq!(stale_resp["data"]["items"][0]["cacheStatus"], "stale");
 }
 
-#[test]
-fn v18_impact_blast_line_budget_and_path_gates() {
-    let (_tmp, root, data) = build_git_fixture();
+fn seed_line_budget_files(root: &Path) {
+    let big: String = (0..560)
+        .map(|i| format!("pub const C_{i}: usize = {i};\n"))
+        .collect();
+    write_file(root, "src/big_module.rs", &big);
 
-    // Create a >= 550 line Rust product file to trigger SPLIT_REQUIRED + blocker gate.
-    let mut big = String::new();
-    for i in 0..560 {
-        big.push_str(&format!("pub const C_{i}: usize = {i};\n"));
-    }
-    write_file(&root, "src/big_module.rs", &big);
-
-    // Create a file with 300 product lines + 300 inline test lines (total 600 >= 550 -> SPLIT_REQUIRED,
-    // while productLines accurately reflects 300).
-    let mut mixed = String::new();
-    for i in 0..300 {
-        mixed.push_str(&format!("pub const P_{i}: usize = {i};\n"));
-    }
+    let mut mixed: String = (0..300)
+        .map(|i| format!("pub const P_{i}: usize = {i};\n"))
+        .collect();
     mixed.push_str("#[cfg(test)]\nmod tests {\n");
     for i in 0..298 {
         mixed.push_str(&format!("    const T_{i}: usize = {i};\n"));
     }
     mixed.push_str("}\n");
-    write_file(&root, "src/mixed_tests.rs", &mixed);
+    write_file(root, "src/mixed_tests.rs", &mixed);
+
+    let mut after_tests: String = (0..250)
+        .map(|i| format!("pub const B_{i}: usize = {i};\n"))
+        .collect();
+    after_tests.push_str(
+        "#[cfg(test)]\nmod tests {\n    const S: &str = \"}}\";\n    /* }} */\n    #[test]\n    fn ok() {}\n}\n",
+    );
+    for i in 0..220 {
+        after_tests.push_str(&format!("pub const A_{i}: usize = {i};\n"));
+    }
+    write_file(root, "src/after_tests.rs", &after_tests);
+}
+
+#[test]
+fn v18_impact_blast_line_budget_and_path_gates() {
+    let (_tmp, root, data) = build_git_fixture();
+    seed_line_budget_files(&root);
 
     let (resp, code) = run_json(
         &root,
@@ -452,6 +510,7 @@ fn v18_impact_blast_line_budget_and_path_gates() {
             "--blast",
             "src/big_module.rs",
             "src/mixed_tests.rs",
+            "src/after_tests.rs",
             "src/durable_replace_windows.rs",
             ".github/workflows/ci.yml",
         ],
@@ -459,7 +518,7 @@ fn v18_impact_blast_line_budget_and_path_gates() {
     );
     assert_eq!(code, 0, "resp={resp}");
     let items = resp["data"]["items"].as_array().unwrap();
-    assert_eq!(items.len(), 4, "resp={resp}");
+    assert_eq!(items.len(), 5, "resp={resp}");
 
     // 1. big_module.rs -> SPLIT_REQUIRED + file-size-split blocker gate.
     let big_item = &items[0];
@@ -476,25 +535,37 @@ fn v18_impact_blast_line_budget_and_path_gates() {
         "big_item={big_item}"
     );
 
-    // 2. mixed_tests.rs -> productLines == 300, totalLines == 601, status == SPLIT_REQUIRED.
+    // 2. mixed_tests.rs -> productLines == 300, totalLines == 601, status == OK (no false blocker).
     let mixed_item = &items[1];
     assert_eq!(mixed_item["lineBudget"]["productLines"], 300);
     assert_eq!(mixed_item["lineBudget"]["totalLines"], 601);
-    assert_eq!(mixed_item["lineBudget"]["status"], "SPLIT_REQUIRED");
-
-    // 3. durable_replace_windows.rs -> wincheck gate.
-    let win_item = &items[2];
+    assert_eq!(mixed_item["lineBudget"]["status"], "OK");
     assert!(
-        win_item["gates"]
+        !mixed_item["gates"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|g| g["id"] == "wincheck"),
-        "win_item={win_item}"
+            .any(|g| g["id"] == "file-size-split" || g["id"] == "file-size-watch"),
+        "mixed_item={mixed_item}"
     );
 
-    // 4. .github/workflows/ci.yml -> workflow-40-sha gate.
-    let wf_item = &items[3];
+    // 3. after_tests.rs -> productLines == 470 (250 before + 220 after inline test mod), WATCH.
+    let after_item = &items[2];
+    assert_eq!(after_item["lineBudget"]["productLines"], 470);
+    assert_eq!(after_item["lineBudget"]["status"], "WATCH");
+
+    // 4. durable_replace_windows.rs -> wincheck gate pointing to ./wincheck.sh.
+    let win_item = &items[3];
+    let win_gate = win_item["gates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == "wincheck")
+        .expect("wincheck gate");
+    assert_eq!(win_gate["command"], "./wincheck.sh");
+
+    // 5. .github/workflows/ci.yml -> workflow-40-sha gate.
+    let wf_item = &items[4];
     assert!(
         wf_item["gates"]
             .as_array()
@@ -503,6 +574,288 @@ fn v18_impact_blast_line_budget_and_path_gates() {
             .any(|g| g["id"] == "workflow-40-sha"),
         "wf_item={wf_item}"
     );
+    assert_scripts_wincheck_discovery(&root, &data);
+}
+
+fn assert_scripts_wincheck_discovery(root: &Path, data: &Path) {
+    fs::remove_file(root.join("wincheck.sh")).unwrap();
+    write_file(root, "scripts/wincheck.sh", "#!/bin/sh\nexit 0\n");
+    let (resp2, code2) = run_json(
+        root,
+        data,
+        &["impact", "--blast", "src/durable_replace_windows.rs"],
+        None,
+    );
+    assert_eq!(code2, 0, "resp2={resp2}");
+    let win_gate2 = resp2["data"]["items"][0]["gates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == "wincheck")
+        .expect("scripts wincheck gate");
+    assert_eq!(win_gate2["command"], "scripts/wincheck.sh");
+}
+
+#[cfg(unix)]
+fn set_tree_modes(dir: &Path, dir_mode: u32, file_mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    if dir_mode & 0o200 != 0 {
+        fs::set_permissions(dir, fs::Permissions::from_mode(dir_mode)).unwrap();
+    }
+    for entry in fs::read_dir(dir).unwrap() {
+        let p = entry.unwrap().path();
+        if p.is_dir() {
+            set_tree_modes(&p, dir_mode, file_mode);
+        } else {
+            fs::set_permissions(&p, fs::Permissions::from_mode(file_mode)).unwrap();
+        }
+    }
+    if dir_mode & 0o200 == 0 {
+        fs::set_permissions(dir, fs::Permissions::from_mode(dir_mode)).unwrap();
+    }
+}
+
+fn remove_db_sidecars(db: &Path) {
+    for suffix in ["-wal", "-shm"] {
+        let sc = PathBuf::from(format!("{}{suffix}", db.display()));
+        if sc.exists() {
+            fs::remove_file(sc).unwrap();
+        }
+    }
+}
+
+#[test]
+fn v18_impact_blast_zero_writes_with_cmdlog_on_and_sidecars_present_or_absent() {
+    let (_tmp, root, data) = build_git_fixture();
+    let (idx, code) = run_json(&root, &data, &["index", "--all"], None);
+    assert_eq!(code, 0, "index failed: {idx}");
+
+    let data_before = snapshot_tree(&data);
+    let (resp_def, code_def) = run_json_with_cmdlog(
+        &root,
+        &data,
+        &["impact", "--blast", "src/core.rs"],
+        None,
+        "on",
+    );
+    assert_eq!(code_def, 0, "resp_def={resp_def}");
+    let (resp_ro, code_ro) = run_json_with_cmdlog(
+        &root,
+        &data,
+        &["--read-only", "impact", "--blast", "src/core.rs"],
+        None,
+        "on",
+    );
+    assert_eq!(code_ro, 0, "resp_ro={resp_ro}");
+    let req = json!({"v": 1, "op": "impact", "args": {"paths": ["src/core.rs"], "blast": true}});
+    let (resp_req, code_req) = run_json_with_cmdlog(
+        &root,
+        &data,
+        &["request"],
+        Some(req.to_string().as_bytes()),
+        "on",
+    );
+    assert_eq!(code_req, 0, "resp_req={resp_req}");
+    assert!(
+        !data.join("logs").exists(),
+        "blast must suppress ENGRAM_CMDLOG=on"
+    );
+    assert_eq!(snapshot_tree(&data), data_before);
+
+    #[cfg(unix)]
+    assert_frozen_blast_zero_writes(&root, &data);
+    assert_missing_sidecars_not_recreated(&root, &data);
+}
+
+#[cfg(unix)]
+fn assert_frozen_blast_zero_writes(root: &Path, data: &Path) {
+    set_tree_modes(data, 0o500, 0o400);
+    let strict_before = snapshot_tree_strict(data);
+    let frozen_res = run_json_with_cmdlog(
+        root,
+        data,
+        &["impact", "--blast", "src/core.rs"],
+        None,
+        "on",
+    );
+    let strict_after = snapshot_tree_strict(data);
+    set_tree_modes(data, 0o700, 0o600);
+    assert_eq!(
+        frozen_res.1, 0,
+        "default blast on frozen data dir failed: {}",
+        frozen_res.0
+    );
+    assert_eq!(
+        strict_after, strict_before,
+        "frozen data dir must have zero mtime/size mutations including -shm"
+    );
+}
+
+fn assert_missing_sidecars_not_recreated(root: &Path, data: &Path) {
+    let cache_db = find_file_named(data, "cache.db").expect("cache.db");
+    remove_db_sidecars(&cache_db);
+    let before_cache_absent = snapshot_tree(data);
+    let (resp_no_cache_sc, code_no_cache_sc) = run_json_with_cmdlog(
+        root,
+        data,
+        &["impact", "--blast", "src/core.rs"],
+        None,
+        "on",
+    );
+    assert_eq!(code_no_cache_sc, 0, "resp={resp_no_cache_sc}");
+    assert_eq!(resp_no_cache_sc["data"]["items"][0]["cacheStatus"], "stale");
+    assert_eq!(resp_no_cache_sc["truncated"], true);
+    assert_eq!(
+        snapshot_tree(data),
+        before_cache_absent,
+        "blast recreated missing cache.db WAL sidecars or logs"
+    );
+
+    let ledger_db = find_file_named(data, "engram.db").expect("engram.db");
+    remove_db_sidecars(&ledger_db);
+    let before_ledger_absent = snapshot_tree(data);
+    let (resp_no_ledger_sc, code_no_ledger_sc) = run_json_with_cmdlog(
+        root,
+        data,
+        &["impact", "--blast", "src/core.rs"],
+        None,
+        "on",
+    );
+    assert_ne!(code_no_ledger_sc, 0, "resp={resp_no_ledger_sc}");
+    assert_eq!(
+        snapshot_tree(data),
+        before_ledger_absent,
+        "blast recreated missing engram.db WAL sidecars or logs"
+    );
+}
+
+fn find_file_named(dir: &Path, name: &str) -> Option<PathBuf> {
+    for entry in fs::read_dir(dir).ok()? {
+        let p = entry.ok()?.path();
+        if p.is_dir() {
+            if let Some(found) = find_file_named(&p, name) {
+                return Some(found);
+            }
+        } else if p.file_name().and_then(|n| n.to_str()) == Some(name) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+#[test]
+fn v18_impact_blast_validates_callers_after_edit_or_delete() {
+    let (_tmp, root, data) = build_git_fixture();
+    let (idx, code) = run_json(&root, &data, &["index", "--all"], None);
+    assert_eq!(code, 0, "index failed: {idx}");
+
+    // Baseline: both callers verified fresh.
+    let (fresh, code) = run_json(&root, &data, &["impact", "--blast", "src/core.rs"], None);
+    assert_eq!(code, 0, "fresh={fresh}");
+    assert_eq!(fresh["data"]["items"][0]["cacheStatus"], "fresh");
+    assert_eq!(fresh["truncated"], false);
+
+    // Edit src/caller.rs without reindexing -> obsolete caller dropped, cacheStatus degraded to stale, truncated=true.
+    write_file(
+        &root,
+        "src/caller.rs",
+        "pub fn run_pipeline() -> i32 { 0 }\n",
+    );
+    let (after_edit, code) = run_json(&root, &data, &["impact", "--blast", "src/core.rs"], None);
+    assert_eq!(code, 0, "after_edit={after_edit}");
+    let item = &after_edit["data"]["items"][0];
+    assert_eq!(item["cacheStatus"], "stale");
+    assert_eq!(after_edit["truncated"], true);
+    let callers = item["callers"].as_array().unwrap();
+    assert!(
+        callers.iter().all(|c| c["path"] != "src/caller.rs"),
+        "edited caller must be excluded: {callers:?}"
+    );
+    assert!(
+        callers.iter().any(|c| c["path"] == "tests/core_test.rs"),
+        "untouched caller should still verify: {callers:?}"
+    );
+
+    // Delete tests/core_test.rs without reindexing -> deleted caller dropped, still stale + truncated.
+    fs::remove_file(root.join("tests/core_test.rs")).unwrap();
+    let (after_del, code) = run_json(&root, &data, &["impact", "--blast", "src/core.rs"], None);
+    assert_eq!(code, 0, "after_del={after_del}");
+    let item_del = &after_del["data"]["items"][0];
+    assert_eq!(item_del["cacheStatus"], "stale");
+    assert_eq!(after_del["truncated"], true);
+    assert_eq!(item_del["callers"], json!([]));
+}
+
+#[test]
+fn v18_impact_blast_cochange_utf8_spaces_rename_delete_and_shallow() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("repo");
+    let data = tmp.path().join("data");
+    fs::create_dir_all(&root).unwrap();
+
+    write_file(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"u\"\nversion = \"0.1.0\"\n",
+    );
+    write_file(&root, "src/café.rs", "pub fn a() {}\n");
+    write_file(&root, "src/ lead.rs", "pub fn b() {}\n");
+    write_file(&root, "src/trail.rs ", "pub fn c() {}\n");
+    write_file(&root, "src/old.rs", "pub fn d() {}\n");
+    git(&root, &["init", "-q"]);
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-q", "-m", "c1"]);
+
+    // Couple non-ASCII + space-padded + rename + delete.
+    write_file(&root, "src/café.rs", "pub fn a() -> u8 { 1 }\n");
+    write_file(&root, "src/ lead.rs", "pub fn b() -> u8 { 1 }\n");
+    write_file(&root, "src/trail.rs ", "pub fn c() -> u8 { 1 }\n");
+    git(&root, &["mv", "src/old.rs", "src/renamed.rs"]);
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-q", "-m", "c2"]);
+
+    write_file(&root, "src/café.rs", "pub fn a() -> u8 { 2 }\n");
+    git(&root, &["rm", "-q", "src/renamed.rs"]);
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-q", "-m", "c3"]);
+
+    init_project(&root, &data);
+    let (resp, code) = run_json(&root, &data, &["impact", "--blast", "src/café.rs"], None);
+    assert_eq!(code, 0, "resp={resp}");
+    let co: Vec<&str> = resp["data"]["items"][0]["coChanged"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["path"].as_str().unwrap())
+        .collect();
+    assert!(co.contains(&"src/ lead.rs"), "co={co:?}");
+    assert!(co.contains(&"src/trail.rs "), "co={co:?}");
+    assert!(co.contains(&"src/renamed.rs"), "co={co:?}");
+
+    // Shallow clone (--depth 1) works cleanly without errors.
+    let shallow = tmp.path().join("shallow");
+    let shallow_data = tmp.path().join("shallow_data");
+    let url = format!("file://{}", root.display());
+    git(
+        tmp.path(),
+        &[
+            "clone",
+            "--depth",
+            "1",
+            "-q",
+            &url,
+            shallow.to_str().unwrap(),
+        ],
+    );
+    init_project(&shallow, &shallow_data);
+    let (sh_resp, sh_code) = run_json(
+        &shallow,
+        &shallow_data,
+        &["impact", "--blast", "src/café.rs"],
+        None,
+    );
+    assert_eq!(sh_code, 0, "sh_resp={sh_resp}");
+    assert_eq!(sh_resp["ok"], true);
 }
 
 #[test]
