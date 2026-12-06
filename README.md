@@ -6,7 +6,7 @@
 
 One Rust binary. One auditable SQLite Merkle ledger (`engram.db`) and one disposable per-worktree code index (`cache.db`). No embeddings, no vector DB, no account, no cloud service, and no background daemon.
 
-**v1.7.1** · [1.7 results and token experiments](docs/ENGRAM-1.7-EVIDENCE.md) · [Live showcase & benchmarks](https://engram.erzago.duckdns.org/) · [Benchmark report](docs/BENCHMARK-REPORT.md) · [Architecture](docs/ARCHITECTURE.md)
+**v1.7.2** · [1.7 results and token experiments](docs/ENGRAM-1.7-EVIDENCE.md) · [Live showcase & benchmarks](https://engram.erzago.duckdns.org/) · [Benchmark report](docs/BENCHMARK-REPORT.md) · [Architecture](docs/ARCHITECTURE.md)
 
 ## Install
 
