@@ -47,50 +47,81 @@ emit_empty() {
 source "$lib_dir/engram-git.sh" 2>/dev/null || emit_empty "error:missing_helper"
 
 # Runs command `$3...` in its own process group, sending TERM after `$1` seconds and escalating
-# to KILL on the entire process group `$2` seconds later. Avoids uutils `timeout -k` leaving
-# TERM-ignoring descendants alive when `sigaction(SIGKILL, SIG_IGN)` returns EINVAL.
+# to KILL on the entire process group `$2` seconds later. Keeps a pgrp-leader coproc anchor alive
+# until teardown so descendants holding stdout open after early leader exit are terminated before
+# `wait` (avoiding uutils `timeout -k` EINVAL on SIGKILL, stdout hangs, and post-reap PID reuse).
 run_timed() {
   local limit="$1" kill_after="$2"
   shift 2
-  if ! command -v sleep >/dev/null 2>&1; then
+  if ! command -v sleep >/dev/null 2>&1 || ((BASH_VERSINFO[0] < 4)); then
     timeout -k "$kill_after" "$limit" "$@" 2>/dev/null </dev/null
     return $?
   fi
-  local child_pid watcher_pid rc=0 wrc=0 prev_m=0
+  local child_pid watcher_pid rc="" wrc=0 prev_m=0 p_in p_out
   [[ "$-" == *m* ]] && prev_m=1
+  exec 4>&1
   set -m
-  "$@" 2>/dev/null </dev/null &
-  child_pid=$!
+  coproc ENGRAM_TIMED {
+    set +m
+    "$@" >&4 2>/dev/null </dev/null &
+    local inner=$! irc=0
+    trap '' TERM
+    exec 4>&-
+    wait "$inner" 2>/dev/null || irc=$?
+    printf '%d\n' "$irc"
+    exec >/dev/null 2>&1
+    # Stay alive as PGID anchor with zero external processes until parent kills -$child_pid.
+    IFS= read -r _ || true
+  }
+  child_pid=$ENGRAM_TIMED_PID
+  p_out=${ENGRAM_TIMED[0]}
+  p_in=${ENGRAM_TIMED[1]}
+  exec 4>&-
   (
     set +m
-    exec </dev/null >/dev/null 2>&1
+    exec {p_in}>&- {p_out}<&- 2>/dev/null || true
     spid=""
     trap '[[ -z "$spid" ]] || kill "$spid" 2>/dev/null || true; exit 0' USR1
     sleep "$limit" &
     spid=$!
     wait "$spid" 2>/dev/null || true
     trap '[[ -z "$spid" ]] || kill "$spid" 2>/dev/null || true; exit 124' USR1
-    kill -TERM -- "-$child_pid" "$child_pid" 2>/dev/null || true
+    kill -TERM -- "-$child_pid" 2>/dev/null || true
     sleep "$kill_after" &
     spid=$!
     wait "$spid" 2>/dev/null || true
-    kill -KILL -- "-$child_pid" "$child_pid" 2>/dev/null || true
+    kill -KILL -- "-$child_pid" 2>/dev/null || true
     exit 137
-  ) &
+  ) </dev/null >/dev/null 2>&1 &
   watcher_pid=$!
   ((prev_m)) || set +m
+
+  # Signal active process groups BEFORE reaping, then re-raise the outer signal cleanly.
   # shellcheck disable=SC2064
-  trap "kill -KILL -- -$child_pid $child_pid -$watcher_pid $watcher_pid 2>/dev/null || true" INT TERM
-  wait "$child_pid" 2>/dev/null || rc=$?
-  kill -USR1 "$watcher_pid" 2>/dev/null || true
+  trap "kill -KILL -- -$child_pid -$watcher_pid 2>/dev/null || true; exec {p_in}>&- {p_out}<&- 2>/dev/null || true; wait $child_pid $watcher_pid 2>/dev/null || true; trap - TERM; kill -TERM \$BASHPID 2>/dev/null || exit 143" TERM
+  # shellcheck disable=SC2064
+  trap "kill -KILL -- -$child_pid -$watcher_pid 2>/dev/null || true; exec {p_in}>&- {p_out}<&- 2>/dev/null || true; wait $child_pid $watcher_pid 2>/dev/null || true; trap - INT; kill -INT \$BASHPID 2>/dev/null || exit 130" INT
+
+  # Unblocks as soon as `$@` exits (rc written) OR watcher SIGKILLs -$child_pid (pipe EOF).
+  IFS= read -r rc <&"$p_out" || true
+
+  # Cancel watcher pgrp BEFORE wait (never signal after wait).
+  kill -USR1 -- "-$watcher_pid" 2>/dev/null || true
   wait "$watcher_pid" 2>/dev/null || wrc=$?
-  kill -KILL -- "-$watcher_pid" 2>/dev/null || true
+
+  # Terminate child pgrp (anchor + any surviving descendant holding stdout) BEFORE wait.
+  kill -KILL -- "-$child_pid" 2>/dev/null || true
+  exec {p_in}>&- {p_out}<&- 2>/dev/null || true
+  wait "$child_pid" 2>/dev/null || true
   trap - INT TERM
+
   if ((wrc == 124 || wrc == 137)); then
-    kill -KILL -- "-$child_pid" "$child_pid" 2>/dev/null || true
     return "$wrc"
   fi
-  return "$rc"
+  if [[ "$rc" =~ ^[0-9]+$ ]]; then
+    return "$rc"
+  fi
+  return 1
 }
 
 # Runs one read-only boot at `$1` (optional token budget `$2`); populates `boot_env`/`boot_reason`.

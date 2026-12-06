@@ -245,9 +245,24 @@ EOF
     ' _ "$GROK")"
   [[ "$parsed" == "agents|||" ]] || fail "oversize payload (>64 KiB) was not rejected: $parsed"
 
+  assert_desc_dead() {
+    local pid_file="$1" label="$2" pid="" stat=""
+    [[ -s "$pid_file" ]] || fail "$label did not record descendant pid"
+    pid="$(cat "$pid_file")"
+    [[ "$pid" =~ ^[0-9]+$ ]] || fail "$label recorded invalid pid: $pid"
+    if kill -0 "$pid" 2>/dev/null; then
+      stat="$(ps -o stat= -p "$pid" 2>/dev/null || true)"
+      stat="${stat#"${stat%%[![:space:]]*}"}"
+      if [[ "$stat" != Z* ]]; then
+        kill -9 "$pid" 2>/dev/null || true
+        fail "$label pid $pid survived SIGKILL escalation (stat=$stat)"
+      fi
+    fi
+  }
+
   # TERM-ignoring child AND TERM-ignoring descendant under engram-handoff-start.sh must both be killed,
   # even if `timeout` on PATH cannot SIGKILL process groups (Ubuntu 26.04 uutils timeout regression).
-  local fake="$tmp/term-ignoring-engram" desc_pid_file="$tmp/desc.pid" desc_pid="" start elapsed out
+  local fake="$tmp/term-ignoring-engram" desc_pid_file="$tmp/desc.pid" start elapsed out
   local broken_to_dir="$tmp/broken-timeout"
   mkdir -p "$broken_to_dir"
   cat >"$broken_to_dir/timeout" <<'EOF'
@@ -287,13 +302,27 @@ EOF
   elapsed=$((SECONDS - start))
   expect_empty "$out" "TERM-ignoring handoff-start child"
   ((elapsed <= 6)) || fail "TERM-ignoring handoff-start child was not force-killed (${elapsed}s)"
-  if [[ -s "$desc_pid_file" ]]; then
-    desc_pid="$(cat "$desc_pid_file")"
-    if [[ "$desc_pid" =~ ^[0-9]+$ ]] && kill -0 "$desc_pid" 2>/dev/null; then
-      kill -9 "$desc_pid" 2>/dev/null || true
-      fail "TERM-ignoring descendant pid $desc_pid survived SIGKILL escalation"
-    fi
-  fi
+  assert_desc_dead "$desc_pid_file" "TERM-ignoring descendant"
+
+  # Direct child exiting early while a TERM-ignoring descendant still holds stdout open must not hang.
+  local early_fake="$tmp/early-exit-engram" early_desc_pid_file="$tmp/early-desc.pid"
+  cat >"$early_fake" <<EOF
+#!/usr/bin/env bash
+(
+  trap '' TERM
+  exec sleep 15
+) &
+printf '%s\n' "\$!" >"$early_desc_pid_file"
+exit 0
+EOF
+  chmod +x "$early_fake"
+  start="$SECONDS"
+  out="$(PATH="$broken_to_dir:$PATH" ENGRAM_BIN="$early_fake" hook "$script_dir/lib/engram-handoff-start.sh" \
+    "$(jq -cn --arg cwd "$tmp" '{cwd:$cwd}')")"
+  elapsed=$((SECONDS - start))
+  expect_empty "$out" "early-exit handoff-start child with stdout-holding descendant"
+  ((elapsed <= 4)) || fail "early-exit descendant held handoff-start stdout open (${elapsed}s)"
+  assert_desc_dead "$early_desc_pid_file" "early-exit TERM-ignoring descendant"
 }
 
 test_hook_timeouts
