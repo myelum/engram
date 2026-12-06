@@ -6,6 +6,8 @@
 # https://docs.grok.com/build/agents-window/hooks
 
 ENGRAM_GROK_PAYLOAD=""
+ENGRAM_GROK_FIELDS=""
+ENGRAM_GROK_PARSED_READY=0
 ENGRAM_GROK_SURFACE="agents"
 ENGRAM_GROK_EVENT=""
 ENGRAM_GROK_SESSION=""
@@ -14,17 +16,14 @@ ENGRAM_GROK_MODEL=""
 ENGRAM_GROK_FILE=""
 ENGRAM_GROK_TOOL=""
 
-# Reads at most 64 KiB of the hook payload into ENGRAM_GROK_PAYLOAD.
-engram_grok_read_payload() {
-  ENGRAM_GROK_PAYLOAD="$(head -c 65536 || true)"
-}
-
-# Fills the ENGRAM_GROK_* fields from the payload and the hook environment.
-# Passes the payload only via stdin (never argv) so hook content cannot leak to process listings.
-# Unreadable input leaves the surface as `agents` and the other fields empty.
-engram_grok_parse() {
-  local raw="${ENGRAM_GROK_PAYLOAD:-}" fields
-  fields="$(printf '%s' "$raw" | jq -Rsr \
+# Extracts the 7 newline-delimited fields from raw stdin via jq (never in argv, never via a Bash
+# variable that strips NUL bytes). Rejects inputs > 65,536 bytes or containing any raw NUL byte.
+_engram_grok_extract_fields() {
+  if ! command -v jq >/dev/null 2>&1; then
+    printf 'agents\n\n\n\n\n\n'
+    return 0
+  fi
+  (head -c 65537 || true) | jq -Rsr \
     --arg grok_event "${GROK_HOOK_EVENT:-}" \
     --arg grok_session "${GROK_SESSION_ID:-}" \
     --arg grok_root "${GROK_WORKSPACE_ROOT:-}" \
@@ -35,20 +34,43 @@ engram_grok_parse() {
         if ($t | type) == "object" then $t
         elif ($t | type) == "string" then ($t | fromjson? // {})
         else {} end;
-      ((fromjson? // null) | obj) as $p
-      | (as_obj($p.tool_input // $p.toolInput)) as $input
-      | (if ($p.hookEventName // "") != ""
-            or ($grok_event != "" and ($p.cursor_version // "") == "" and ($p.hook_event_name // "") == "")
-          then "tui" else "agents" end) as $surface
-      | ($p.hook_event_name // $p.hookEventName // $grok_event // "") as $event
-      | ($p.session_id // $p.sessionId // $p.conversation_id // $grok_session // "") as $session
-      | ($p.cwd // $p.workspaceRoot // ($p.workspace_roots | arrays | .[0]) // $grok_root // $cursor_root // "") as $cwd
-      | ($p.file_path // $input.file_path // $input.path // $input.filePath // $input.target_file // "") as $file
-      | ($p.tool_name // $p.toolName // "") as $tool
-      | [$surface, ($event | plain), ($session | plain), ($cwd | plain), (($p.model // "") | plain),
-          ($file | plain), ($tool | plain)]
-      | join("\n")
-    ')" || fields=$'agents\n\n\n\n\n\n'
+      if (utf8bytelength > 65536) or contains("\u0000") then
+        ["agents", "", "", "", "", "", ""] | join("\n")
+      else
+        ((fromjson? // null) | obj) as $p
+        | (as_obj($p.tool_input // $p.toolInput)) as $input
+        | (if ($p.hookEventName // "") != ""
+              or ($grok_event != "" and ($p.cursor_version // "") == "" and ($p.hook_event_name // "") == "")
+            then "tui" else "agents" end) as $surface
+        | ($p.hook_event_name // $p.hookEventName // $grok_event // "") as $event
+        | ($p.session_id // $p.sessionId // $p.conversation_id // $grok_session // "") as $session
+        | ($p.cwd // $p.workspaceRoot // ($p.workspace_roots | arrays | .[0]) // $grok_root // $cursor_root // "") as $cwd
+        | ($p.file_path // $input.file_path // $input.path // $input.filePath // $input.target_file // "") as $file
+        | ($p.tool_name // $p.toolName // "") as $tool
+        | [$surface, ($event | plain), ($session | plain), ($cwd | plain), (($p.model // "") | plain),
+            ($file | plain), ($tool | plain)]
+        | join("\n")
+      end
+    ' || printf 'agents\n\n\n\n\n\n'
+}
+
+# Reads and parses raw bounded stdin directly through jq without storing raw bytes in Bash.
+engram_grok_read_payload() {
+  ENGRAM_GROK_PAYLOAD=""
+  ENGRAM_GROK_FIELDS="$(_engram_grok_extract_fields)"
+  ENGRAM_GROK_PARSED_READY=1
+}
+
+# Fills the ENGRAM_GROK_* fields from the parsed payload and the hook environment.
+# Unreadable, NUL-containing, or >64 KiB input leaves the surface as `agents` and fields empty.
+engram_grok_parse() {
+  local fields
+  if ((ENGRAM_GROK_PARSED_READY == 1)); then
+    fields="$ENGRAM_GROK_FIELDS"
+    ENGRAM_GROK_PARSED_READY=0
+  else
+    fields="$(printf '%s' "${ENGRAM_GROK_PAYLOAD:-}" | _engram_grok_extract_fields)"
+  fi
   {
     IFS= read -r ENGRAM_GROK_SURFACE || true
     IFS= read -r ENGRAM_GROK_EVENT || true

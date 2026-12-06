@@ -5,10 +5,13 @@ use std::collections::BTreeSet;
 use crate::contract::{
     BootData, BootFocus, BootHandoffHint, BootHotItem, BootReadyItem, DomainError, EffectiveBudget,
     EnvelopeMeasurement, EnvelopeOk, ErrorCode, ErrorDetails, HandoffTier, MIN_BUDGET_BYTES,
-    MIN_BUDGET_TOKENS, MemoryKind, OutcomeCounts, VerificationStatus, WIRE_VERSION, count_tokens,
+    MIN_BUDGET_TOKENS, MemoryKind, OutcomeCounts, VerificationStatus, WIRE_VERSION,
     encode_envelope_if_fits, encode_envelope_with_lf, format_utc_timestamp,
 };
-use crate::core::boot_rank::partition_and_rank;
+pub use crate::core::boot_rank::truncate_utf8_bytes;
+use crate::core::boot_rank::{
+    build_handoff_tiers, cap_agent_rows, hint_within_cap, partition_and_rank,
+};
 
 /// Maximum ready stories offered to global/epic `boot` (`v1.2`).
 pub const BOOT_MAX_READY_STORIES: usize = 5;
@@ -161,28 +164,6 @@ pub fn pack_boot_envelope(input: BootPackInput) -> Result<String, DomainError> {
     finalize_truncated_boot(final_st.data, pin_count, fallbacks, input.budget)
 }
 
-/// Keeps only the first `cap` ranked rows that come from unpinned `agent` memories and returns
-/// how many were dropped. Demoted scoped pins and other origins are never counted or dropped.
-fn cap_agent_rows(rows: &mut Vec<BootHotItem>, memories: &[BootCandidate], cap: u16) -> u32 {
-    if cap == 0 {
-        return 0;
-    }
-    let capped_ids: BTreeSet<&str> = memories
-        .iter()
-        .filter(|m| !m.pinned && m.origin == "agent")
-        .map(|m| m.id.as_str())
-        .collect();
-    let mut seen: u32 = 0;
-    rows.retain(|row| {
-        if !capped_ids.contains(row.id.as_str()) {
-            return true;
-        }
-        seen = seen.saturating_add(1);
-        seen <= u32::from(cap)
-    });
-    seen.saturating_sub(u32::from(cap))
-}
-
 /// Greedy optional-item packing in strict priority order, measuring with the state's current
 /// `truncated` flag; returns the unused handoff degradation tiers for final fallback.
 fn pack_optional_items(
@@ -288,16 +269,24 @@ fn init_mandatory_pack(
     if let Some(st) = try_fit_mandatory(&data, has_optional, budget)? {
         return Ok(st);
     }
-    // v1.6 omission counters are outside the frozen 1.5 pin admission envelope; drop them only
-    // when they would push already-admitted global pins over budget.
+    // Legacy pin sets admitted before v1.7.2 reserved counter headroom may overflow when
+    // `scopedOmitted`/`agentRowsOmitted` are emitted. Dropping those counters degrades the
+    // response, so mark `truncated: true` rather than claiming an untruncated packet.
+    let mut dropped_counters = false;
     if data.scoped_omitted > 0 || data.agent_rows_omitted > 0 {
         data.scoped_omitted = 0;
         data.agent_rows_omitted = 0;
-        if let Some(st) = try_fit_mandatory(&data, has_optional, budget)? {
-            return Ok(st);
+        dropped_counters = true;
+        if let Some(enc) = try_fit_boot(&data, true, budget)? {
+            return Ok(PackState {
+                data,
+                best_encoded: enc,
+                truncated: true,
+                budget,
+            });
         }
     }
-    let meas = measure_boot(&data, has_optional)?;
+    let meas = measure_boot(&data, has_optional || dropped_counters)?;
     Err(pins_over_budget_error(meas.tokens, meas.bytes))
 }
 
@@ -340,73 +329,6 @@ fn pack_handoff_hint(
     }
     st.data.latest_handoff = None;
     Ok(Vec::new())
-}
-
-fn build_handoff_tiers(c: &BootHandoffCandidate) -> (BootHandoffHint, Vec<BootHandoffHint>) {
-    let rich = BootHandoffHint {
-        id: c.id.clone(),
-        at: c.at.clone(),
-        story: c.story.clone(),
-        branch: c.branch.clone(),
-        summary: c.summary.clone(),
-        next_steps: c
-            .next_steps
-            .iter()
-            .take(BOOT_HANDOFF_MAX_NEXT_STEPS)
-            .cloned()
-            .collect(),
-        verification: c
-            .verification
-            .as_deref()
-            .map(|v| truncate_utf8_bytes(v, BOOT_HANDOFF_VERIFICATION_MAX_BYTES)),
-        tier: c.tier,
-    };
-    let mut fallbacks = Vec::with_capacity(2);
-    for max_bytes in [
-        BOOT_HANDOFF_SUMMARY_FALLBACK_BYTES,
-        BOOT_HANDOFF_SUMMARY_MIN_BYTES,
-    ] {
-        let fb = BootHandoffHint {
-            id: c.id.clone(),
-            at: c.at.clone(),
-            story: c.story.clone(),
-            branch: c.branch.clone(),
-            summary: truncate_utf8_bytes(&c.summary, max_bytes),
-            next_steps: Vec::new(),
-            verification: None,
-            tier: c.tier,
-        };
-        if fb != rich && fallbacks.last() != Some(&fb) {
-            fallbacks.push(fb);
-        }
-    }
-    (rich, fallbacks)
-}
-
-fn hint_within_cap(hint: &BootHandoffHint) -> Result<bool, DomainError> {
-    let json = serde_json::to_string(hint)
-        .map_err(|_| DomainError::new(ErrorCode::InternalError, "handoff hint encode failed"))?;
-    let bytes = json.len();
-    if bytes > BOOT_HANDOFF_MAX_BYTES {
-        return Ok(false);
-    }
-    if bytes <= BOOT_HANDOFF_MAX_TOKENS {
-        return Ok(true);
-    }
-    Ok(count_tokens(&json) <= BOOT_HANDOFF_MAX_TOKENS)
-}
-
-/// Truncates `s` to at most `max_bytes` UTF-8 bytes along a Unicode scalar boundary.
-#[must_use]
-pub fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
-    if s.len() <= max_bytes {
-        return s.to_owned();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    s[..end].to_owned()
 }
 
 fn finalize_truncated_boot(
@@ -1148,7 +1070,8 @@ mod tests {
         scoped_pin.id = "PS1".to_owned();
         scoped_pin.scoped = true;
 
-        // Confirm the 3 global pins are admitted right at the 12,288-byte ceiling.
+        // Future admission now reserves counter headroom, so this pre-v1.7.2 legacy witness is
+        // rejected for new commits while still booting cleanly with `truncated: true` if already stored.
         let v15_pins: Vec<BootHotItem> = [&p1, &p2, &p3]
             .iter()
             .map(|c| BootHotItem {
@@ -1165,47 +1088,51 @@ mod tests {
                 legacy_text: None,
             })
             .collect();
-        let bound = check_pin_admission(&v15_pins).expect("witness pins must be admitted");
-        assert_eq!(bound.bytes, PIN_ADMISSION_MAX_BYTES);
-        assert!(bound.tokens <= PIN_ADMISSION_MAX_TOKENS);
+        let over = check_pin_admission(&v15_pins).unwrap_err();
+        assert!(over.bytes > PIN_ADMISSION_MAX_BYTES);
 
         let mut input = base_input();
         input.active_memories = vec![p1, p2, p3, scoped_pin];
 
-        // Global boot at the exact admission ceiling (1,536 / 12,288) must succeed.
+        // Legacy global boot at the exact 1,536 / 12,288 ceiling succeeds AND marks `truncated: true`
+        // because `scopedOmitted` had to be dropped to fit.
         input.budget = EffectiveBudget {
             tokens: PIN_ADMISSION_MAX_TOKENS,
             bytes: PIN_ADMISSION_MAX_BYTES,
         };
-        let encoded = pack_boot_envelope(input.clone()).expect("admitted pins must fit boot");
-        assert_eq!(encoded.len(), PIN_ADMISSION_MAX_BYTES);
+        let encoded = pack_boot_envelope(input.clone()).expect("legacy pins must fit boot");
+        assert_eq!(encoded.len(), PIN_ADMISSION_MAX_BYTES - 1);
         assert!(count_tokens(&encoded) <= PIN_ADMISSION_MAX_TOKENS);
         let parsed: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(parsed["truncated"], true, "{parsed}");
         assert_eq!(parsed["data"]["hot"].as_array().unwrap().len(), 3);
         assert!(parsed["data"].get("scopedOmitted").is_none());
 
-        // 1 byte below the ceiling: error hint must report the exact 12,288-byte fallback floor.
+        // 1 byte below the degraded floor: error hint reports the exact 12,287-byte degraded floor.
         input.budget = EffectiveBudget {
             tokens: PIN_ADMISSION_MAX_TOKENS,
-            bytes: PIN_ADMISSION_MAX_BYTES - 1,
+            bytes: PIN_ADMISSION_MAX_BYTES - 2,
         };
         let err = pack_boot_envelope(input.clone()).unwrap_err();
         assert_eq!(err.code, ErrorCode::PinsOverBudget);
         let details = err.details.expect("retry details");
-        assert_eq!(details.needed_bytes, Some(PIN_ADMISSION_MAX_BYTES));
+        assert_eq!(details.needed_bytes, Some(PIN_ADMISSION_MAX_BYTES - 1));
         input.budget = EffectiveBudget {
             tokens: details.needed_tokens.unwrap(),
             bytes: details.needed_bytes.unwrap(),
         };
-        assert!(pack_boot_envelope(input.clone()).is_ok());
+        let retried = pack_boot_envelope(input.clone()).unwrap();
+        let retried_json: serde_json::Value = serde_json::from_str(&retried).unwrap();
+        assert_eq!(retried_json["truncated"], true);
 
-        // Under default ample budget, `scopedOmitted` is preserved.
+        // Under default ample budget, `scopedOmitted` is preserved with `truncated: false`.
         input.budget = EffectiveBudget {
             tokens: 4_096,
             bytes: 32_768,
         };
         let ample = pack_boot_envelope(input).unwrap();
         let ample_json: serde_json::Value = serde_json::from_str(&ample).unwrap();
+        assert_eq!(ample_json["truncated"], false);
         assert_eq!(ample_json["data"]["scopedOmitted"], 1);
     }
 

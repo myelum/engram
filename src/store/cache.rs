@@ -146,8 +146,15 @@ impl WorktreeCache {
             drop(tx);
             return self.update_discovery_watermark(phase, cursor, baseline_id, &[]);
         }
+        // If the worktree baseline drifted since the last `index --all`, clear `full_index_at` so
+        // advancing `baseline_id` for bounded discovery never makes an unindexed baseline look fresh.
         tx.execute(
-            "UPDATE cache_meta SET discovery_phase = ?1, discovery_cursor = ?2, baseline_id = ?3 WHERE singleton = 1",
+            "UPDATE cache_meta
+             SET discovery_phase = ?1,
+                 discovery_cursor = ?2,
+                 full_index_at = CASE WHEN baseline_id != ?3 THEN NULL ELSE full_index_at END,
+                 baseline_id = ?3
+             WHERE singleton = 1",
             params![phase, cursor, baseline_id],
         )
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed updating watermark"))?;
@@ -193,6 +200,33 @@ impl WorktreeCache {
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed marking full index"))?;
         tx.commit()
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed committing full index"))?;
+        Ok(true)
+    }
+
+    /// Invalidates any prior `index --all` completion marker when a full sweep was incomplete;
+    /// skips cleanly if DB is busy.
+    pub fn clear_full_index_completed(&mut self) -> Result<bool, DomainError> {
+        let tx = match self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+        {
+            Ok(tx) => tx,
+            Err(err) if is_sqlite_busy(&err) => return Ok(false),
+            Err(_) => {
+                return Err(DomainError::new(
+                    ErrorCode::IoError,
+                    "cache full-index clear tx failed",
+                ));
+            }
+        };
+        tx.execute(
+            "UPDATE cache_meta SET full_index_at = NULL WHERE singleton = 1",
+            [],
+        )
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed clearing full index marker"))?;
+        tx.commit().map_err(|_| {
+            DomainError::new(ErrorCode::IoError, "failed committing full index clear")
+        })?;
         Ok(true)
     }
 

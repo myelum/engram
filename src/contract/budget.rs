@@ -158,18 +158,31 @@ pub fn retry_hint(measurement: EnvelopeMeasurement) -> EnvelopeMeasurement {
 /// Splits the canonical boot envelope immediately after `t` in `"hot"`:
 /// - Charges `BOOT_PREFIX_MAX_BYTES` (137) as a token upper bound covering ANY legal 64-hex hash
 ///   and 20-byte UTC timestamp.
-/// - Counts exact `cl100k_base` tokens on the fixed suffix for both `truncated:false` and
-///   `truncated:true` (including escaped sorted pin rows and trailing LF) and takes the max.
+/// - Counts exact `cl100k_base` tokens on the fixed suffix across both `truncated:false|true` and
+///   worst-case v1.6 omission counters (`scopedOmitted` / `agentRowsOmitted` at `u32::MAX`) so
+///   newly admitted pin sets never collide with boot omission metadata at `1,536 / 12,288`.
 /// - Independently checks byte length against `PIN_ADMISSION_MAX_BYTES` (12,288).
 pub fn check_pin_admission(
     sorted_pins: &[BootHotItem],
 ) -> Result<EnvelopeMeasurement, EnvelopeMeasurement> {
     let pins_json = serde_json::to_string(sorted_pins).unwrap_or_else(|_| "[]".to_owned());
-    let suffix_false = format!("\":{pins_json},\"ready\":[]}},\"truncated\":false}}\n");
-    let suffix_true = format!("\":{pins_json},\"ready\":[]}},\"truncated\":true}}\n");
+    let suffixes = [
+        format!("\":{pins_json},\"ready\":[]}},\"truncated\":false}}\n"),
+        format!("\":{pins_json},\"ready\":[]}},\"truncated\":true}}\n"),
+        format!(
+            "\":{pins_json},\"ready\":[],\"scopedOmitted\":{},\"agentRowsOmitted\":{}}},\"truncated\":false}}\n",
+            u32::MAX,
+            u32::MAX
+        ),
+        format!(
+            "\":{pins_json},\"ready\":[],\"scopedOmitted\":{},\"agentRowsOmitted\":{}}},\"truncated\":true}}\n",
+            u32::MAX,
+            u32::MAX
+        ),
+    ];
 
-    let max_suffix_tokens = count_tokens(&suffix_false).max(count_tokens(&suffix_true));
-    let max_suffix_bytes = suffix_false.len().max(suffix_true.len());
+    let max_suffix_tokens = suffixes.iter().map(|s| count_tokens(s)).max().unwrap_or(0);
+    let max_suffix_bytes = suffixes.iter().map(String::len).max().unwrap_or(0);
 
     let worst = EnvelopeMeasurement {
         tokens: BOOT_PREFIX_MAX_BYTES + max_suffix_tokens,
@@ -398,7 +411,9 @@ mod tests {
         fn proptest_pin_admission_soundness(
             hash_bytes in prop::array::uniform32(any::<u8>()),
             text in "[a-zA-Z0-9 \"\\\\\\n\\t🚀é日本語]{1,64}",
-            truncated in any::<bool>()
+            truncated in any::<bool>(),
+            scoped_omitted in prop_oneof![Just(0u32), 1u32..=100, Just(u32::MAX)],
+            agent_rows_omitted in prop_oneof![Just(0u32), 1u32..=100, Just(u32::MAX)],
         ) {
             let pins = vec![BootHotItem {
                 id: "P1".to_owned(),
@@ -424,8 +439,8 @@ mod tests {
                         ready: Vec::new(),
                         focus: None,
                         latest_handoff: None,
-                        scoped_omitted: 0,
-                        agent_rows_omitted: 0,
+                        scoped_omitted,
+                        agent_rows_omitted,
                     },
                     truncated,
                 };

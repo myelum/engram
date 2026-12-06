@@ -185,23 +185,29 @@ pub fn evaluate_heartbeat(
         });
     }
 
-    if input.beat_seq != row.beat_seq.saturating_add(1) {
+    let next_seq = row
+        .beat_seq
+        .checked_add(1)
+        .filter(|&seq| seq <= i64::MAX as u64);
+    if Some(input.beat_seq) != next_seq {
+        let mut allowed = vec![format!("{} (replay)", row.beat_seq)];
+        if let Some(next) = next_seq {
+            allowed.push(next.to_string());
+        }
         return Err(DomainError::new(
             ErrorCode::InvalidTransition,
             "heartbeat beatSeq must advance monotonically by 1",
         )
-        .with_transition(
-            format!("beatSeq={}", row.beat_seq),
-            vec![
-                format!("{} (replay)", row.beat_seq),
-                row.beat_seq.saturating_add(1).to_string(),
-            ],
-            None,
-        ));
+        .with_transition(format!("beatSeq={}", row.beat_seq), allowed, None));
     }
 
     let model_changed = row.model != normalized_model;
-    let new_expires_at = input.now_secs + effective_ttl;
+    let new_expires_at = input.now_secs.checked_add(effective_ttl).ok_or_else(|| {
+        DomainError::new(
+            ErrorCode::ClockSkew,
+            "system clock out of representable timestamp range",
+        )
+    })?;
     Ok(HeartbeatDecision::Advance {
         new_expires_at,
         new_model: normalized_model,
@@ -623,6 +629,46 @@ mod tests {
             )
             .unwrap(),
             HeartbeatDecision::ReplayWithoutExtend { expires_at: 1090 }
+        );
+    }
+
+    #[test]
+    fn heartbeat_checked_timestamp_and_i64_max_seq_boundaries_never_overflow() {
+        let near_max = sample_claim(i64::MAX - 20, i64::MAX);
+        assert_eq!(
+            evaluate_heartbeat(
+                Some(&near_max),
+                HeartbeatInput {
+                    claim_id: 81,
+                    run: &near_max.run,
+                    beat_seq: 2,
+                    incoming_model: Some("qwen4-max"),
+                    ttl_override: Some(30),
+                    now_secs: i64::MAX - 10,
+                },
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::ClockSkew
+        );
+
+        let mut max_seq = sample_claim(1000, 1090);
+        max_seq.beat_seq = i64::MAX as u64;
+        assert_eq!(
+            evaluate_heartbeat(
+                Some(&max_seq),
+                HeartbeatInput {
+                    claim_id: 81,
+                    run: &max_seq.run,
+                    beat_seq: (i64::MAX as u64) + 1,
+                    incoming_model: Some("qwen4-max"),
+                    ttl_override: None,
+                    now_secs: 1010,
+                },
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::InvalidTransition
         );
     }
 

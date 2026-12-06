@@ -168,6 +168,8 @@ pub struct Lease {
     pub expires_at: i64,
     pub model: String,
     pub last_beat_model: Option<String>,
+    /// Explicitly tracked accepted effective TTL for the last beat (independent of `expires_at - last_heartbeat_at`).
+    pub last_beat_ttl: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -269,9 +271,8 @@ impl ModelState {
                 let seq = self.beat_seq(action);
                 let effective_ttl = action.ttl_override().unwrap_or(TTL);
                 if seq == lease.beat_seq {
-                    let recorded_ttl = lease.expires_at.saturating_sub(lease.last_heartbeat_at);
                     if lease.last_beat_model.as_deref() == self.incoming_model(action)
-                        && recorded_ttl == effective_ttl
+                        && lease.last_beat_ttl == Some(effective_ttl)
                     {
                         Expected::BeatReplay {
                             expires_at: lease.expires_at,
@@ -323,6 +324,7 @@ impl ModelState {
                     expires_at: self.now.saturating_add(TTL),
                     model: holder.model().to_owned(),
                     last_beat_model: None,
+                    last_beat_ttl: None,
                 });
                 next.next_token = self.next_token.saturating_add(1);
             }
@@ -341,6 +343,7 @@ impl ModelState {
                     expires_at: new_expires_at,
                     model: holder.model().to_owned(),
                     last_beat_model: Some(holder.model().to_owned()),
+                    last_beat_ttl: Some(action.ttl_override().unwrap_or(TTL)),
                 });
             }
             (Action::Release(_), Expected::Released) => next.lease = None,

@@ -278,9 +278,15 @@ fn neutralise_from(out: &mut String, start: usize) {
     out.push_str(&neutralise_active_markdown(&added));
 }
 
-/// Appends a line that carries caller, source or Git text, with its images and raw HTML defused.
+/// Appends a single heading/item line carrying caller, source, or Git text, with active Markdown
+/// defused and carriage returns stripped so filenames cannot overwrite terminal-rendered headings.
 fn push_inert_line(out: &mut String, line: &str) {
-    out.push_str(&neutralise_active_markdown(line));
+    let cleaned = neutralise_active_markdown(line);
+    if cleaned.contains('\r') {
+        out.extend(cleaned.chars().filter(|&c| c != '\r'));
+    } else {
+        out.push_str(&cleaned);
+    }
     out.push('\n');
 }
 

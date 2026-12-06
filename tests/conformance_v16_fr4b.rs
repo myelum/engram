@@ -344,3 +344,155 @@ fn v172_unreadable_subdir_does_not_prune_or_mark_full_index() {
     assert_eq!(visible["items"][0]["path"], "private/b.rs", "{visible}");
     assert!(visible["indexHint"].is_null(), "{visible}");
 }
+
+#[cfg(unix)]
+fn assert_stale_marker_cleared_and_kept(
+    app: &mut AppDispatcher,
+    paths: &ProjectPaths,
+    label: &str,
+) {
+    let (idx, rc) = run_json(
+        app,
+        json!({ "v": 1, "op": "index", "args": { "all": true } }),
+    );
+    assert_eq!(rc, 0, "{label}: {idx}");
+    let denied = idx["data"]["skipped"]["denied"].as_u64().unwrap_or(0);
+    let busy = idx["data"]["skipped"]["busy"].as_u64().unwrap_or(0);
+    assert!(denied + busy >= 1, "{label} must report skip: {idx}");
+    assert_eq!(
+        full_index_at(paths),
+        None,
+        "{label} must clear prior full_index_at"
+    );
+    assert_eq!(
+        cached_path_count(paths, "private/b.rs"),
+        1,
+        "{label} must not prune cached private/b.rs"
+    );
+    let store = LedgerStore::open(paths.clone()).unwrap();
+    let status = store.status(NOW).unwrap();
+    assert!(
+        status.cache_stale,
+        "{label}: status must report cache_stale=true: {status:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn v172_broken_gitignore_variants_clear_stale_full_index_and_do_not_prune() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::PathBuf;
+
+    struct RestoreFileMode(PathBuf);
+    impl Drop for RestoreFileMode {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o644));
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("non-git-root");
+    let private_dir = root.join("private");
+    let outside_rules = tmp.path().join("outside-ignore");
+    fs::create_dir_all(&private_dir).unwrap();
+    fs::write(&outside_rules, "*\n").unwrap();
+    fs::write(root.join("a.rs"), "pub fn alpha_only() {}\n").unwrap();
+    fs::write(private_dir.join("b.rs"), "pub fn private_beta_only() {}\n").unwrap();
+
+    let canonical = fs::canonicalize(&root).unwrap();
+    let paths = build_project_paths(
+        tmp.path().join("data"),
+        compute_project_key(None, &canonical),
+        compute_root_id(&canonical),
+        canonical.clone(),
+    );
+    LedgerStore::init_or_register_root(&paths, NOW).unwrap();
+    let clock = Arc::new(TestClock(AtomicI64::new(NOW)));
+    let mut app = AppDispatcher::open(paths.clone(), Capabilities::full(), clock).unwrap();
+
+    // Start with a completed full index (`full_index_at == Some(NOW)`).
+    let (idx, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "index", "args": { "all": true } }),
+    );
+    assert_eq!(rc, 0, "{idx}");
+    assert_eq!(full_index_at(&paths), Some(NOW));
+
+    let gi = canonical.join("private/.gitignore");
+
+    // 1. Malformed `.gitignore` (invalid reversed character range glob + non-UTF-8 bytes).
+    fs::write(&gi, "[z-a]\n").unwrap();
+    assert_stale_marker_cleared_and_kept(&mut app, &paths, "malformed glob .gitignore");
+    fs::write(&gi, b"\xff\xfe\n").unwrap();
+    assert_stale_marker_cleared_and_kept(&mut app, &paths, "non-utf8 .gitignore");
+    fs::remove_file(&gi).unwrap();
+    let (_, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "index", "args": { "all": true } }),
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(full_index_at(&paths), Some(NOW));
+
+    // 2. Symlinked `.gitignore` pointing to an outside file that ignores everything (`*`).
+    symlink(&outside_rules, &gi).unwrap();
+    assert_stale_marker_cleared_and_kept(&mut app, &paths, "symlinked .gitignore");
+    fs::remove_file(&gi).unwrap();
+    let (_, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "index", "args": { "all": true } }),
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(full_index_at(&paths), Some(NOW));
+
+    // 3. Unreadable `.gitignore` (`chmod 0o000`).
+    fs::write(&gi, "*.tmp\n").unwrap();
+    let guard = RestoreFileMode(gi.clone());
+    fs::set_permissions(&gi, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&gi).is_err() {
+        assert_stale_marker_cleared_and_kept(&mut app, &paths, "unreadable .gitignore");
+    }
+    drop(guard);
+}
+
+#[test]
+fn v172_discovery_baseline_drift_clears_full_index_marker() {
+    let (_tmp, paths, mut app) = setup_paged();
+    let (idx, rc) = run_json(
+        &mut app,
+        json!({ "v": 1, "op": "index", "args": { "all": true } }),
+    );
+    assert_eq!(rc, 0, "{idx}");
+    assert_eq!(full_index_at(&paths), Some(NOW));
+    drop(app);
+
+    let project_id: String = Connection::open(&paths.cache_db)
+        .unwrap()
+        .query_row(
+            "SELECT project_id FROM cache_meta WHERE singleton = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut cache = match engram::store::cache::WorktreeCache::open_existing(
+        &paths.cache_db,
+        &project_id,
+        &paths.root_id,
+        false,
+    )
+    .unwrap()
+    {
+        engram::store::cache::CacheOpenResult::Ready(c) => c,
+        _ => panic!("expected ready cache"),
+    };
+    let meta = cache.read_meta().unwrap();
+    // Same baseline preserves `full_index_at`.
+    cache
+        .update_discovery_watermark("untracked", "", &meta.baseline_id, &[])
+        .unwrap();
+    assert_eq!(cache.read_full_index_at().unwrap(), Some(NOW));
+    // Advancing `baseline_id` on drift clears `full_index_at`.
+    cache
+        .update_discovery_watermark("tracked", "", "drifted-baseline", &[])
+        .unwrap();
+    assert_eq!(cache.read_full_index_at().unwrap(), None);
+}

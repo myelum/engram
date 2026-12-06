@@ -15,8 +15,9 @@ use crate::source::discovery::{
 use crate::source::git::{compute_worktree_baseline, hash_working_blob};
 use crate::source::parser::{PARSER_VERSION, extract_symbols};
 use crate::source::paths::{
-    FileSkipReason, RepoIgnoreCache, RootHandle, language_for_path, read_confined_file_with_cache,
-    resolve_confined_spelling_with_cache, stat_confined_regular_file, validate_rel_path_syntax,
+    FileSkipReason, IgnoreDecision, RepoIgnoreCache, RootHandle, language_for_path,
+    read_confined_file_with_cache, resolve_confined_spelling_with_cache,
+    stat_confined_regular_file, validate_rel_path_syntax,
 };
 use crate::source::{INDEX_PAGE_SIZE, SourceEngine};
 use crate::store::cache::{CachedFileRow, WorktreeCache};
@@ -170,13 +171,23 @@ impl SourceEngine {
             indexed = indexed.saturating_add(i);
         }
         // Only a complete traversal can distinguish deleted paths from unreadable subtrees
-        // or stamp `full_index_at`; partial inventories keep cached paths and `indexHint` (FR4b).
+        // or stamp `full_index_at`; partial sweeps also clear any stale completion marker (FR4b).
+        let mut sweep_complete = enumerated.is_complete() && skipped.busy == 0;
         if enumerated.is_complete() {
-            prune_deleted_cached_paths(cache, all)?;
-            if skipped.busy == 0 {
-                let baseline = compute_worktree_baseline(self.root.path(), &self.git);
-                let _ = cache.mark_full_index_completed(now_secs, &baseline)?;
-            }
+            let prune_clean = prune_deleted_cached_paths(
+                &self.root,
+                cache,
+                all,
+                &mut ignore_cache,
+                &mut skipped,
+            )?;
+            sweep_complete &= prune_clean && skipped.busy == 0;
+        }
+        if sweep_complete {
+            let baseline = compute_worktree_baseline(self.root.path(), &self.git);
+            let _ = cache.mark_full_index_completed(now_secs, &baseline)?;
+        } else {
+            let _ = cache.clear_full_index_completed()?;
         }
         encode_fixed_envelope(
             &IndexData {
@@ -217,7 +228,13 @@ impl SourceEngine {
         let (checked, indexed, last_path) =
             self.index_batch(cache, page, now_secs, &mut ignore_cache, &mut skipped)?;
         if !has_more && enumerated.is_complete() {
-            prune_deleted_cached_paths(cache, all)?;
+            let _ = prune_deleted_cached_paths(
+                &self.root,
+                cache,
+                all,
+                &mut ignore_cache,
+                &mut skipped,
+            )?;
         }
 
         let next_cursor = has_more
@@ -359,17 +376,72 @@ impl SourceEngine {
     }
 }
 
-fn prune_deleted_cached_paths(
-    cache: &mut WorktreeCache,
-    live_entries: &[(String, Option<String>)],
-) -> Result<(), DomainError> {
-    let live_set: BTreeSet<&str> = live_entries.iter().map(|(p, _)| p.as_str()).collect();
-    for (cached_path, file_gen) in cache.list_cached_path_gens()? {
-        if !live_set.contains(cached_path.as_str()) {
-            let _ = cache.remove_file_fenced(&cached_path, file_gen)?;
+/// Outcome of revalidating a cached path absent from a walk before pruning it.
+pub(super) enum PruneDecision {
+    Prune,
+    KeepIncomplete,
+}
+
+/// Revalidates a cached path that did not appear in a walk so directory-swap races, unreadable
+/// ancestors, or broken ignore files never cause silent cache pruning.
+pub(super) fn classify_missing_cached_path(
+    root: &RootHandle,
+    cached_path: &str,
+    ignore_cache: &mut RepoIgnoreCache,
+    skipped: &mut SkippedCounts,
+) -> PruneDecision {
+    for (end, _) in cached_path.match_indices('/') {
+        let dir = &cached_path[..end];
+        match std::fs::symlink_metadata(root.path().join(dir).join(".git")) {
+            Ok(_) => return PruneDecision::Prune,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                skipped.denied = skipped.denied.saturating_add(1);
+                return PruneDecision::KeepIncomplete;
+            }
+            Err(_) => {
+                skipped.busy = skipped.busy.saturating_add(1);
+                return PruneDecision::KeepIncomplete;
+            }
         }
     }
-    Ok(())
+    match ignore_cache.evaluate(cached_path) {
+        IgnoreDecision::Ignored => PruneDecision::Prune,
+        IgnoreDecision::PolicyError => {
+            skipped.denied = skipped.denied.saturating_add(1);
+            PruneDecision::KeepIncomplete
+        }
+        IgnoreDecision::Allow => match stat_confined_regular_file(root, cached_path) {
+            Ok(_) | Err(FileSkipReason::Raced) => {
+                skipped.busy = skipped.busy.saturating_add(1);
+                PruneDecision::KeepIncomplete
+            }
+            Err(_) => PruneDecision::Prune,
+        },
+    }
+}
+
+fn prune_deleted_cached_paths(
+    root: &RootHandle,
+    cache: &mut WorktreeCache,
+    live_entries: &[(String, Option<String>)],
+    ignore_cache: &mut RepoIgnoreCache,
+    skipped: &mut SkippedCounts,
+) -> Result<bool, DomainError> {
+    let live_set: BTreeSet<&str> = live_entries.iter().map(|(p, _)| p.as_str()).collect();
+    let mut clean = true;
+    for (cached_path, file_gen) in cache.list_cached_path_gens()? {
+        if live_set.contains(cached_path.as_str()) {
+            continue;
+        }
+        match classify_missing_cached_path(root, &cached_path, ignore_cache, skipped) {
+            PruneDecision::Prune => {
+                let _ = cache.remove_file_fenced(&cached_path, file_gen)?;
+            }
+            PruneDecision::KeepIncomplete => clean = false,
+        }
+    }
+    Ok(clean)
 }
 
 fn preflight_worst_case_index_budget(
@@ -400,4 +472,39 @@ fn preflight_worst_case_index_budget(
         budget,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "unit test setup panics on failure")]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    #[test]
+    fn missing_cached_path_revalidation_blocks_prune_on_swap_race_and_allows_real_delete() {
+        let tmp = TempDir::new().unwrap();
+        let root_dir = tmp.path().join("repo");
+        fs::create_dir_all(root_dir.join("private")).unwrap();
+        fs::write(root_dir.join("private/b.rs"), "pub fn b() {}\n").unwrap();
+        let canonical = fs::canonicalize(&root_dir).unwrap();
+        let fs_id = crate::store::path_fs_identity(&canonical).unwrap();
+        let root = RootHandle::open(canonical, &fs_id).unwrap();
+        let mut ignore_cache = RepoIgnoreCache::new(root.path(), None);
+        let mut skipped = SkippedCounts::default();
+
+        // File still exists on disk (e.g. missed by a directory-swap race during walk): do not prune.
+        assert!(matches!(
+            classify_missing_cached_path(&root, "private/b.rs", &mut ignore_cache, &mut skipped),
+            PruneDecision::KeepIncomplete
+        ));
+        assert_eq!(skipped.busy, 1);
+
+        // Once genuinely deleted, revalidation allows pruning.
+        fs::remove_file(root_dir.join("private/b.rs")).unwrap();
+        assert!(matches!(
+            classify_missing_cached_path(&root, "private/b.rs", &mut ignore_cache, &mut skipped),
+            PruneDecision::Prune
+        ));
+    }
 }
