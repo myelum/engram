@@ -20,25 +20,22 @@ engram_grok_read_payload() {
 }
 
 # Fills the ENGRAM_GROK_* fields from the payload and the hook environment.
+# Passes the payload only via stdin (never argv) so hook content cannot leak to process listings.
 # Unreadable input leaves the surface as `agents` and the other fields empty.
 engram_grok_parse() {
-  local raw="${ENGRAM_GROK_PAYLOAD:-}" json_payload="null" fields
-  if [[ -n "$raw" ]] && printf '%s' "$raw" | jq -e . >/dev/null 2>&1; then
-    json_payload="$raw"
-  fi
-  fields="$(jq -nr \
+  local raw="${ENGRAM_GROK_PAYLOAD:-}" fields
+  fields="$(printf '%s' "$raw" | jq -Rsr \
     --arg grok_event "${GROK_HOOK_EVENT:-}" \
     --arg grok_session "${GROK_SESSION_ID:-}" \
     --arg grok_root "${GROK_WORKSPACE_ROOT:-}" \
-    --arg cursor_root "${CURSOR_PROJECT_DIR:-}" \
-    --argjson payload "$json_payload" '
+    --arg cursor_root "${CURSOR_PROJECT_DIR:-}" '
       def obj: if type == "object" then . else {} end;
       def plain: if type == "string" and (test("[\\x00-\\x1f]") | not) then . else "" end;
       def as_obj($t):
         if ($t | type) == "object" then $t
         elif ($t | type) == "string" then ($t | fromjson? // {})
         else {} end;
-      ($payload | obj) as $p
+      ((fromjson? // null) | obj) as $p
       | (as_obj($p.tool_input // $p.toolInput)) as $input
       | (if ($p.hookEventName // "") != ""
             or ($grok_event != "" and ($p.cursor_version // "") == "" and ($p.hook_event_name // "") == "")

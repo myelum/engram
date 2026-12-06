@@ -140,6 +140,8 @@ pub fn pack_boot_envelope(input: BootPackInput) -> Result<String, DomainError> {
     final_hot.truncate(pin_count);
     let final_data = BootData {
         hot: final_hot,
+        scoped_omitted: st.data.scoped_omitted,
+        agent_rows_omitted: st.data.agent_rows_omitted,
         ..base
     };
     let best_encoded = try_fit_boot(&final_data, true, input.budget)?.unwrap_or_default();
@@ -236,56 +238,66 @@ fn pack_optional_items(
     Ok(handoff_fallbacks)
 }
 
+fn try_fit_mandatory(
+    data: &BootData,
+    has_optional: bool,
+    budget: EffectiveBudget,
+) -> Result<Option<PackState>, DomainError> {
+    if let Some(enc) = try_fit_boot(data, false, budget)? {
+        return Ok(Some(PackState {
+            data: data.clone(),
+            best_encoded: enc,
+            truncated: false,
+            budget,
+        }));
+    }
+    if has_optional && let Some(enc) = try_fit_boot(data, true, budget)? {
+        return Ok(Some(PackState {
+            data: data.clone(),
+            best_encoded: enc,
+            truncated: true,
+            budget,
+        }));
+    }
+    Ok(None)
+}
+
 fn init_mandatory_pack(
     mut data: BootData,
     pins: Vec<BootHotItem>,
     has_optional: bool,
     budget: EffectiveBudget,
 ) -> Result<PackState, DomainError> {
-    let empty_fits = try_fit_boot(&data, false, budget)?.is_some()
-        || (has_optional && try_fit_boot(&data, true, budget)?.is_some());
+    let mut empty_floor = data.clone();
+    empty_floor.scoped_omitted = 0;
+    empty_floor.agent_rows_omitted = 0;
+    let empty_fits = try_fit_boot(&empty_floor, false, budget)?.is_some()
+        || (has_optional && try_fit_boot(&empty_floor, true, budget)?.is_some());
     if !empty_fits {
-        data.hot = pins;
-        let meas = measure_boot(&data, has_optional)?;
+        empty_floor.hot = pins.iter().map(BootHotItem::to_v15_shape).collect();
+        let meas = measure_boot(&empty_floor, has_optional)?;
         return Err(budget_too_small_error(meas.tokens, meas.bytes));
     }
 
     data.hot = pins;
-    if let Some(enc) = try_fit_boot(&data, false, budget)? {
-        return Ok(PackState {
-            data,
-            best_encoded: enc,
-            truncated: false,
-            budget,
-        });
+    if let Some(st) = try_fit_mandatory(&data, has_optional, budget)? {
+        return Ok(st);
     }
-    if has_optional && let Some(enc) = try_fit_boot(&data, true, budget)? {
-        return Ok(PackState {
-            data,
-            best_encoded: enc,
-            truncated: true,
-            budget,
-        });
+    // v1.6 row labels can push pins over the cap; fall back to the admitted 1.5 row shape first.
+    data.hot = data.hot.iter().map(BootHotItem::to_v15_shape).collect();
+    if let Some(st) = try_fit_mandatory(&data, has_optional, budget)? {
+        return Ok(st);
+    }
+    // v1.6 omission counters are outside the frozen 1.5 pin admission envelope; drop them only
+    // when they would push already-admitted global pins over budget.
+    if data.scoped_omitted > 0 || data.agent_rows_omitted > 0 {
+        data.scoped_omitted = 0;
+        data.agent_rows_omitted = 0;
+        if let Some(st) = try_fit_mandatory(&data, has_optional, budget)? {
+            return Ok(st);
+        }
     }
     let meas = measure_boot(&data, has_optional)?;
-    // v1.6 row labels can push pins over the cap; the admitted 1.5 shape is the floor.
-    data.hot = data.hot.iter().map(BootHotItem::to_v15_shape).collect();
-    if let Some(enc) = try_fit_boot(&data, false, budget)? {
-        return Ok(PackState {
-            data,
-            best_encoded: enc,
-            truncated: false,
-            budget,
-        });
-    }
-    if has_optional && let Some(enc) = try_fit_boot(&data, true, budget)? {
-        return Ok(PackState {
-            data,
-            best_encoded: enc,
-            truncated: true,
-            budget,
-        });
-    }
     Err(pins_over_budget_error(meas.tokens, meas.bytes))
 }
 
@@ -374,7 +386,14 @@ fn build_handoff_tiers(c: &BootHandoffCandidate) -> (BootHandoffHint, Vec<BootHa
 fn hint_within_cap(hint: &BootHandoffHint) -> Result<bool, DomainError> {
     let json = serde_json::to_string(hint)
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "handoff hint encode failed"))?;
-    Ok(json.len() <= BOOT_HANDOFF_MAX_BYTES && count_tokens(&json) <= BOOT_HANDOFF_MAX_TOKENS)
+    let bytes = json.len();
+    if bytes > BOOT_HANDOFF_MAX_BYTES {
+        return Ok(false);
+    }
+    if bytes <= BOOT_HANDOFF_MAX_TOKENS {
+        return Ok(true);
+    }
+    Ok(count_tokens(&json) <= BOOT_HANDOFF_MAX_TOKENS)
 }
 
 /// Truncates `s` to at most `max_bytes` UTF-8 bytes along a Unicode scalar boundary.
@@ -1091,16 +1110,206 @@ mod tests {
         };
         assert_eq!(pack_boot_envelope(input.clone()).unwrap(), legacy_enc);
 
-        // Below the 1.5 floor the packer still reports pins_over_budget.
+        // Below the 1.5 floor the packer still reports pins_over_budget with the fallback floor hint.
         input.budget = EffectiveBudget {
             tokens: legacy_meas.tokens,
             bytes: legacy_meas.bytes - 1,
         };
         let err = pack_boot_envelope(input).unwrap_err();
         assert_eq!(err.code, ErrorCode::PinsOverBudget);
+        let details = err.details.expect("retry details");
+        assert_eq!(
+            details.needed_bytes,
+            Some(legacy_meas.bytes.max(MIN_BUDGET_BYTES))
+        );
+    }
+
+    #[test]
+    fn v172_three_global_pins_plus_scoped_pin_fit_admission_cap_and_report_accurate_fallback_hint()
+    {
+        use crate::contract::{
+            PIN_ADMISSION_MAX_BYTES, PIN_ADMISSION_MAX_TOKENS, check_pin_admission,
+        };
+
+        let make_global = |id: &str, len: usize| {
+            let mut text = String::with_capacity(len);
+            text.push('a');
+            text.extend(std::iter::repeat_n(' ', len - 1));
+            assert_eq!(text.len(), len);
+            let mut c = pin_candidate(text);
+            c.id = id.to_owned();
+            c
+        };
+
+        let p1 = make_global("P1", 4_096);
+        let p2 = make_global("P2", 4_096);
+        let p3 = make_global("P3", 3_765);
+        let mut scoped_pin = pin_candidate("Scoped pin note".to_owned());
+        scoped_pin.id = "PS1".to_owned();
+        scoped_pin.scoped = true;
+
+        // Confirm the 3 global pins are admitted right at the 12,288-byte ceiling.
+        let v15_pins: Vec<BootHotItem> = [&p1, &p2, &p3]
+            .iter()
+            .map(|c| BootHotItem {
+                id: c.id.clone(),
+                kind: c.kind,
+                text: c.text.clone(),
+                heat: crate::core::heat::PIN_HEAT,
+                path: None,
+                title: None,
+                pinned: false,
+                origin: None,
+                verification_status: None,
+                contradicted_by: Vec::new(),
+                legacy_text: None,
+            })
+            .collect();
+        let bound = check_pin_admission(&v15_pins).expect("witness pins must be admitted");
+        assert_eq!(bound.bytes, PIN_ADMISSION_MAX_BYTES);
+        assert!(bound.tokens <= PIN_ADMISSION_MAX_TOKENS);
+
+        let mut input = base_input();
+        input.active_memories = vec![p1, p2, p3, scoped_pin];
+
+        // Global boot at the exact admission ceiling (1,536 / 12,288) must succeed.
+        input.budget = EffectiveBudget {
+            tokens: PIN_ADMISSION_MAX_TOKENS,
+            bytes: PIN_ADMISSION_MAX_BYTES,
+        };
+        let encoded = pack_boot_envelope(input.clone()).expect("admitted pins must fit boot");
+        assert_eq!(encoded.len(), PIN_ADMISSION_MAX_BYTES);
+        assert!(count_tokens(&encoded) <= PIN_ADMISSION_MAX_TOKENS);
+        let parsed: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(parsed["data"]["hot"].as_array().unwrap().len(), 3);
+        assert!(parsed["data"].get("scopedOmitted").is_none());
+
+        // 1 byte below the ceiling: error hint must report the exact 12,288-byte fallback floor.
+        input.budget = EffectiveBudget {
+            tokens: PIN_ADMISSION_MAX_TOKENS,
+            bytes: PIN_ADMISSION_MAX_BYTES - 1,
+        };
+        let err = pack_boot_envelope(input.clone()).unwrap_err();
+        assert_eq!(err.code, ErrorCode::PinsOverBudget);
+        let details = err.details.expect("retry details");
+        assert_eq!(details.needed_bytes, Some(PIN_ADMISSION_MAX_BYTES));
+        input.budget = EffectiveBudget {
+            tokens: details.needed_tokens.unwrap(),
+            bytes: details.needed_bytes.unwrap(),
+        };
+        assert!(pack_boot_envelope(input.clone()).is_ok());
+
+        // Under default ample budget, `scopedOmitted` is preserved.
+        input.budget = EffectiveBudget {
+            tokens: 4_096,
+            bytes: 32_768,
+        };
+        let ample = pack_boot_envelope(input).unwrap();
+        let ample_json: serde_json::Value = serde_json::from_str(&ample).unwrap();
+        assert_eq!(ample_json["data"]["scopedOmitted"], 1);
+    }
+
+    #[test]
+    fn v172_hint_within_cap_fast_path_matches_exact_tokenization() {
+        let cases = vec![
+            String::new(),
+            "short summary".to_owned(),
+            "a".repeat(1_400),
+            "a".repeat(1_536),
+            " ".repeat(4_000),
+            "x!y@".repeat(450),
+            "x!y@".repeat(900),
+            "🚀日本語 ".repeat(600),
+            "z".repeat(BOOT_HANDOFF_MAX_BYTES),
+        ];
+        for summary in cases {
+            let hint = BootHandoffHint {
+                id: "42".to_owned(),
+                at: "2026-12-06T00:00:00Z".to_owned(),
+                story: None,
+                branch: Some("main".to_owned()),
+                summary,
+                next_steps: Vec::new(),
+                verification: None,
+                tier: HandoffTier::Rich,
+            };
+            let json = serde_json::to_string(&hint).unwrap();
+            let expected = json.len() <= BOOT_HANDOFF_MAX_BYTES
+                && count_tokens(&json) <= BOOT_HANDOFF_MAX_TOKENS;
+            assert_eq!(
+                hint_within_cap(&hint).unwrap(),
+                expected,
+                "bytes={}",
+                json.len()
+            );
+        }
     }
 
     proptest! {
+        #[test]
+        fn proptest_admitted_pins_always_fit_global_boot_with_scoped_omitted_and_agent_cap(
+            texts in prop::collection::vec("[a-zA-Z0-9 \"\\\\\\n\\t🚀é]{1,120}", 1..=6),
+            scoped_count in 0usize..=4,
+            ordinary_count in 0usize..=4,
+            agent_cap in 0u16..=3,
+        ) {
+            use crate::contract::{
+                PIN_ADMISSION_MAX_BYTES, PIN_ADMISSION_MAX_TOKENS, check_pin_admission,
+            };
+            let t0 = 1_795_700_000;
+            let mut active = Vec::new();
+            let mut v15_pins = Vec::new();
+            for (idx, text) in texts.into_iter().enumerate() {
+                let id = format!("GP{idx}");
+                let mut c = pin_candidate(text.clone());
+                c.id = id.clone();
+                c.origin = "owner".to_owned();
+                c.verification = VerificationStatus::Verified;
+                active.push(c);
+                v15_pins.push(BootHotItem {
+                    id,
+                    kind: MemoryKind::Invariant,
+                    text,
+                    heat: crate::core::heat::PIN_HEAT,
+                    path: None,
+                    title: None,
+                    pinned: false,
+                    origin: None,
+                    verification_status: None,
+                    contradicted_by: Vec::new(),
+                    legacy_text: None,
+                });
+            }
+            v15_pins.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
+            for idx in 0..scoped_count {
+                let mut sc = pin_candidate(format!("scoped pin {idx}"));
+                sc.id = format!("SP{idx}");
+                sc.scoped = true;
+                active.push(sc);
+            }
+            for idx in 0..ordinary_count {
+                active.push(ordinary_candidate(
+                    &format!("ORD{idx}"),
+                    MemoryKind::Finding,
+                    "ordinary candidate",
+                    None,
+                ));
+            }
+            if check_pin_admission(&v15_pins).is_ok() {
+                let mut input = base_input();
+                input.as_of_secs = t0;
+                input.active_memories = active;
+                input.agent_row_cap = agent_cap;
+                input.budget = EffectiveBudget {
+                    tokens: PIN_ADMISSION_MAX_TOKENS,
+                    bytes: PIN_ADMISSION_MAX_BYTES,
+                };
+                let encoded = pack_boot_envelope(input).expect("admitted pins must fit global boot");
+                prop_assert!(encoded.len() <= PIN_ADMISSION_MAX_BYTES);
+                prop_assert!(count_tokens(&encoded) <= PIN_ADMISSION_MAX_TOKENS);
+            }
+        }
+
         #[test]
         fn proptest_pins_over_budget_retry_hints_always_succeed_for_escaped_unicode(
             text in "[a-zA-Z0-9 \"\\\\\\n\\t🚀é日本語]{40,220}",

@@ -5,19 +5,26 @@
 ///
 /// Code spans and autolinks stay as they are. Code spans are trusted only when every renderer must
 /// end each of them where it seems to end: a table, an unmatched backtick or a link destination
-/// that could hold one means escaping inside all of them. Text that can hold either construct also loses its control
-/// characters other than LF and TAB, as a terminal would drop them and join what they split.
+/// that could hold one means escaping inside all of them. Terminal control characters (such as ESC,
+/// BEL, NUL, DEL, and C1 CSI) are stripped from all text even when neither `!` nor `<` is present;
+/// text that can hold either active construct also drops CR so no renderer can join split markers.
 #[must_use]
 pub fn neutralise_active_markdown(markdown: &str) -> String {
     if !markdown.contains(['!', '<']) {
-        return markdown.to_owned();
+        if !markdown.chars().any(is_terminal_control) {
+            return markdown.to_owned();
+        }
+        return markdown
+            .chars()
+            .filter(|&c| !is_terminal_control(c))
+            .collect();
     }
     let chars: Vec<char> = markdown
         .chars()
-        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .filter(|&c| !is_active_stripped_control(c))
         .collect();
     let mut escapes = active_positions(&chars).into_iter().peekable();
-    let mut out = String::with_capacity(markdown.len());
+    let mut out = String::with_capacity(chars.len());
     for (i, c) in chars.into_iter().enumerate() {
         if escapes.next_if_eq(&i).is_some() {
             out.push('\\');
@@ -25,6 +32,14 @@ pub fn neutralise_active_markdown(markdown: &str) -> String {
         out.push(c);
     }
     out
+}
+
+fn is_terminal_control(c: char) -> bool {
+    c.is_control() && !matches!(c, '\n' | '\r' | '\t')
+}
+
+fn is_active_stripped_control(c: char) -> bool {
+    c.is_control() && !matches!(c, '\n' | '\t')
 }
 
 /// The ascending indexes of the `!` and `<` that need a backslash.
@@ -126,4 +141,49 @@ fn is_autolink(rest: &[char]) -> bool {
     }
     body.split_once('@')
         .is_some_and(|(local, domain)| made_of(local, "._+-") && made_of(domain, ".-"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn strips_terminal_control_chars_even_without_active_markdown_markers() {
+        assert_eq!(
+            neutralise_active_markdown("\x1b[31mred\x1b[0m"),
+            "[31mred[0m"
+        );
+        assert_eq!(
+            neutralise_active_markdown("path/\x07bell\x00\u{9b}name\x7f\n\tok"),
+            "path/bellname\n\tok"
+        );
+        assert_eq!(
+            neutralise_active_markdown("plain heading\n\tindented"),
+            "plain heading\n\tindented"
+        );
+        // CR in plain text survives for legacy JSON envelopes while active markers still drop CR.
+        assert_eq!(neutralise_active_markdown("line.\rkept"), "line.\rkept");
+        assert_eq!(neutralise_active_markdown("!\r[alt](url)"), "\\![alt](url)");
+    }
+
+    proptest! {
+        #[test]
+        fn proptest_output_never_contains_disallowed_control_chars(
+            s in "[a-zA-Z0-9 !<>\\[\\]`()\\n\\t\\r\\x00\\x07\\x1b\\x7f🚀é]{0,128}"
+        ) {
+            let out = neutralise_active_markdown(&s);
+            prop_assert!(
+                out.chars().all(|c| !is_terminal_control(c)),
+                "disallowed terminal control char survived in {out:?}"
+            );
+        }
+
+        #[test]
+        fn proptest_plain_printable_text_without_active_markers_roundtrips(
+            s in "[a-zA-Z0-9 _./:,;\\n\\t🚀é]{0,128}"
+        ) {
+            prop_assert_eq!(neutralise_active_markdown(&s), s);
+        }
+    }
 }

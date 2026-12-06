@@ -20,7 +20,9 @@ pub use crate::source::refresh::{
     PublishFileInput, RefreshOutcome, RefreshTarget, publish_verified_read, refresh_single_file,
 };
 pub(crate) use crate::source::refresh::{build_cached_rows, is_cached_row_unchanged};
-use crate::source::walk::{NestedBoundaries, build_pruned_walker, walk_worktree_files};
+use crate::source::walk::{
+    NestedBoundaries, build_pruned_walker, classify_walk_error, walk_worktree_files,
+};
 use crate::store::cache::{RowRestamp, WorktreeCache};
 
 /// Maximum time reserved for pre-FTS dirty discovery inside the 50 ms service deadline.
@@ -189,14 +191,27 @@ fn scan_walked_files(
     report: &mut DiscoveryReport,
     skipped: &mut SkippedCounts,
 ) -> Result<(), DomainError> {
-    let walker = build_pruned_walker(root.path(), git.common_dir.as_deref());
-    for entry in walker.build().flatten() {
+    let (walker, filter_errors) = build_pruned_walker(root.path(), git.common_dir.as_deref());
+    for item in walker.build() {
         if st.start.elapsed() >= DISCOVERY_TIME_RESERVE {
             report.exhausted = true;
             st.wrapped = false;
             skipped.discovery_limit += 1;
             break;
         }
+        let entry = match item {
+            Ok(entry) => entry,
+            Err(err) => {
+                let (mut denied, mut io_other) = (0u32, 0u32);
+                classify_walk_error(&err, &mut denied, &mut io_other);
+                if denied > 0 || io_other > 0 {
+                    skipped.denied = skipped.denied.saturating_add(denied);
+                    skipped.busy = skipped.busy.saturating_add(io_other);
+                    report.exhausted = true;
+                }
+                continue;
+            }
+        };
         let Some(ft) = entry.file_type() else {
             continue;
         };
@@ -233,6 +248,12 @@ fn scan_walked_files(
         )? {
             break;
         }
+    }
+    let (filter_denied, filter_io) = filter_errors.snapshot();
+    if filter_denied > 0 || filter_io > 0 {
+        skipped.denied = skipped.denied.saturating_add(filter_denied);
+        skipped.busy = skipped.busy.saturating_add(filter_io);
+        report.exhausted = true;
     }
     Ok(())
 }
@@ -307,6 +328,28 @@ fn visit_discovery_candidate(
     Ok(true)
 }
 
+/// Result of enumerating eligible worktree files, including whether traversal completed cleanly.
+#[derive(Debug, Default)]
+pub struct EnumeratedFiles {
+    pub entries: Vec<(String, Option<String>)>,
+    pub walk_denied: u32,
+    pub walk_io_errors: u32,
+}
+
+impl EnumeratedFiles {
+    /// Returns `true` when the filesystem walk encountered no permission or I/O traversal errors.
+    #[must_use]
+    pub const fn is_complete(&self) -> bool {
+        self.walk_denied == 0 && self.walk_io_errors == 0
+    }
+
+    /// Adds any walk-time traversal failures to `skipped`.
+    pub fn record_walk_skips(&self, skipped: &mut SkippedCounts) {
+        skipped.denied = skipped.denied.saturating_add(self.walk_denied);
+        skipped.busy = skipped.busy.saturating_add(self.walk_io_errors);
+    }
+}
+
 /// Enumerates all eligible source files in a worktree in deterministic binary UTF-8 path order,
 /// respecting `.gitignore`, non-overridable exclusions and nested `.git` boundaries
 /// (`ARCHITECTURE.md:150, 176`).
@@ -316,18 +359,18 @@ pub fn enumerate_eligible_files(
     git: &GitWorktreeInfo,
 ) -> Vec<(String, Option<String>)> {
     let mut ignore_cache = RepoIgnoreCache::new(root.path(), git.common_dir.as_deref());
-    enumerate_eligible_files_with_cache(root, git, &mut ignore_cache)
+    enumerate_eligible_files_with_cache(root, git, &mut ignore_cache).entries
 }
 
 /// Enumerates all eligible source files using a caller-owned per-operation `RepoIgnoreCache`
 /// so `.gitignore` / `.git/info/exclude` files are parsed at most once across enumeration and
-/// subsequent indexing reads.
+/// subsequent indexing reads, while preserving walk completeness metadata.
 #[must_use]
 pub fn enumerate_eligible_files_with_cache(
     root: &RootHandle,
     git: &GitWorktreeInfo,
     ignore_cache: &mut RepoIgnoreCache,
-) -> Vec<(String, Option<String>)> {
+) -> EnumeratedFiles {
     let mut merged: BTreeMap<String, Option<String>> = BTreeMap::new();
     if let Some(hints) = read_git_index_hints_for_git(root.path(), git) {
         let mut nested = NestedBoundaries::new(root.path());
@@ -337,12 +380,17 @@ pub fn enumerate_eligible_files_with_cache(
             }
         }
     }
-    for rel in walk_worktree_files(root.path(), git.common_dir.as_deref()) {
+    let walked = walk_worktree_files(root.path(), git.common_dir.as_deref());
+    for rel in walked.files {
         if !merged.contains_key(&rel) && !ignore_cache.is_ignored(&rel) {
             merged.insert(rel, None);
         }
     }
-    merged.into_iter().collect()
+    EnumeratedFiles {
+        entries: merged.into_iter().collect(),
+        walk_denied: walked.denied_errors,
+        walk_io_errors: walked.io_errors,
+    }
 }
 
 /// Probes whether `rel_path` needs refresh; returns `Some(estimated_bytes)` if dirty/deleted, else `None`.

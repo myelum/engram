@@ -11,7 +11,7 @@ use crate::core::ledger::{
 use crate::store::map_sqlite_read_err;
 pub use crate::store::rev_store::{
     StoredMemoryRev, StoredTicketRev, insert_memory_rev, insert_ticket_rev, intern_memory_text,
-    load_memory_rev, load_ticket_rev, load_ticket_revs,
+    load_memory_rev, load_memory_revs_by_hash, load_ticket_rev, load_ticket_revs,
 };
 
 /// Sealed set table family descriptor for the 3 id->rev sets.

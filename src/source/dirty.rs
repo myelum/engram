@@ -312,13 +312,15 @@ fn collect_untracked(
     if truncated {
         return (out, true);
     }
-    let walk = build_pruned_walker(root, common_dir).build();
+    let (walker, filter_errors) = build_pruned_walker(root, common_dir);
+    let walk = walker.build();
     for (examined, entry) in walk.enumerate() {
         if examined >= budget.walk_entries || budget.expired() {
             truncated = true;
             break;
         }
         let Ok(entry) = entry else {
+            truncated = true;
             continue;
         };
         if !entry.file_type().is_some_and(|ft| ft.is_file()) {
@@ -343,6 +345,10 @@ fn collect_untracked(
             break;
         }
         out.push(rel);
+    }
+    let (filter_denied, filter_io) = filter_errors.snapshot();
+    if filter_denied > 0 || filter_io > 0 {
+        truncated = true;
     }
     (out, truncated)
 }

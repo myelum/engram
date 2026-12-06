@@ -157,7 +157,10 @@ impl SourceEngine {
     ) -> Result<String, DomainError> {
         let mut ignore_cache =
             RepoIgnoreCache::new(self.root.path(), self.git.common_dir.as_deref());
-        let all = enumerate_eligible_files_with_cache(&self.root, &self.git, &mut ignore_cache);
+        let enumerated =
+            enumerate_eligible_files_with_cache(&self.root, &self.git, &mut ignore_cache);
+        enumerated.record_walk_skips(&mut skipped);
+        let all = &enumerated.entries;
         let mut checked = 0u32;
         let mut indexed = 0u32;
         for chunk in all.chunks(INDEX_PAGE_SIZE) {
@@ -166,12 +169,14 @@ impl SourceEngine {
             checked = checked.saturating_add(c);
             indexed = indexed.saturating_add(i);
         }
-        prune_deleted_cached_paths(cache, &all)?;
-        // Only a clean, complete sweep marks completion: a busy/raced skip leaves files
-        // unindexed, so `indexHint` must survive until a later sweep indexes them (FR4b).
-        if skipped.busy == 0 {
-            let baseline = compute_worktree_baseline(self.root.path(), &self.git);
-            let _ = cache.mark_full_index_completed(now_secs, &baseline)?;
+        // Only a complete traversal can distinguish deleted paths from unreadable subtrees
+        // or stamp `full_index_at`; partial inventories keep cached paths and `indexHint` (FR4b).
+        if enumerated.is_complete() {
+            prune_deleted_cached_paths(cache, all)?;
+            if skipped.busy == 0 {
+                let baseline = compute_worktree_baseline(self.root.path(), &self.git);
+                let _ = cache.mark_full_index_completed(now_secs, &baseline)?;
+            }
         }
         encode_fixed_envelope(
             &IndexData {
@@ -197,9 +202,12 @@ impl SourceEngine {
         let resume = validate_index_cursor(cursor, &meta.incarnation)?;
         let mut ignore_cache =
             RepoIgnoreCache::new(self.root.path(), self.git.common_dir.as_deref());
-        let all = enumerate_eligible_files_with_cache(&self.root, &self.git, &mut ignore_cache);
+        let enumerated =
+            enumerate_eligible_files_with_cache(&self.root, &self.git, &mut ignore_cache);
+        enumerated.record_walk_skips(&mut skipped);
+        let all = &enumerated.entries;
         let start_idx = match resume {
-            Some(rk) => rk.start_index_after(&all)?,
+            Some(rk) => rk.start_index_after(all)?,
             None => 0,
         };
         let remaining = &all[start_idx..];
@@ -208,8 +216,8 @@ impl SourceEngine {
 
         let (checked, indexed, last_path) =
             self.index_batch(cache, page, now_secs, &mut ignore_cache, &mut skipped)?;
-        if !has_more {
-            prune_deleted_cached_paths(cache, &all)?;
+        if !has_more && enumerated.is_complete() {
+            prune_deleted_cached_paths(cache, all)?;
         }
 
         let next_cursor = has_more

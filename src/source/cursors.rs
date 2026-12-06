@@ -5,8 +5,8 @@ use sha2::{Digest, Sha256};
 
 use crate::contract::{
     Coverage, CursorPayload, DomainError, EffectiveBudget, EnvelopeOk, ErrorCode, ErrorDetails,
-    RecallData, SkippedCounts, WIRE_VERSION, decode_cursor, encode_cursor, encode_envelope_with_lf,
-    fits, retry_hint,
+    RecallData, SkippedCounts, WIRE_VERSION, decode_cursor, encode_cursor, encode_envelope_if_fits,
+    encode_envelope_with_lf, retry_hint,
 };
 use crate::source::git::{GitWorktreeInfo, hash_working_blob};
 use crate::source::paths::{
@@ -265,19 +265,21 @@ pub(super) fn encode_fixed_envelope<T: serde::Serialize>(
         data,
         truncated,
     };
-    let (encoded, meas) = encode_envelope_with_lf(&env)
-        .map_err(|_| DomainError::new(ErrorCode::InternalError, "response encode failed"))?;
-    if !fits(meas, budget) {
-        let needed = retry_hint(meas);
-        return Err(DomainError::new(
-            ErrorCode::BudgetTooSmall,
-            "response exceeds requested budget",
-        )
-        .with_details(ErrorDetails {
-            needed_tokens: Some(needed.tokens),
-            needed_bytes: Some(needed.bytes),
-            ..ErrorDetails::default()
-        }));
+    if let Some(encoded) = encode_envelope_if_fits(&env, budget)
+        .map_err(|_| DomainError::new(ErrorCode::InternalError, "response encode failed"))?
+    {
+        return Ok(encoded);
     }
-    Ok(encoded)
+    let (_, meas) = encode_envelope_with_lf(&env)
+        .map_err(|_| DomainError::new(ErrorCode::InternalError, "response encode failed"))?;
+    let needed = retry_hint(meas);
+    Err(DomainError::new(
+        ErrorCode::BudgetTooSmall,
+        "response exceeds requested budget",
+    )
+    .with_details(ErrorDetails {
+        needed_tokens: Some(needed.tokens),
+        needed_bytes: Some(needed.bytes),
+        ..ErrorDetails::default()
+    }))
 }

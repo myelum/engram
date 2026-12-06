@@ -21,7 +21,8 @@ use crate::store::ledger_read::{
     digest_filter, pack_paged_list, resolve_snapshot_tx, validate_cursor_if_present,
 };
 use crate::store::ledger_sets::{
-    IdSetKind, StoredMemoryRev, load_edge_set, load_id_set_map, load_memory_rev, load_ticket_revs,
+    IdSetKind, StoredMemoryRev, load_edge_set, load_id_set_map, load_memory_revs_by_hash,
+    load_ticket_revs,
 };
 use crate::store::link_graph::strong_components;
 use crate::store::settings_store::load_settings_tx;
@@ -212,16 +213,35 @@ pub(crate) fn load_live_memories(
     active_map: &BTreeMap<String, [u8; 32]>,
     as_of_secs: i64,
 ) -> Result<Vec<LiveMemory>, DomainError> {
+    let unique_revs: BTreeSet<[u8; 32]> = active_map.values().copied().collect();
+    let mut loaded = load_memory_revs_by_hash(conn, &unique_revs)?;
     let mut live = Vec::with_capacity(active_map.len());
     for rev in active_map.values() {
-        let m = load_memory_rev(conn, rev)?;
+        let Some(m) = loaded.get(rev) else {
+            return Err(DomainError::new(
+                ErrorCode::Corrupt,
+                "missing memory_rev row",
+            ));
+        };
         // Expiry is judged at `asOf`, not the clock, so a historic boot reproduces.
         if m.draft || m.expires_at.is_some_and(|exp| exp <= as_of_secs) {
             continue;
         }
-        live.push(m);
+        live.push(m.clone());
     }
-    apply_revision_links(conn, live)
+    let mut missing_links = BTreeSet::new();
+    for m in &live {
+        for rev in m.supersedes.iter().chain(m.contradicts.iter()) {
+            let hash = decode_hex_hash(rev)?;
+            if !loaded.contains_key(&hash) {
+                missing_links.insert(hash);
+            }
+        }
+    }
+    if !missing_links.is_empty() {
+        loaded.extend(load_memory_revs_by_hash(conn, &missing_links)?);
+    }
+    apply_revision_links(&loaded, live)
 }
 
 /// What a link speaks about: a memory id with one text and title. Touch, pin and outcome revisions
@@ -234,15 +254,21 @@ fn wording(m: &StoredMemoryRev) -> Wording {
 
 /// Resolves linked revision hashes to wordings. A link to the source's own id asserts nothing.
 fn linked_wordings(
-    conn: &Connection,
+    loaded: &BTreeMap<[u8; 32], StoredMemoryRev>,
     source_id: &str,
     revs: &[String],
 ) -> Result<Vec<Wording>, DomainError> {
     let mut out = Vec::with_capacity(revs.len());
     for rev in revs {
-        let target = load_memory_rev(conn, &decode_hex_hash(rev)?)?;
+        let hash = decode_hex_hash(rev)?;
+        let Some(target) = loaded.get(&hash) else {
+            return Err(DomainError::new(
+                ErrorCode::Corrupt,
+                "missing memory_rev row",
+            ));
+        };
         if target.id != source_id {
-            out.push(wording(&target));
+            out.push(wording(target));
         }
     }
     Ok(out)
@@ -253,7 +279,7 @@ fn linked_wordings(
 /// contradicted one names its first contradictors.
 /// Drafts and expired memories are already gone, so a row never shown cannot remove another.
 fn apply_revision_links(
-    conn: &Connection,
+    loaded: &BTreeMap<[u8; 32], StoredMemoryRev>,
     live: Vec<StoredMemoryRev>,
 ) -> Result<Vec<LiveMemory>, DomainError> {
     let position: BTreeMap<Wording, usize> = live.iter().map(wording).zip(0..).collect();
@@ -261,14 +287,14 @@ fn apply_revision_links(
     let mut supersedes: Vec<Vec<usize>> = Vec::with_capacity(live.len());
     let mut contradictors: BTreeMap<Wording, Vec<String>> = BTreeMap::new();
     for m in &live {
-        let targets = linked_wordings(conn, &m.id, &m.supersedes)?;
+        let targets = linked_wordings(loaded, &m.id, &m.supersedes)?;
         supersedes.push(
             targets
                 .iter()
                 .filter_map(|t| position.get(t).copied())
                 .collect(),
         );
-        for target in linked_wordings(conn, &m.id, &m.contradicts)? {
+        for target in linked_wordings(loaded, &m.id, &m.contradicts)? {
             let ids = contradictors.entry(target).or_default();
             // A repeated link from one memory arrives back to back, so `last` catches it.
             if ids.len() < MAX_CONTRADICTED_BY && ids.last() != Some(&m.id) {

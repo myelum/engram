@@ -7,6 +7,8 @@ set -euo pipefail
 
 readonly BOOT_TIMEOUT_SECS=3
 readonly HANDOFF_TIMEOUT_SECS=3
+# A boot or handoff read that ignores TERM is killed this much later.
+readonly KILL_AFTER_SECS=0.5
 readonly GIT_TIMEOUT_SECS=2
 readonly TOTAL_DEADLINE_SECS=8
 readonly MAX_BLOCK_BYTES=9600
@@ -53,7 +55,8 @@ run_boot() {
   args=(--root "$1" --read-only boot)
   [[ -z "${2:-}" ]] || args+=(--budget "$2")
   [[ -z "$story" ]] || args+=(--story "$story")
-  boot_env="$(timeout "$limit" "$engram_bin" "${args[@]}" 2>/dev/null </dev/null)" || rc=$?
+  boot_env="$(timeout -k "$KILL_AFTER_SECS" "$limit" "$engram_bin" "${args[@]}" \
+    2>/dev/null </dev/null)" || rc=$?
   if ((rc == 124 || rc == 137)); then boot_env=""; boot_reason="timeout"; return 1; fi
   if [[ -z "$boot_env" ]]; then boot_reason="error:exit_${rc}"; return 1; fi
 }
@@ -80,8 +83,9 @@ read_handoff() {
   handoff_env=""
   handoff_reason=""
   if ! limit="$(step_limit "$HANDOFF_TIMEOUT_SECS")"; then handoff_reason="timeout"; return 1; fi
-  handoff_env="$(timeout "$limit" "$engram_bin" --root "$1" --read-only handoff --id "$2" \
-    --budget "$MAX_BUDGET_TOKENS" --budget-bytes "$MAX_BUDGET_BYTES" 2>/dev/null </dev/null)" || rc=$?
+  handoff_env="$(timeout -k "$KILL_AFTER_SECS" "$limit" "$engram_bin" --root "$1" \
+    --read-only handoff --id "$2" --budget "$MAX_BUDGET_TOKENS" \
+    --budget-bytes "$MAX_BUDGET_BYTES" 2>/dev/null </dev/null)" || rc=$?
   if ((rc == 124 || rc == 137)); then handoff_env=""; handoff_reason="timeout"; return 1; fi
   if [[ -z "$handoff_env" ]]; then handoff_reason="error:exit_${rc}"; return 1; fi
 }
