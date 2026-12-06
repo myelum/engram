@@ -13,7 +13,8 @@ use crate::source::git::{
 pub use crate::source::indexing::can_stat_skip_bulk_file;
 use crate::source::parser::PARSER_VERSION;
 use crate::source::paths::{
-    RepoIgnoreCache, RootHandle, is_excluded_relative_path, language_for_path, metadata_mtime_ns,
+    IgnoreDecision, RepoIgnoreCache, RootHandle, is_excluded_relative_path, language_for_path,
+    metadata_mtime_ns,
 };
 use crate::source::refresh::refresh_deferring_restamp;
 pub use crate::source::refresh::{
@@ -21,7 +22,8 @@ pub use crate::source::refresh::{
 };
 pub(crate) use crate::source::refresh::{build_cached_rows, is_cached_row_unchanged};
 use crate::source::walk::{
-    NestedBoundaries, build_pruned_walker, classify_walk_error, walk_worktree_files,
+    NestedBoundaries, build_pruned_walker, classify_walk_error, probe_dir_gitignore,
+    walk_worktree_files,
 };
 use crate::store::cache::{RowRestamp, WorktreeCache};
 
@@ -176,6 +178,19 @@ fn scan_tracked_hints(
     Ok(())
 }
 
+fn record_discovery_walk_errors(
+    denied: u32,
+    io_other: u32,
+    skipped: &mut SkippedCounts,
+    report: &mut DiscoveryReport,
+) {
+    if denied > 0 || io_other > 0 {
+        skipped.denied = skipped.denied.saturating_add(denied);
+        skipped.busy = skipped.busy.saturating_add(io_other);
+        report.exhausted = true;
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "streamed directory walk shares discovery budget and watermark state"
@@ -204,17 +219,24 @@ fn scan_walked_files(
             Err(err) => {
                 let (mut denied, mut io_other) = (0u32, 0u32);
                 classify_walk_error(&err, &mut denied, &mut io_other);
-                if denied > 0 || io_other > 0 {
-                    skipped.denied = skipped.denied.saturating_add(denied);
-                    skipped.busy = skipped.busy.saturating_add(io_other);
-                    report.exhausted = true;
-                }
+                record_discovery_walk_errors(denied, io_other, skipped, report);
                 continue;
             }
         };
+        if let Some(err) = entry.error() {
+            let (mut denied, mut io_other) = (0u32, 0u32);
+            classify_walk_error(err, &mut denied, &mut io_other);
+            record_discovery_walk_errors(denied, io_other, skipped, report);
+        }
         let Some(ft) = entry.file_type() else {
             continue;
         };
+        if ft.is_dir() {
+            let (mut denied, mut io_other) = (0u32, 0u32);
+            probe_dir_gitignore(entry.path(), &mut denied, &mut io_other);
+            record_discovery_walk_errors(denied, io_other, skipped, report);
+            continue;
+        }
         if !ft.is_file() {
             continue;
         }
@@ -250,11 +272,7 @@ fn scan_walked_files(
         }
     }
     let (filter_denied, filter_io) = filter_errors.snapshot();
-    if filter_denied > 0 || filter_io > 0 {
-        skipped.denied = skipped.denied.saturating_add(filter_denied);
-        skipped.busy = skipped.busy.saturating_add(filter_io);
-        report.exhausted = true;
-    }
+    record_discovery_walk_errors(filter_denied, filter_io, skipped, report);
     Ok(())
 }
 
@@ -372,23 +390,39 @@ pub fn enumerate_eligible_files_with_cache(
     ignore_cache: &mut RepoIgnoreCache,
 ) -> EnumeratedFiles {
     let mut merged: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut policy_denied = 0u32;
     if let Some(hints) = read_git_index_hints_for_git(root.path(), git) {
         let mut nested = NestedBoundaries::new(root.path());
         for (path, hint) in hints {
-            if !ignore_cache.is_ignored(&path) && !nested.contains(&path) {
-                merged.insert(path, Some(hint.index_oid));
+            match ignore_cache.evaluate(&path) {
+                IgnoreDecision::Allow if !nested.contains(&path) => {
+                    merged.insert(path, Some(hint.index_oid));
+                }
+                IgnoreDecision::PolicyError => {
+                    policy_denied = policy_denied.saturating_add(1);
+                }
+                _ => {}
             }
         }
     }
     let walked = walk_worktree_files(root.path(), git.common_dir.as_deref());
     for rel in walked.files {
-        if !merged.contains_key(&rel) && !ignore_cache.is_ignored(&rel) {
-            merged.insert(rel, None);
+        if merged.contains_key(&rel) {
+            continue;
+        }
+        match ignore_cache.evaluate(&rel) {
+            IgnoreDecision::Allow => {
+                merged.insert(rel, None);
+            }
+            IgnoreDecision::PolicyError => {
+                policy_denied = policy_denied.saturating_add(1);
+            }
+            IgnoreDecision::Ignored => {}
         }
     }
     EnumeratedFiles {
         entries: merged.into_iter().collect(),
-        walk_denied: walked.denied_errors,
+        walk_denied: walked.denied_errors.saturating_add(policy_denied),
         walk_io_errors: walked.io_errors,
     }
 }

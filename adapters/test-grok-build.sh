@@ -221,12 +221,41 @@ EOF
     fail "truncated payload leaked into jq argv"
   fi
 
-  # TERM-ignoring child under engram-handoff-start.sh must be force-killed by timeout -k.
-  local fake="$tmp/term-ignoring-engram" start elapsed out
-  cat >"$fake" <<'EOF'
+  # Raw NUL byte in stdin (e.g. `Wr\0ite`) must NOT be stripped into a valid tool name.
+  parsed="$(printf '{"hook_event_name":"postToolUse","session_id":"s1","cwd":"/tmp","cursor_version":"1.0.0","tool_name":"Wr\0ite","tool_input":{"file_path":"src/secret.rs"}}' \
+    | PATH="$shim_dir:$PATH" bash -c '
+      set -euo pipefail
+      source "$1/payload.sh"
+      engram_grok_read_payload
+      engram_grok_parse
+      printf "%s|%s|%s|%s\n" "$ENGRAM_GROK_SURFACE" "$ENGRAM_GROK_EVENT" "$ENGRAM_GROK_TOOL" "$ENGRAM_GROK_FILE"
+    ' _ "$GROK")"
+  [[ "$parsed" == "agents|||" ]] || fail "NUL-byte payload was not rejected: $parsed"
+
+  # Oversize payload (> 65,536 bytes, even with valid leading JSON) must fail closed.
+  parsed="$({
+      printf '{"hook_event_name":"postToolUse","session_id":"s1","cwd":"/tmp","cursor_version":"1.0.0","tool_name":"Write","tool_input":{"file_path":"src/secret.rs"}}'
+      printf '%*s' 65600 ''
+    } | PATH="$shim_dir:$PATH" bash -c '
+      set -euo pipefail
+      source "$1/payload.sh"
+      engram_grok_read_payload
+      engram_grok_parse
+      printf "%s|%s|%s|%s\n" "$ENGRAM_GROK_SURFACE" "$ENGRAM_GROK_EVENT" "$ENGRAM_GROK_TOOL" "$ENGRAM_GROK_FILE"
+    ' _ "$GROK")"
+  [[ "$parsed" == "agents|||" ]] || fail "oversize payload (>64 KiB) was not rejected: $parsed"
+
+  # TERM-ignoring child AND TERM-ignoring descendant under engram-handoff-start.sh must both be killed.
+  local fake="$tmp/term-ignoring-engram" desc_pid_file="$tmp/desc.pid" desc_pid="" start elapsed out
+  cat >"$fake" <<EOF
 #!/usr/bin/env bash
 trap '' TERM
-exec sleep 15
+(
+  trap '' TERM
+  exec sleep 15
+) &
+printf '%s\n' "\$!" >"$desc_pid_file"
+wait
 EOF
   chmod +x "$fake"
   start="$SECONDS"
@@ -235,6 +264,13 @@ EOF
   elapsed=$((SECONDS - start))
   expect_empty "$out" "TERM-ignoring handoff-start child"
   ((elapsed <= 6)) || fail "TERM-ignoring handoff-start child was not force-killed (${elapsed}s)"
+  if [[ -s "$desc_pid_file" ]]; then
+    desc_pid="$(cat "$desc_pid_file")"
+    if [[ "$desc_pid" =~ ^[0-9]+$ ]] && kill -0 "$desc_pid" 2>/dev/null; then
+      kill -9 "$desc_pid" 2>/dev/null || true
+      fail "TERM-ignoring descendant pid $desc_pid survived timeout -k"
+    fi
+  fi
 }
 
 test_hook_timeouts

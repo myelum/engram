@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use ignore::WalkBuilder;
 
 use crate::source::paths::{EXCLUDED_DIRS, is_excluded_relative_path, language_for_path};
+use crate::source::policy::is_reparse_or_symlink;
 use crate::store::roots::has_git_entry;
 
 /// Traversal errors observed inside `filter_entry` (e.g. an unreadable directory whose `.git`
@@ -109,14 +110,28 @@ pub(crate) fn build_pruned_walker(
         });
     if let Some(common) = git_common_dir {
         let exclude = common.join("info").join("exclude");
-        if let Ok(meta) = fs::symlink_metadata(&exclude)
-            && !meta.file_type().is_symlink()
-            && meta.is_file()
-        {
-            walker.add_ignore(&exclude);
+        match fs::symlink_metadata(&exclude) {
+            Ok(meta) if !is_reparse_or_symlink(&meta) && meta.is_file() => {
+                walker.add_ignore(&exclude);
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Ok(_) => filter_errors.record_kind(ErrorKind::PermissionDenied),
+            Err(err) => filter_errors.record_kind(err.kind()),
         }
     }
     (walker, filter_errors)
+}
+
+/// Checks whether an optional `.gitignore` in `dir` is a symlink, non-regular file, or unreadable,
+/// recording a fail-closed error so the walk never mistakes a broken ignore file for clean coverage.
+pub(crate) fn probe_dir_gitignore(dir: &Path, denied: &mut u32, io_other: &mut u32) {
+    match fs::symlink_metadata(dir.join(".gitignore")) {
+        Ok(meta) if !is_reparse_or_symlink(&meta) && meta.is_file() => {}
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Ok(_) => *denied = denied.saturating_add(1),
+        Err(err) if err.kind() == ErrorKind::PermissionDenied => *denied = denied.saturating_add(1),
+        Err(_) => *io_other = io_other.saturating_add(1),
+    }
 }
 
 /// Result of walking a worktree root: sorted eligible files plus traversal error counts.
@@ -127,7 +142,8 @@ pub(crate) struct WalkInventory {
     pub(crate) io_errors: u32,
 }
 
-/// Classifies an `ignore::Error` traversal failure into permission-denied vs other I/O errors.
+/// Classifies an `ignore::Error` traversal or ignore-rule failure into permission-denied vs other
+/// errors so partial inventories are never treated as complete.
 pub(crate) fn classify_walk_error(err: &ignore::Error, denied: &mut u32, io_other: &mut u32) {
     match err {
         ignore::Error::Partial(errs) => {
@@ -139,16 +155,15 @@ pub(crate) fn classify_walk_error(err: &ignore::Error, denied: &mut u32, io_othe
             Some(ErrorKind::PermissionDenied) => {
                 *denied = denied.saturating_add(1);
             }
-            Some(_) => {
+            _ => {
                 *io_other = io_other.saturating_add(1);
             }
-            None => {}
         },
     }
 }
 
 /// Lists every eligible source file under `root` as sorted root-relative `/` paths alongside any
-/// traversal errors that made the inventory incomplete.
+/// traversal or ignore-rule errors that made the inventory incomplete.
 pub(crate) fn walk_worktree_files(root: &Path, git_common_dir: Option<&Path>) -> WalkInventory {
     let (walker, filter_errors) = build_pruned_walker(root, git_common_dir);
     let mut inventory = WalkInventory::default();
@@ -160,9 +175,20 @@ pub(crate) fn walk_worktree_files(root: &Path, git_common_dir: Option<&Path>) ->
                 continue;
             }
         };
+        if let Some(err) = entry.error() {
+            classify_walk_error(err, &mut inventory.denied_errors, &mut inventory.io_errors);
+        }
         let Some(ft) = entry.file_type() else {
             continue;
         };
+        if ft.is_dir() {
+            probe_dir_gitignore(
+                entry.path(),
+                &mut inventory.denied_errors,
+                &mut inventory.io_errors,
+            );
+            continue;
+        }
         if !ft.is_file() {
             continue;
         }

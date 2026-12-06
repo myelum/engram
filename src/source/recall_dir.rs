@@ -9,8 +9,11 @@ use crate::source::cursors::{
     ParsedRecallCursor, empty_partial_recall, empty_partial_recall_with_hint, parse_recall_cursor,
 };
 use crate::source::discovery::enumerate_eligible_files_with_cache;
+use crate::source::indexing::{PruneDecision, classify_missing_cached_path};
 use crate::source::parser::PARSER_VERSION;
-use crate::source::paths::{FileSkipReason, RepoIgnoreCache, resolve_confined_spelling};
+use crate::source::paths::{
+    FileSkipReason, RepoIgnoreCache, RootHandle, resolve_confined_spelling,
+};
 use crate::source::recall::VerifiedRecallOutcome;
 use crate::source::recall_pack::{FULL_INDEX_HINT, pack_global_recall_page};
 use crate::source::{INDEX_PAGE_SIZE, MAX_RECALL_CANDIDATES, SourceEngine};
@@ -103,10 +106,18 @@ impl SourceEngine {
             .collect();
         let exhausted =
             self.index_bounded_entries(cache, &matching, now_secs, &mut ignore_cache, skipped)?;
+        let mut prune_clean = true;
         if !exhausted && complete {
-            prune_deleted_under_prefix(cache, prefix, &matching)?;
+            prune_clean = prune_deleted_under_prefix(
+                &self.root,
+                cache,
+                prefix,
+                &matching,
+                &mut ignore_cache,
+                skipped,
+            )?;
         }
-        Ok(exhausted || !complete)
+        Ok(exhausted || !complete || !prune_clean)
     }
 
     fn index_bounded_entries(
@@ -301,15 +312,25 @@ impl SourceEngine {
 }
 
 fn prune_deleted_under_prefix(
+    root: &RootHandle,
     cache: &mut WorktreeCache,
     prefix: &str,
     live_entries: &[(String, Option<String>)],
-) -> Result<(), DomainError> {
+    ignore_cache: &mut RepoIgnoreCache,
+    skipped: &mut SkippedCounts,
+) -> Result<bool, DomainError> {
     let live_set: BTreeSet<&str> = live_entries.iter().map(|(p, _)| p.as_str()).collect();
+    let mut clean = true;
     for (cached_path, file_gen) in cache.list_cached_path_gens()? {
-        if cached_path.starts_with(prefix) && !live_set.contains(cached_path.as_str()) {
-            let _ = cache.remove_file_fenced(&cached_path, file_gen)?;
+        if !cached_path.starts_with(prefix) || live_set.contains(cached_path.as_str()) {
+            continue;
+        }
+        match classify_missing_cached_path(root, &cached_path, ignore_cache, skipped) {
+            PruneDecision::Prune => {
+                let _ = cache.remove_file_fenced(&cached_path, file_gen)?;
+            }
+            PruneDecision::KeepIncomplete => clean = false,
         }
     }
-    Ok(())
+    Ok(clean)
 }

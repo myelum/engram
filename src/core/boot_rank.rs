@@ -2,8 +2,15 @@
 
 use std::collections::BTreeSet;
 
-use crate::contract::{BootHotItem, MemoryKind, OutcomeCounts, VerificationStatus};
-use crate::core::boot::{BootCandidate, BootScope};
+use crate::contract::{
+    BootHandoffHint, BootHotItem, DomainError, ErrorCode, MemoryKind, OutcomeCounts,
+    VerificationStatus, count_tokens,
+};
+use crate::core::boot::{
+    BOOT_HANDOFF_MAX_BYTES, BOOT_HANDOFF_MAX_NEXT_STEPS, BOOT_HANDOFF_MAX_TOKENS,
+    BOOT_HANDOFF_SUMMARY_FALLBACK_BYTES, BOOT_HANDOFF_SUMMARY_MIN_BYTES,
+    BOOT_HANDOFF_VERIFICATION_MAX_BYTES, BootCandidate, BootHandoffCandidate, BootScope,
+};
 use crate::core::heat::{BOOT_MIN_HEAT, PIN_HEAT, compute_heat_with_outcomes};
 
 /// Partitions active memories into sorted mandatory pins and heat-ranked ordinary candidates.
@@ -128,4 +135,102 @@ fn classify_ordinary_memory(
             }
         }
     }
+}
+
+/// Keeps only the first `cap` ranked rows that come from unpinned `agent` memories and returns
+/// how many were dropped. Demoted scoped pins and other origins are never counted or dropped.
+pub(crate) fn cap_agent_rows(
+    rows: &mut Vec<BootHotItem>,
+    memories: &[BootCandidate],
+    cap: u16,
+) -> u32 {
+    if cap == 0 {
+        return 0;
+    }
+    let capped_ids: BTreeSet<&str> = memories
+        .iter()
+        .filter(|m| !m.pinned && m.origin == "agent")
+        .map(|m| m.id.as_str())
+        .collect();
+    let mut seen: u32 = 0;
+    rows.retain(|row| {
+        if !capped_ids.contains(row.id.as_str()) {
+            return true;
+        }
+        seen = seen.saturating_add(1);
+        seen <= u32::from(cap)
+    });
+    seen.saturating_sub(u32::from(cap))
+}
+
+/// Builds the rich handoff hint and its summary-only degradation tiers.
+pub(crate) fn build_handoff_tiers(
+    c: &BootHandoffCandidate,
+) -> (BootHandoffHint, Vec<BootHandoffHint>) {
+    let rich = BootHandoffHint {
+        id: c.id.clone(),
+        at: c.at.clone(),
+        story: c.story.clone(),
+        branch: c.branch.clone(),
+        summary: c.summary.clone(),
+        next_steps: c
+            .next_steps
+            .iter()
+            .take(BOOT_HANDOFF_MAX_NEXT_STEPS)
+            .cloned()
+            .collect(),
+        verification: c
+            .verification
+            .as_deref()
+            .map(|v| truncate_utf8_bytes(v, BOOT_HANDOFF_VERIFICATION_MAX_BYTES)),
+        tier: c.tier,
+    };
+    let mut fallbacks = Vec::with_capacity(2);
+    for max_bytes in [
+        BOOT_HANDOFF_SUMMARY_FALLBACK_BYTES,
+        BOOT_HANDOFF_SUMMARY_MIN_BYTES,
+    ] {
+        let fb = BootHandoffHint {
+            id: c.id.clone(),
+            at: c.at.clone(),
+            story: c.story.clone(),
+            branch: c.branch.clone(),
+            summary: truncate_utf8_bytes(&c.summary, max_bytes),
+            next_steps: Vec::new(),
+            verification: None,
+            tier: c.tier,
+        };
+        if fb != rich && fallbacks.last() != Some(&fb) {
+            fallbacks.push(fb);
+        }
+    }
+    (rich, fallbacks)
+}
+
+/// Checks whether a serialized handoff hint fits both byte and token ceilings, short-circuiting
+/// BPE when UTF-8 bytes alone already prove fit.
+pub(crate) fn hint_within_cap(hint: &BootHandoffHint) -> Result<bool, DomainError> {
+    let json = serde_json::to_string(hint)
+        .map_err(|_| DomainError::new(ErrorCode::InternalError, "handoff hint encode failed"))?;
+    let bytes = json.len();
+    if bytes > BOOT_HANDOFF_MAX_BYTES {
+        return Ok(false);
+    }
+    if bytes <= BOOT_HANDOFF_MAX_TOKENS {
+        return Ok(true);
+    }
+    Ok(count_tokens(&json) <= BOOT_HANDOFF_MAX_TOKENS)
+}
+
+/// Truncates `s` to at most `max_bytes` UTF-8 bytes along a Unicode scalar boundary.
+#[must_use]
+pub fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_owned()
 }

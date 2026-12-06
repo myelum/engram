@@ -85,7 +85,12 @@ impl LedgerStore {
             let ttl = args
                 .ttl_seconds
                 .unwrap_or_else(|| args.lease_mode.ttl_seconds());
-            let expires_at = now_secs + ttl;
+            let expires_at = now_secs.checked_add(ttl).ok_or_else(|| {
+                DomainError::new(
+                    ErrorCode::ClockSkew,
+                    "system clock out of representable timestamp range",
+                )
+            })?;
             let claim_id = insert_claimed_and_head_tx(
                 tx,
                 args,

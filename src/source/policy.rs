@@ -102,13 +102,32 @@ pub fn is_excluded_relative_path(rel_path: &str) -> bool {
     detect_secret(rel_path).is_some()
 }
 
+/// Outcome of evaluating repository ignore policy on one relative path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IgnoreDecision {
+    /// Path is eligible (not ignored and no policy failure).
+    Allow,
+    /// Path is excluded by `.gitignore`, `info/exclude`, or non-overridable rules.
+    Ignored,
+    /// Policy evaluation failed closed (unreadable/malformed/symlinked ignore file, unreadable
+    /// ancestor, or invalid syntax): path must not be read and sweeps must treat coverage as partial.
+    PolicyError,
+}
+
 #[derive(Clone)]
 enum CachedDirPolicy {
     Ignored,
+    PolicyError,
     Ready {
         dir_path: PathBuf,
         matcher_ids: Vec<usize>,
     },
+}
+
+enum DirStepOutcome {
+    Continue,
+    Ignored,
+    PolicyError,
 }
 
 struct DirWalkState {
@@ -144,12 +163,15 @@ impl RepoIgnoreCache {
         }
     }
 
-    /// Evaluates `.gitignore` and `.git/info/exclude` rules top-down along `rel_path` with
-    /// Git excluded-parent semantics, no-follow reads, and fail-closed error handling.
+    /// Evaluates `.gitignore` and `.git/info/exclude` rules top-down along `rel_path`,
+    /// distinguishing ordinary exclusions from fail-closed policy errors.
     #[must_use]
-    pub fn is_ignored(&mut self, rel_path: &str) -> bool {
-        if has_invalid_rel_path_syntax(rel_path) || is_excluded_relative_path(rel_path) {
-            return true;
+    pub fn evaluate(&mut self, rel_path: &str) -> IgnoreDecision {
+        if has_invalid_rel_path_syntax(rel_path) {
+            return IgnoreDecision::PolicyError;
+        }
+        if is_excluded_relative_path(rel_path) {
+            return IgnoreDecision::Ignored;
         }
         let (parent_key, leaf) = match rel_path.rsplit_once('/') {
             Some((parent, leaf)) => (parent, leaf),
@@ -157,21 +179,31 @@ impl RepoIgnoreCache {
         };
         if let Some(policy) = self.dir_cache.get(parent_key) {
             return match policy {
-                CachedDirPolicy::Ignored => true,
+                CachedDirPolicy::Ignored => IgnoreDecision::Ignored,
+                CachedDirPolicy::PolicyError => IgnoreDecision::PolicyError,
                 CachedDirPolicy::Ready {
                     dir_path,
                     matcher_ids,
-                } => eval_leaf(&self.matchers, matcher_ids, dir_path, leaf),
+                } => eval_leaf_decision(&self.matchers, matcher_ids, dir_path, leaf),
             };
         }
         if self.dir_cache.len() >= MAX_CACHED_DIR_ENTRIES {
             self.dir_cache.clear();
             self.matchers.clear();
         }
-        let Some((dir_path, matcher_ids)) = self.resolve_parent_policy(parent_key) else {
-            return true;
-        };
-        eval_leaf(&self.matchers, &matcher_ids, &dir_path, leaf)
+        match self.resolve_parent_policy(parent_key) {
+            Ok((dir_path, matcher_ids)) => {
+                eval_leaf_decision(&self.matchers, &matcher_ids, &dir_path, leaf)
+            }
+            Err(decision) => decision,
+        }
+    }
+
+    /// Evaluates `.gitignore` and `.git/info/exclude` rules top-down along `rel_path` with
+    /// Git excluded-parent semantics, no-follow reads, and fail-closed error handling.
+    #[must_use]
+    pub fn is_ignored(&mut self, rel_path: &str) -> bool {
+        self.evaluate(rel_path) != IgnoreDecision::Allow
     }
 
     fn ensure_root_policy(&mut self) {
@@ -188,7 +220,7 @@ impl RepoIgnoreCache {
                 Ok(None) => {}
                 Err(()) => {
                     self.dir_cache
-                        .insert(String::new(), CachedDirPolicy::Ignored);
+                        .insert(String::new(), CachedDirPolicy::PolicyError);
                     return;
                 }
             }
@@ -201,7 +233,7 @@ impl RepoIgnoreCache {
             Ok(None) => {}
             Err(()) => {
                 self.dir_cache
-                    .insert(String::new(), CachedDirPolicy::Ignored);
+                    .insert(String::new(), CachedDirPolicy::PolicyError);
                 return;
             }
         }
@@ -214,17 +246,21 @@ impl RepoIgnoreCache {
         );
     }
 
-    fn resolve_parent_policy(&mut self, parent_key: &str) -> Option<(PathBuf, Vec<usize>)> {
+    fn resolve_parent_policy(
+        &mut self,
+        parent_key: &str,
+    ) -> Result<(PathBuf, Vec<usize>), IgnoreDecision> {
         self.ensure_root_policy();
         let (path, matcher_ids) = match self.dir_cache.get("") {
             Some(CachedDirPolicy::Ready {
                 dir_path,
                 matcher_ids,
             }) => (dir_path.clone(), matcher_ids.clone()),
-            _ => return None,
+            Some(CachedDirPolicy::Ignored) => return Err(IgnoreDecision::Ignored),
+            _ => return Err(IgnoreDecision::PolicyError),
         };
         if parent_key.is_empty() {
-            return Some((path, matcher_ids));
+            return Ok((path, matcher_ids));
         }
         let mut state = DirWalkState {
             path,
@@ -235,16 +271,19 @@ impl RepoIgnoreCache {
         for (slash_idx, _) in parent_key.match_indices('/') {
             let prefix = &parent_key[..slash_idx];
             let comp = &parent_key[prev_end..slash_idx];
-            if !self.step_parent_component(prefix, comp, &mut state) {
-                return None;
+            match self.step_parent_component(prefix, comp, &mut state) {
+                DirStepOutcome::Continue => {}
+                DirStepOutcome::Ignored => return Err(IgnoreDecision::Ignored),
+                DirStepOutcome::PolicyError => return Err(IgnoreDecision::PolicyError),
             }
             prev_end = slash_idx + 1;
         }
         let comp = &parent_key[prev_end..];
-        if !self.step_parent_component(parent_key, comp, &mut state) {
-            return None;
+        match self.step_parent_component(parent_key, comp, &mut state) {
+            DirStepOutcome::Continue => Ok((state.path, state.matcher_ids)),
+            DirStepOutcome::Ignored => Err(IgnoreDecision::Ignored),
+            DirStepOutcome::PolicyError => Err(IgnoreDecision::PolicyError),
         }
-        Some((state.path, state.matcher_ids))
     }
 
     fn step_parent_component(
@@ -252,19 +291,20 @@ impl RepoIgnoreCache {
         prefix: &str,
         comp: &str,
         state: &mut DirWalkState,
-    ) -> bool {
+    ) -> DirStepOutcome {
         if !state.missing_ancestor
             && let Some(cached) = self.dir_cache.get(prefix)
         {
             return match cached {
-                CachedDirPolicy::Ignored => false,
+                CachedDirPolicy::Ignored => DirStepOutcome::Ignored,
+                CachedDirPolicy::PolicyError => DirStepOutcome::PolicyError,
                 CachedDirPolicy::Ready {
                     dir_path,
                     matcher_ids,
                 } => {
                     state.path = dir_path.clone();
                     state.matcher_ids = matcher_ids.clone();
-                    true
+                    DirStepOutcome::Continue
                 }
             };
         }
@@ -275,10 +315,10 @@ impl RepoIgnoreCache {
                 self.dir_cache
                     .insert(prefix.to_owned(), CachedDirPolicy::Ignored);
             }
-            return false;
+            return DirStepOutcome::Ignored;
         }
         if state.missing_ancestor {
-            return true;
+            return DirStepOutcome::Continue;
         }
         match std::fs::symlink_metadata(&state.path) {
             Ok(m) if !is_reparse_or_symlink(&m) && m.is_dir() => {}
@@ -286,12 +326,17 @@ impl RepoIgnoreCache {
                 // Never cache NotFound: continue checking ancestor rules for descendants without
                 // memorizing absence in case the directory and a nested `.gitignore` appear later.
                 state.missing_ancestor = true;
-                return true;
+                return DirStepOutcome::Continue;
             }
-            _ => {
+            Ok(_) => {
                 self.dir_cache
                     .insert(prefix.to_owned(), CachedDirPolicy::Ignored);
-                return false;
+                return DirStepOutcome::Ignored;
+            }
+            Err(_) => {
+                self.dir_cache
+                    .insert(prefix.to_owned(), CachedDirPolicy::PolicyError);
+                return DirStepOutcome::PolicyError;
             }
         }
         match load_optional_gitignore(&state.path, &state.path.join(".gitignore")) {
@@ -302,8 +347,8 @@ impl RepoIgnoreCache {
             Ok(None) => {}
             Err(()) => {
                 self.dir_cache
-                    .insert(prefix.to_owned(), CachedDirPolicy::Ignored);
-                return false;
+                    .insert(prefix.to_owned(), CachedDirPolicy::PolicyError);
+                return DirStepOutcome::PolicyError;
             }
         }
         self.dir_cache.insert(
@@ -313,7 +358,7 @@ impl RepoIgnoreCache {
                 matcher_ids: state.matcher_ids.clone(),
             },
         );
-        true
+        DirStepOutcome::Continue
     }
 }
 
@@ -329,6 +374,19 @@ fn has_invalid_rel_path_syntax(rel_path: &str) -> bool {
     rel_path
         .split('/')
         .any(|comp| comp.is_empty() || comp == "." || comp == "..")
+}
+
+fn eval_leaf_decision(
+    matchers: &[Gitignore],
+    matcher_ids: &[usize],
+    dir_path: &Path,
+    leaf: &str,
+) -> IgnoreDecision {
+    if eval_leaf(matchers, matcher_ids, dir_path, leaf) {
+        IgnoreDecision::Ignored
+    } else {
+        IgnoreDecision::Allow
+    }
 }
 
 fn eval_leaf(matchers: &[Gitignore], matcher_ids: &[usize], dir_path: &Path, leaf: &str) -> bool {
