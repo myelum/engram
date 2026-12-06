@@ -7,6 +7,7 @@ engram error.
 | Adapter | Harness | What it does | Writes the ledger |
 | --- | --- | --- | --- |
 | `claude-code/engram-context.sh`, `pi/engram-context.ts` | Claude Code, Pi | boot block at session start (Pi also: whole handoff) | only with `ENGRAM_AUTO_INIT=on` |
+| `claude-code/engram-elr-context.py` | Claude Code | standalone portable ELR boot hook (optional `decide` reranking, zero-egress guards, verification rule) | only with `ENGRAM_AUTO_INIT=on` |
 | `claude-code/engram-handoff-start.sh` | Claude Code | whole latest handoff at session start | no |
 | `claude-code/engram-match.sh` | Claude Code | notes about the file just read or edited | no |
 | `claude-code/engram-hook.sh` | Claude Code | story leases; auto checkpoint at session end | yes |
@@ -70,6 +71,49 @@ Merge this into `~/.claude/settings.json` (use your absolute path):
 
 Set `ENGRAM_HANDOFF_START=on` too (for example in the `env` block of `settings.json`), so the boot
 block points to the handoff block instead of repeating part of it.
+
+### Portable ELR SessionStart Hook & Work-Laptop Setup
+
+For a self-contained Claude Code SessionStart hook with optional `decide rerank-engram` pruning,
+D911/D912 fail-closed fallback, and zero external harness dependencies, use
+`adapters/claude-code/engram-elr-context.py` directly (or copy it to `~/.claude/hooks/engram-elr-context.py`):
+
+```sh
+# 1. Build and install the ELR binaries onto PATH (~/.cargo/bin)
+cargo install --path /path/to/engram
+cargo install --path /path/to/engram-lens      # optional bounded reads/logs/PDF/HTTP probes
+cargo install --path /path/to/engram-reflex    # optional `decide` reranker
+
+# 2. Register a repository and build its local code index
+cd /path/to/your-repo
+engram admin init
+engram admin index --all
+```
+
+Wire the standalone hook in `~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 ~/.claude/hooks/engram-elr-context.py", "timeout": 15 }
+        ]
+      }
+    ]
+  }
+}
+```
+
+`engram-elr-context.py` discovers `engram` and optional `decide` on `PATH` (falling back to
+`~/.local/bin` and `~/.cargo/bin`, or `ENGRAM_BIN` / `DECIDE_BIN`).
+
+**Zero-egress / offline controls** (skip `decide` cleanly with no warning or network traffic):
+
+- Per-repo sentinel: create `.engram/no-egress` in a repository root (`mkdir -p .engram && touch .engram/no-egress`). Any session started inside that repository or its subdirectories skips `decide`.
+- Environment opt-outs: set `DECIDE_OFFLINE=1` or `ENGRAM_RERANK_DISABLE=1` in your shell or `~/.claude/settings.json` `env` block.
+- Fail-closed guarantee: if `decide` exits non-zero, times out, returns `ok != true`, sets `stats.fallback_used: true` or `stats.error`, or returns a malformed v1 envelope, the hook emits a warning and falls back to the unpruned local `engram boot` packet.
 
 ## Pi
 
@@ -276,6 +320,7 @@ checkout; a debug build is too slow for the timing checks.
 cargo build --release
 export ENGRAM_BIN="$PWD/target/release/engram"
 shellcheck -x adapters/claude-code/*.sh adapters/lib/*.sh adapters/antigravity/hooks/*.sh adapters/grok-build/*.sh adapters/test-*.sh
+python3 -m unittest discover -s adapters/claude-code -p 'test_*.py' -v
 for t in adapters/test-*.sh; do "$t" || break; done
 bun test adapters/pi/engram-match.test.ts
 ```
