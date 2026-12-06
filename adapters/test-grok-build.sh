@@ -245,8 +245,31 @@ EOF
     ' _ "$GROK")"
   [[ "$parsed" == "agents|||" ]] || fail "oversize payload (>64 KiB) was not rejected: $parsed"
 
-  # TERM-ignoring child AND TERM-ignoring descendant under engram-handoff-start.sh must both be killed.
+  # TERM-ignoring child AND TERM-ignoring descendant under engram-handoff-start.sh must both be killed,
+  # even if `timeout` on PATH cannot SIGKILL process groups (Ubuntu 26.04 uutils timeout regression).
   local fake="$tmp/term-ignoring-engram" desc_pid_file="$tmp/desc.pid" desc_pid="" start elapsed out
+  local broken_to_dir="$tmp/broken-timeout"
+  mkdir -p "$broken_to_dir"
+  cat >"$broken_to_dir/timeout" <<'EOF'
+#!/usr/bin/env bash
+# Simulates uutils `timeout -k` skipping process-group SIGKILL (EINVAL on sigaction(SIGKILL, SIG_IGN)).
+while [[ "${1:-}" == -* ]]; do
+  case "$1" in
+    -k|--kill-after|-s|--signal) shift 2 ;;
+    *) shift ;;
+  esac
+done
+limit="$1"; shift
+"$@" &
+pid=$!
+( sleep "$limit"; kill -TERM "$pid" 2>/dev/null || true ) &
+wpid=$!
+wait "$pid"
+rc=$?
+kill "$wpid" 2>/dev/null || true
+exit "$rc"
+EOF
+  chmod +x "$broken_to_dir/timeout"
   cat >"$fake" <<EOF
 #!/usr/bin/env bash
 trap '' TERM
@@ -259,7 +282,7 @@ wait
 EOF
   chmod +x "$fake"
   start="$SECONDS"
-  out="$(ENGRAM_BIN="$fake" hook "$script_dir/lib/engram-handoff-start.sh" \
+  out="$(PATH="$broken_to_dir:$PATH" ENGRAM_BIN="$fake" hook "$script_dir/lib/engram-handoff-start.sh" \
     "$(jq -cn --arg cwd "$tmp" '{cwd:$cwd}')")"
   elapsed=$((SECONDS - start))
   expect_empty "$out" "TERM-ignoring handoff-start child"
@@ -268,7 +291,7 @@ EOF
     desc_pid="$(cat "$desc_pid_file")"
     if [[ "$desc_pid" =~ ^[0-9]+$ ]] && kill -0 "$desc_pid" 2>/dev/null; then
       kill -9 "$desc_pid" 2>/dev/null || true
-      fail "TERM-ignoring descendant pid $desc_pid survived timeout -k"
+      fail "TERM-ignoring descendant pid $desc_pid survived SIGKILL escalation"
     fi
   fi
 }

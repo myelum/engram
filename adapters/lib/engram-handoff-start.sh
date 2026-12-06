@@ -46,6 +46,53 @@ emit_empty() {
 # shellcheck source-path=SCRIPTDIR source=engram-git.sh
 source "$lib_dir/engram-git.sh" 2>/dev/null || emit_empty "error:missing_helper"
 
+# Runs command `$3...` in its own process group, sending TERM after `$1` seconds and escalating
+# to KILL on the entire process group `$2` seconds later. Avoids uutils `timeout -k` leaving
+# TERM-ignoring descendants alive when `sigaction(SIGKILL, SIG_IGN)` returns EINVAL.
+run_timed() {
+  local limit="$1" kill_after="$2"
+  shift 2
+  if ! command -v sleep >/dev/null 2>&1; then
+    timeout -k "$kill_after" "$limit" "$@" 2>/dev/null </dev/null
+    return $?
+  fi
+  local child_pid watcher_pid rc=0 wrc=0 prev_m=0
+  [[ "$-" == *m* ]] && prev_m=1
+  set -m
+  "$@" 2>/dev/null </dev/null &
+  child_pid=$!
+  (
+    set +m
+    exec </dev/null >/dev/null 2>&1
+    spid=""
+    trap '[[ -z "$spid" ]] || kill "$spid" 2>/dev/null || true; exit 0' USR1
+    sleep "$limit" &
+    spid=$!
+    wait "$spid" 2>/dev/null || true
+    trap '[[ -z "$spid" ]] || kill "$spid" 2>/dev/null || true; exit 124' USR1
+    kill -TERM -- "-$child_pid" "$child_pid" 2>/dev/null || true
+    sleep "$kill_after" &
+    spid=$!
+    wait "$spid" 2>/dev/null || true
+    kill -KILL -- "-$child_pid" "$child_pid" 2>/dev/null || true
+    exit 137
+  ) &
+  watcher_pid=$!
+  ((prev_m)) || set +m
+  # shellcheck disable=SC2064
+  trap "kill -KILL -- -$child_pid $child_pid -$watcher_pid $watcher_pid 2>/dev/null || true" INT TERM
+  wait "$child_pid" 2>/dev/null || rc=$?
+  kill -USR1 "$watcher_pid" 2>/dev/null || true
+  wait "$watcher_pid" 2>/dev/null || wrc=$?
+  kill -KILL -- "-$watcher_pid" 2>/dev/null || true
+  trap - INT TERM
+  if ((wrc == 124 || wrc == 137)); then
+    kill -KILL -- "-$child_pid" "$child_pid" 2>/dev/null || true
+    return "$wrc"
+  fi
+  return "$rc"
+}
+
 # Runs one read-only boot at `$1` (optional token budget `$2`); populates `boot_env`/`boot_reason`.
 run_boot() {
   local limit args rc=0
@@ -55,8 +102,7 @@ run_boot() {
   args=(--root "$1" --read-only boot)
   [[ -z "${2:-}" ]] || args+=(--budget "$2")
   [[ -z "$story" ]] || args+=(--story "$story")
-  boot_env="$(timeout -k "$KILL_AFTER_SECS" "$limit" "$engram_bin" "${args[@]}" \
-    2>/dev/null </dev/null)" || rc=$?
+  boot_env="$(run_timed "$limit" "$KILL_AFTER_SECS" "$engram_bin" "${args[@]}")" || rc=$?
   if ((rc == 124 || rc == 137)); then boot_env=""; boot_reason="timeout"; return 1; fi
   if [[ -z "$boot_env" ]]; then boot_reason="error:exit_${rc}"; return 1; fi
 }
@@ -83,9 +129,9 @@ read_handoff() {
   handoff_env=""
   handoff_reason=""
   if ! limit="$(step_limit "$HANDOFF_TIMEOUT_SECS")"; then handoff_reason="timeout"; return 1; fi
-  handoff_env="$(timeout -k "$KILL_AFTER_SECS" "$limit" "$engram_bin" --root "$1" \
+  handoff_env="$(run_timed "$limit" "$KILL_AFTER_SECS" "$engram_bin" --root "$1" \
     --read-only handoff --id "$2" --budget "$MAX_BUDGET_TOKENS" \
-    --budget-bytes "$MAX_BUDGET_BYTES" 2>/dev/null </dev/null)" || rc=$?
+    --budget-bytes "$MAX_BUDGET_BYTES")" || rc=$?
   if ((rc == 124 || rc == 137)); then handoff_env=""; handoff_reason="timeout"; return 1; fi
   if [[ -z "$handoff_env" ]]; then handoff_reason="error:exit_${rc}"; return 1; fi
 }
