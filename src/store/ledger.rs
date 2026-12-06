@@ -68,24 +68,29 @@ impl LedgerStore {
         Self::open_with_mode(paths, false)
     }
 
-    /// Strictly zero-write coordinated read-only open (`impact --blast`): refuses missing WAL
-    /// sidecars before invoking SQLite so even a writable data directory never creates files, then
-    /// opens with standard coordinated `SQLITE_OPEN_READ_ONLY` (`INV-3e66e624`).
+    /// Coordinated read-only open (`impact --blast`): checks for missing WAL sidecars under the
+    /// shared maintenance lock before opening with `SQLITE_OPEN_READ_ONLY` (`INV-3e66e624`).
     pub fn open_strict_read_only(paths: ProjectPaths) -> Result<Self, DomainError> {
-        verify_private_path(&paths.project_dir, true)?;
-        verify_db_and_sidecars(&paths.ledger_db)?;
-        if has_missing_sidecars(&paths.ledger_db) {
-            return Err(missing_sidecars_error());
-        }
-        Self::open_with_mode(paths, true)
+        Self::open_inner(paths, true, true)
     }
 
     /// Opens an existing `engram.db`, checking permissions, sidecars, maintenance lock, header,
     /// `PRAGMA quick_check`, root registration, and project identity (`ARCHITECTURE.md:171`).
     pub fn open_with_mode(paths: ProjectPaths, read_only: bool) -> Result<Self, DomainError> {
+        Self::open_inner(paths, read_only, false)
+    }
+
+    fn open_inner(
+        paths: ProjectPaths,
+        read_only: bool,
+        require_existing_sidecars: bool,
+    ) -> Result<Self, DomainError> {
         verify_private_path(&paths.project_dir, true)?;
         verify_db_and_sidecars(&paths.ledger_db)?;
         let lock = MaintenanceLockGuard::acquire_shared(&paths.maintenance_lock, read_only)?;
+        if require_existing_sidecars && has_missing_sidecars(&paths.ledger_db) {
+            return Err(missing_sidecars_error());
+        }
 
         let flags = if read_only {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX

@@ -24,6 +24,7 @@ struct GitReadResult {
     bytes: Vec<u8>,
     capped: bool,
     io_error: bool,
+    finished_at: Instant,
 }
 
 /// In-flight bounded `git log` child process collecting co-changed files in parallel with SQLite reads.
@@ -56,6 +57,7 @@ impl GitCoChangeHandle {
                 .take(max_bytes.saturating_add(1))
                 .read_to_end(&mut buf)
                 .is_err();
+            let finished_at = Instant::now();
             let capped = (buf.len() as u64) > max_bytes;
             if capped {
                 buf.truncate(usize::try_from(max_bytes).unwrap_or(usize::MAX));
@@ -64,6 +66,7 @@ impl GitCoChangeHandle {
                 bytes: buf,
                 capped,
                 io_error,
+                finished_at,
             });
         });
         Some(Self {
@@ -89,7 +92,13 @@ impl GitCoChangeHandle {
             return (empty_co_changed(target_paths), true);
         };
         let now = Instant::now();
-        let wait_until = now + deadline.saturating_duration_since(now).min(self.wait_cap);
+        if now >= deadline {
+            kill_and_reap(&mut child);
+            drop(rx);
+            drop(reader);
+            return (empty_co_changed(target_paths), true);
+        }
+        let wait_until = (now + self.wait_cap).min(deadline);
         let recv_wait = wait_until.saturating_duration_since(Instant::now());
 
         let Ok(res) = rx.recv_timeout(recv_wait) else {
@@ -98,6 +107,13 @@ impl GitCoChangeHandle {
             drop(reader); // Detach without blocking join on descendant-held pipe.
             return (empty_co_changed(target_paths), true);
         };
+
+        if res.finished_at > wait_until {
+            kill_and_reap(&mut child);
+            drop(rx);
+            drop(reader);
+            return (empty_co_changed(target_paths), true);
+        }
 
         if res.capped {
             kill_and_reap(&mut child);
@@ -114,13 +130,18 @@ impl GitCoChangeHandle {
             return (empty_co_changed(target_paths), true);
         }
 
-        // Clean EOF received before deadline: reader thread is already done; join cleanly.
-        if let Some(handle) = reader {
-            let _ = handle.join();
-        }
         match wait_child_until(&mut child, wait_until) {
-            Some(status) if status.success() => (parse_co_changed(&res.bytes, target_paths), false),
-            Some(_) | None => (empty_co_changed(target_paths), true),
+            Some(status) if status.success() => {
+                // Both EOF and child exit completed before `wait_until`; join cleanly.
+                if let Some(handle) = reader {
+                    let _ = handle.join();
+                }
+                (parse_co_changed(&res.bytes, target_paths), false)
+            }
+            Some(_) | None => {
+                drop(reader);
+                (empty_co_changed(target_paths), true)
+            }
         }
     }
 }
@@ -179,6 +200,10 @@ fn kill_and_reap(child: &mut Child) {
 
 fn wait_child_until(child: &mut Child, wait_until: Instant) -> Option<ExitStatus> {
     loop {
+        if Instant::now() >= wait_until {
+            kill_and_reap(child);
+            return None;
+        }
         match child.try_wait() {
             Ok(Some(status)) => return Some(status),
             Ok(None) => {
@@ -362,6 +387,31 @@ mod tests {
             "Drop blocked on grandchild stdout (took {:?})",
             t1.elapsed()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn queued_result_past_deadline_is_marked_truncated() {
+        let child = Command::new("sh")
+            .args(["-c", "printf '\\036\\0\\nsrc/a.rs\\0src/b.rs\\0'"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let handle = GitCoChangeHandle::from_child(child, 4096, Duration::from_secs(2)).unwrap();
+        // Wait so the child exits and queues its result in the channel before `finish()` runs.
+        std::thread::sleep(Duration::from_millis(30));
+        let targets = vec!["src/a.rs".to_owned()];
+        let expired = Instant::now()
+            .checked_sub(Duration::from_millis(1))
+            .unwrap_or_else(Instant::now);
+        let (map, truncated) = handle.finish(&targets, expired);
+        assert!(
+            truncated,
+            "queued result observed after deadline must be marked truncated"
+        );
+        assert!(map["src/a.rs"].is_empty());
     }
 
     #[cfg(unix)]
