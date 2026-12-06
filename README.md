@@ -6,7 +6,7 @@
 
 One Rust binary. One auditable SQLite Merkle ledger (`engram.db`) and one disposable per-worktree code index (`cache.db`). No embeddings, no vector DB, no account, no cloud service, and no background daemon.
 
-**v1.7.2** · [1.7 results and token experiments](docs/ENGRAM-1.7-EVIDENCE.md) · [Live showcase & benchmarks](https://engram.erzago.duckdns.org/) · [Benchmark report](docs/BENCHMARK-REPORT.md) · [Architecture](docs/ARCHITECTURE.md)
+**v1.7.2** · [1.7 results and token experiments](docs/ENGRAM-1.7-EVIDENCE.md) · [Benchmark report](docs/BENCHMARK-REPORT.md) · [Architecture](docs/ARCHITECTURE.md)
 
 ## Install
 
@@ -192,7 +192,7 @@ Two real Rust bugs (SQLite internal table filter + 64 KiB UTF-8 char-boundary tr
 
 `v1.5.0` mostly fixes code search: 4.9× fewer tokens than `v1.4.0`, about even with plain search. Bug fixing did not improve; every failure there was a 240 s timeout. Details and limits: [§11 of the report](docs/BENCHMARK-REPORT.md).
 
-Explore both interactive suites (read-only + end-to-end coding) and Pareto frontiers at [engram.erzago.duckdns.org/#benchmarks](https://engram.erzago.duckdns.org/#benchmarks) or read the complete logs in [docs/BENCHMARK-REPORT.md](docs/BENCHMARK-REPORT.md).
+Read the complete benchmark logs and Pareto analysis in [docs/BENCHMARK-REPORT.md](docs/BENCHMARK-REPORT.md).
 
 ---
 
@@ -282,4 +282,4 @@ Copyright 2026 Myelum contributors. The `license` field in `Cargo.toml` is `MIT 
 
 ---
 
-[Live Showcase](https://engram.erzago.duckdns.org/) · [Architecture](docs/ARCHITECTURE.md) · [Benchmark Report](docs/BENCHMARK-REPORT.md) · [Roadmap](docs/ROADMAP.md) · [License](#license) · [Original RECON notes](docs/archive/recon/README.md)
+[Architecture](docs/ARCHITECTURE.md) · [Benchmark Report](docs/BENCHMARK-REPORT.md) · [Roadmap](docs/ROADMAP.md) · [License](#license) · [Original RECON notes](docs/archive/recon/README.md)
