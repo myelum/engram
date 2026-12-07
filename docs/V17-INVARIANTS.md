@@ -300,3 +300,8 @@ Deployment gating, if needed, is separate.
   `impact --blast` opens). No lease state transition, transaction SQL, precedence rule, or
   heartbeat/claim behavior changed; existing finite-model and SQLite lease replay coverage
   is unchanged.
+- **v1.9 (`feat/elr-v2-1-closed-loop`):** `src/store/ledger.rs` removed only the now-unused
+  `SidecarKeeper` re-export after `src/store/telemetry.rs` migrated to `SidecarConnection`
+  with `close.lock` fencing. No lease state transition, transaction SQL, precedence rule, or
+  heartbeat/claim behavior changed; existing finite-model and SQLite lease replay coverage
+  is unchanged.
