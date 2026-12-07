@@ -12,7 +12,7 @@ pub use crate::store::cache_open::CacheOpenResult;
 pub(crate) use crate::store::cache_open::TEST_OPEN_DELAY;
 use crate::store::cache_ops::restamp_row;
 use crate::store::cache_rows::{decode_call_for_file, decode_decl_for_file};
-use crate::store::ledger::SidecarKeeper;
+use crate::store::ledger::SidecarConnection;
 
 /// SQLite `PRAGMA application_id` identifying a disposable worktree `cache.db` (`"ECAC"`).
 pub const CACHE_APPLICATION_ID: i32 = 0x4543_4143;
@@ -100,10 +100,9 @@ pub struct SearchCandidate {
 
 /// Isolated connection owning only one worktree's disposable `cache.db` and its shared lifecycle lock.
 pub struct WorktreeCache {
-    pub(super) conn: Connection,
+    pub(super) conn: SidecarConnection,
     pub(super) db_path: PathBuf,
-    // Drop order: `conn` closes, then the keeper reopens, then the lock releases.
-    pub(super) _sidecars: Option<SidecarKeeper>,
+    // Drop order: `conn` closes + restores sidecars under `.close.lock`, then `_lifecycle_lock` releases.
     pub(super) _lifecycle_lock: File,
 }
 

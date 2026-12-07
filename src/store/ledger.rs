@@ -5,9 +5,7 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
-};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::contract::{CommitArgs, DomainError, EffectiveBudget, ErrorCode, RollbackArgs};
 use crate::core::ledger::{hash_commit_request, hash_rollback_request};
@@ -24,7 +22,8 @@ use crate::store::migrations::{
     verify_ledger_on_open,
 };
 pub(crate) use crate::store::sidecars::{
-    SidecarKeeper, explain_missing_sidecars, has_missing_sidecars, keep_sidecars,
+    SidecarConnection, SidecarKeeper, acquire_sidecar_close_shared, ensure_sidecar_close_lock,
+    explain_missing_sidecars, has_missing_sidecars, keep_sidecars, missing_close_lock_error,
     missing_sidecars_error,
 };
 use crate::store::{
@@ -51,14 +50,13 @@ pub struct SnapshotHeader {
 
 /// Verified handle to one project's authoritative `engram.db` ledger.
 pub struct LedgerStore {
-    pub(crate) conn: Connection,
+    pub(crate) conn: SidecarConnection,
     pub(crate) paths: ProjectPaths,
     pub(crate) project_id: String,
     pub(crate) root_fs_identity: String,
     /// Operator channel (D4) for the commit rules; false until the app grants it.
     operator: bool,
-    // Drop order: `conn` closes, then the keeper reopens, then the lock releases.
-    _sidecars: Option<SidecarKeeper>,
+    // Drop order: `conn` closes + restores sidecars under `.close.lock`, then `_lock` releases.
     _lock: MaintenanceLockGuard,
 }
 
@@ -68,8 +66,8 @@ impl LedgerStore {
         Self::open_with_mode(paths, false)
     }
 
-    /// Coordinated read-only open (`impact --blast`): checks for missing WAL sidecars under the
-    /// shared maintenance lock before opening with `SQLITE_OPEN_READ_ONLY` (`INV-3e66e624`).
+    /// Coordinated read-only open (`impact --blast`): fences missing-sidecar verification and
+    /// SQLite WAL/SHM establishment under `engram.db.close.lock` (`LOCK_SH`, `INV-3e66e624`).
     pub fn open_strict_read_only(paths: ProjectPaths) -> Result<Self, DomainError> {
         Self::open_inner(paths, true, true)
     }
@@ -88,19 +86,22 @@ impl LedgerStore {
         verify_private_path(&paths.project_dir, true)?;
         verify_db_and_sidecars(&paths.ledger_db)?;
         let lock = MaintenanceLockGuard::acquire_shared(&paths.maintenance_lock, read_only)?;
-        if require_existing_sidecars && has_missing_sidecars(&paths.ledger_db) {
-            return Err(missing_sidecars_error());
-        }
-
-        let flags = if read_only {
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        let _close_lock = if require_existing_sidecars {
+            let guard = acquire_sidecar_close_shared(&paths.ledger_db)?
+                .ok_or_else(missing_close_lock_error)?;
+            verify_db_and_sidecars(&paths.ledger_db)?;
+            if has_missing_sidecars(&paths.ledger_db) {
+                return Err(missing_sidecars_error());
+            }
+            Some(guard)
         } else {
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            None
         };
-        // Declared before `conn`, so a failed open also closes the connection first.
-        let sidecars = (!read_only).then(|| SidecarKeeper::new(&paths.ledger_db));
-        let conn = Connection::open_with_flags(&paths.ledger_db, flags)
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening engram.db"))?;
+        let conn = SidecarConnection::open_with_mode(
+            &paths.ledger_db,
+            read_only,
+            "failed opening engram.db",
+        )?;
         // Set in-memory busy_timeout BEFORE verification so concurrent checkpoints do not look corrupt.
         conn.busy_timeout(Duration::from_millis(250))
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting busy_timeout"))?;
@@ -143,7 +144,6 @@ impl LedgerStore {
             project_id,
             root_fs_identity: current_fs_id,
             operator: false,
-            _sidecars: sidecars,
             _lock: lock,
         })
     }

@@ -48,7 +48,16 @@ impl Drop for GitCoChangeHandle {
 }
 
 impl GitCoChangeHandle {
-    fn from_child(mut child: Child, max_bytes: u64, wait_cap: Duration) -> Option<Self> {
+    fn from_child(child: Child, max_bytes: u64, wait_cap: Duration) -> Option<Self> {
+        Self::from_child_inner(child, max_bytes, wait_cap, None)
+    }
+
+    fn from_child_inner(
+        mut child: Child,
+        max_bytes: u64,
+        wait_cap: Duration,
+        queued_notify: Option<mpsc::SyncSender<()>>,
+    ) -> Option<Self> {
         let stdout = child.stdout.take()?;
         let (tx, rx) = mpsc::sync_channel(1);
         let reader = std::thread::spawn(move || {
@@ -68,6 +77,9 @@ impl GitCoChangeHandle {
                 io_error,
                 finished_at,
             });
+            if let Some(notify) = queued_notify {
+                let _ = notify.send(());
+            }
         });
         Some(Self {
             child: Some(child),
@@ -108,7 +120,7 @@ impl GitCoChangeHandle {
             return (empty_co_changed(target_paths), true);
         };
 
-        if res.finished_at > wait_until {
+        if res.finished_at >= wait_until || Instant::now() >= wait_until {
             kill_and_reap(&mut child);
             drop(rx);
             drop(reader);
@@ -199,15 +211,35 @@ fn kill_and_reap(child: &mut Child) {
 }
 
 fn wait_child_until(child: &mut Child, wait_until: Instant) -> Option<ExitStatus> {
+    wait_child_until_with(child, wait_until, Child::try_wait, Instant::now)
+}
+
+fn wait_child_until_with<F, C>(
+    child: &mut Child,
+    wait_until: Instant,
+    mut try_wait: F,
+    mut now: C,
+) -> Option<ExitStatus>
+where
+    F: FnMut(&mut Child) -> std::io::Result<Option<ExitStatus>>,
+    C: FnMut() -> Instant,
+{
     loop {
-        if Instant::now() >= wait_until {
+        if now() >= wait_until {
             kill_and_reap(child);
             return None;
         }
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status),
+        match try_wait(child) {
+            Ok(Some(status)) => {
+                // Re-check after observing exit: if the thread was descheduled past `wait_until`
+                // between the pre-check and `try_wait()`, conservatively treat the exit as late.
+                if now() >= wait_until {
+                    return None;
+                }
+                return Some(status);
+            }
             Ok(None) => {
-                let rem = wait_until.saturating_duration_since(Instant::now());
+                let rem = wait_until.saturating_duration_since(now());
                 if rem.is_zero() {
                     kill_and_reap(child);
                     return None;
@@ -399,9 +431,16 @@ mod tests {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let handle = GitCoChangeHandle::from_child(child, 4096, Duration::from_secs(2)).unwrap();
-        // Wait so the child exits and queues its result in the channel before `finish()` runs.
-        std::thread::sleep(Duration::from_millis(30));
+        let (queued_tx, queued_rx) = mpsc::sync_channel(1);
+        let handle = GitCoChangeHandle::from_child_inner(
+            child,
+            4096,
+            Duration::from_secs(2),
+            Some(queued_tx),
+        )
+        .unwrap();
+        // Deterministically wait until the reader thread has queued its result in `rx`.
+        queued_rx.recv().unwrap();
         let targets = vec!["src/a.rs".to_owned()];
         let expired = Instant::now()
             .checked_sub(Duration::from_millis(1))
@@ -412,6 +451,95 @@ mod tests {
             "queued result observed after deadline must be marked truncated"
         );
         assert!(map["src/a.rs"].is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn queued_result_with_late_eof_timestamp_is_marked_truncated() {
+        let child = Command::new("sh")
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        tx.send(GitReadResult {
+            bytes: b"\x1e\0\nsrc/a.rs\0src/b.rs\0".to_vec(),
+            capped: false,
+            io_error: false,
+            finished_at: deadline + Duration::from_millis(5),
+        })
+        .unwrap();
+        let handle = GitCoChangeHandle {
+            child: Some(child),
+            rx: Some(rx),
+            reader: None,
+            wait_cap: Duration::from_secs(5),
+        };
+        let targets = vec!["src/a.rs".to_owned()];
+        let (map, truncated) = handle.finish(&targets, deadline);
+        assert!(
+            truncated,
+            "queued result whose EOF completed after deadline must be marked truncated"
+        );
+        assert!(map["src/a.rs"].is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn child_exit_observed_after_deadline_is_rejected() {
+        let mut child = Command::new("sh")
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let wait_until = Instant::now() + Duration::from_secs(10);
+        let before = wait_until - Duration::from_millis(5);
+        let at_deadline = wait_until;
+        let observed_exit = std::cell::Cell::new(false);
+        let status = wait_child_until_with(
+            &mut child,
+            wait_until,
+            |c| {
+                // Reap deterministically so this hits `Ok(Some(status))` on the first call,
+                // modeling a thread descheduled past `wait_until` after the pre-check passed.
+                let st = c.wait()?;
+                observed_exit.set(true);
+                Ok(Some(st))
+            },
+            || {
+                if observed_exit.get() {
+                    at_deadline
+                } else {
+                    before
+                }
+            },
+        );
+        assert!(observed_exit.get(), "child exit must have been observed");
+        assert!(
+            status.is_none(),
+            "child exit observed at/after wait_until must be conservatively treated as truncated"
+        );
+
+        // Positive control: child exit observed strictly before `wait_until` is accepted.
+        let mut child_ok = Command::new("sh")
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let ok_status = wait_child_until_with(
+            &mut child_ok,
+            wait_until,
+            |c| Ok(Some(c.wait()?)),
+            || before,
+        );
+        assert!(ok_status.is_some_and(|s| s.success()));
     }
 
     #[cfg(unix)]

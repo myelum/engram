@@ -11,7 +11,10 @@ use crate::store::cache::{
     CACHE_APPLICATION_ID, CACHE_FORMAT_VERSION, WorktreeCache, is_sqlite_busy,
 };
 use crate::store::cache_rows::create_cache_db;
-use crate::store::ledger::{SidecarKeeper, has_missing_sidecars};
+use crate::store::ledger::{
+    SidecarConnection, acquire_sidecar_close_shared, ensure_sidecar_close_lock,
+    has_missing_sidecars,
+};
 use crate::store::ledger_init::sidecar_path;
 use crate::store::{
     ensure_private_dir, open_private_file_create, verify_db_and_sidecars, verify_private_path,
@@ -81,13 +84,30 @@ impl WorktreeCache {
         if !db_path.exists() {
             return Ok(CacheOpenResult::NeedsRebuild);
         }
+        let _close_lock = if require_existing_sidecars {
+            let Some(guard) = acquire_sidecar_close_shared(db_path)? else {
+                return Ok(CacheOpenResult::Unreadable(unreadable_cache_error(
+                    "cache.db.close.lock is missing and read-only mode creates no files",
+                )));
+            };
+            Some(guard)
+        } else {
+            None
+        };
         verify_db_and_sidecars(db_path)?;
         if require_existing_sidecars && has_missing_sidecars(db_path) {
             return Ok(CacheOpenResult::Unreadable(unreadable_cache_error(
                 "cache.db WAL sidecars (-wal/-shm) are missing; run `engram index` with a writable data directory",
             )));
         }
-        open_and_check_handle(db_path, project_id, root_id, read_only, lock_file)
+        open_and_check_handle(
+            db_path,
+            project_id,
+            root_id,
+            read_only,
+            require_existing_sidecars,
+            lock_file,
+        )
     }
 
     /// Acquires an exclusive lifecycle lock (`cache.lock`), double-checks whether a concurrent
@@ -182,7 +202,7 @@ fn recheck_existing_cache_locked(
         };
     }
     let check_lock = open_cache_lock_file(lock_path, false)?;
-    match open_and_check_handle(db_path, project_id, root_id, false, check_lock)? {
+    match open_and_check_handle(db_path, project_id, root_id, false, false, check_lock)? {
         CacheOpenResult::Ready(c) => {
             let healthy = !deep_verify || verify_cache_tables_healthy(&c.conn);
             Ok(if healthy {
@@ -242,6 +262,7 @@ fn open_and_check_handle(
     project_id: &str,
     root_id: &str,
     read_only: bool,
+    require_existing_sidecars: bool,
     lock_file: File,
 ) -> Result<CacheOpenResult, DomainError> {
     let flags = if read_only {
@@ -249,18 +270,19 @@ fn open_and_check_handle(
     } else {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
     };
-    let sidecars = (!read_only).then(|| SidecarKeeper::new(db_path));
+    let mut close_lock = (!read_only)
+        .then(|| ensure_sidecar_close_lock(db_path))
+        .transpose()?;
     let attempt = retry_sidecar_block_once(
         db_path,
-        read_only,
-        || open_and_check_inner(db_path, project_id, root_id, flags),
+        read_only && !require_existing_sidecars,
+        || open_and_check_inner(db_path, project_id, root_id, flags, close_lock.take()),
         || std::thread::sleep(Duration::from_millis(10)),
     );
     match attempt {
         Ok(conn) => Ok(CacheOpenResult::Ready(WorktreeCache {
             conn,
             db_path: db_path.to_path_buf(),
-            _sidecars: sidecars,
             _lifecycle_lock: lock_file,
         })),
         Err(OpenCheckErr::Rebuild) => Ok(CacheOpenResult::NeedsRebuild),
@@ -275,8 +297,13 @@ fn open_and_check_inner(
     project_id: &str,
     root_id: &str,
     flags: OpenFlags,
-) -> Result<Connection, OpenCheckErr> {
-    let conn = Connection::open_with_flags(db_path, flags).map_err(OpenCheckErr::Sqlite)?;
+    close_lock: Option<File>,
+) -> Result<SidecarConnection, OpenCheckErr> {
+    let raw = Connection::open_with_flags(db_path, flags).map_err(OpenCheckErr::Sqlite)?;
+    let conn = match close_lock {
+        Some(lock) => SidecarConnection::writable(raw, db_path, lock),
+        None => SidecarConnection::readonly(raw),
+    };
     if conn.busy_timeout(Duration::from_millis(0)).is_err() {
         return Err(OpenCheckErr::Rebuild);
     }

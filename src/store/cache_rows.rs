@@ -3,14 +3,14 @@
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use rusqlite::{OpenFlags, TransactionBehavior, params};
 use uuid::Uuid;
 
 use crate::contract::{DomainError, ErrorCode};
 use crate::store::cache::{
     CACHE_APPLICATION_ID, CACHE_FORMAT_VERSION, CachedSymbolRow, SearchCandidate,
 };
-use crate::store::ledger::SidecarKeeper;
+use crate::store::ledger::SidecarConnection;
 
 /// Writes the schema and `cache_meta` into the empty file at `db_path`. The caller holds the
 /// exclusive `cache.lock`.
@@ -23,13 +23,12 @@ pub(super) fn create_cache_db(
     project_id: &str,
     root_id: &str,
 ) -> Result<(), DomainError> {
-    // Declared before `conn`: the writable close deletes the sidecars, then the keeper restores them.
-    let _sidecars = SidecarKeeper::new(db_path);
-    let mut conn = Connection::open_with_flags(
+    // `SidecarConnection` fences writable close + WAL sidecar restoration under `.close.lock`.
+    let mut conn = SidecarConnection::open_writable(
         db_path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|_| DomainError::new(ErrorCode::IoError, "failed creating worktree cache.db"))?;
+        "failed creating worktree cache.db",
+    )?;
     conn.busy_timeout(Duration::from_millis(0))
         .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting cache timeout"))?;
     conn.execute_batch(
