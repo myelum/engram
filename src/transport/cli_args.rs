@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::transport::cli_admin_ops::AdminCommand;
+use crate::transport::cli_preflight::PreflightDiffArgs;
 use crate::transport::cli_sub_args::{
     CliClaimArgs, CliClaimsArgs, CliCommitArgs, CliDecayArgs, CliHeartbeatArgs, CliIndexArgs,
     CliMemorySearchArgs, CliReadyArgs, CliReleaseArgs, CliRollbackArgs,
@@ -403,7 +404,10 @@ pub(super) enum Command {
         #[arg(long)]
         confirm: bool,
     },
-    /// Record or summarize local ELR v2.0 WAL token-savings telemetry.
+    /// Record or summarize local ELR v2.0/v2.1 WAL token-savings telemetry and outcomes.
     #[command(hide = true)]
     Telemetry(TelemetryArgs),
+    /// Deterministic anti-R18 unified-diff preflight gate (strictly read-only on telemetry.db).
+    #[command(name = "preflight-diff", alias = "preflight_diff", hide = true)]
+    PreflightDiff(PreflightDiffArgs),
 }

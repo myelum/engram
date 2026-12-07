@@ -243,7 +243,7 @@ struct WritableCloseFence {
 }
 
 /// SQLite connection whose writable close is fenced under `<db>.close.lock` (`LOCK_EX`)
-/// together with [`SidecarKeeper`] WAL sidecar restoration (`INV-3e66e624`).
+/// together with [`keep_sidecars`] WAL sidecar restoration (`INV-3e66e624`).
 ///
 /// If acquiring `LOCK_EX` fails with a non-`EINTR` OS error, [`Drop`] fails closed by forgetting
 /// `conn` instead of running an uncoordinated SQLite close that could unlink `-wal`/`-shm`.
@@ -398,22 +398,6 @@ pub(crate) fn keep_sidecars(db: &Path) {
         ro.busy_timeout(Duration::from_millis(250))?;
         ro.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
     });
-}
-
-/// Runs [`keep_sidecars`] on drop. Declare it before the writable connection (locals drop in
-/// reverse order) and after the lock guard. Used for `engram.db`, `cache.db`, and `telemetry.db`.
-pub(crate) struct SidecarKeeper(PathBuf);
-
-impl SidecarKeeper {
-    pub(crate) fn new(db: &Path) -> Self {
-        Self(db.to_path_buf())
-    }
-}
-
-impl Drop for SidecarKeeper {
-    fn drop(&mut self) {
-        keep_sidecars(&self.0);
-    }
 }
 
 /// Actionable error when a strict read-only open cannot proceed without creating WAL sidecars.

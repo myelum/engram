@@ -11,6 +11,7 @@ mod cli_io;
 mod cli_map;
 mod cli_map_ops;
 pub mod cli_ops;
+mod cli_preflight;
 mod cli_remember;
 mod cli_sub_args;
 mod cli_telemetry;

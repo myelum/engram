@@ -22,7 +22,7 @@ use crate::store::migrations::{
     verify_ledger_on_open,
 };
 pub(crate) use crate::store::sidecars::{
-    SidecarCloseLockOutcome, SidecarConnection, SidecarKeeper, acquire_sidecar_close_shared_until,
+    SidecarCloseLockOutcome, SidecarConnection, acquire_sidecar_close_shared_until,
     acquire_strict_ledger_close_lock, ensure_sidecar_close_lock, explain_missing_sidecars,
     has_missing_sidecars, keep_sidecars,
 };

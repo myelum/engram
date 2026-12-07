@@ -8,7 +8,7 @@ engram error.
 | --- | --- | --- | --- |
 | `claude-code/engram-context.sh`, `pi/engram-context.ts` | Claude Code, Pi | boot block at session start (Pi also: whole handoff) | only with `ENGRAM_AUTO_INIT=on` |
 | `claude-code/engram-elr-context.py` | Claude Code | standalone portable ELR boot hook (optional `decide` reranking, zero-egress guards, verification rule, best-effort WAL telemetry) | only with `ENGRAM_AUTO_INIT=on` |
-| `claude-code/engram-elr-v2.py` | Claude Code / CLI | portable ELR v2.0 `ci-triage` (`engram-lens ci-slice \| decide extract`) and spawn-time-only `spawn-route` (`decide route`) helpers | WAL `telemetry.db` only (best-effort) |
+| `claude-code/engram-elr-v2.py` (+ `engram-elr-preflight.py`, `engram_elr_common.py`) | Claude Code / CLI | portable ELR v2.0/v2.1 `ci-triage` (`engram-lens ci-slice \| decide extract`), spawn-time-only `spawn-route` (`decide route`), and concurrent `batch-preflight` (`engram boot \| decide batch-preflight` + `engram impact --blast`) | WAL `telemetry.db` only (best-effort) |
 | `claude-code/engram-handoff-start.sh` | Claude Code | whole latest handoff at session start | no |
 | `claude-code/engram-match.sh` | Claude Code | notes about the file just read or edited | no |
 | `claude-code/engram-hook.sh` | Claude Code | story leases; auto checkpoint at session end | yes |
@@ -116,11 +116,16 @@ Wire the standalone hook in `~/.claude/settings.json`:
 - Environment opt-outs: set `DECIDE_OFFLINE=1` or `ENGRAM_RERANK_DISABLE=1` in your shell or `~/.claude/settings.json` `env` block.
 - Fail-closed guarantee: if `decide` exits non-zero, times out, returns `ok != true`, sets `stats.fallback_used: true` or `stats.error`, or returns a malformed v1 envelope, the hook emits a warning and falls back to the unpruned local `engram boot` packet.
 
-**ELR v2.0 helpers & WAL token-savings telemetry (`adapters/claude-code/engram-elr-v2.py`):**
+**ELR v2.0/v2.1 helpers & WAL closed-loop telemetry (`adapters/claude-code/engram-elr-v2.py`, `engram-elr-preflight.py`, `engram_elr_common.py`):**
+
+Copy or symlink all three sibling files together when installing into `~/.claude/hooks/`:
 
 - `python3 adapters/claude-code/engram-elr-v2.py ci-triage --schema failure.v1 < ci.log`: pipes through `engram-lens ci-slice --format ir | decide extract --schema failure.v1 --from-ci-slice --compact` (falling back cleanly if either optional binary is absent or offline).
 - `python3 adapters/claude-code/engram-elr-v2.py spawn-route --role api-builder --path src/lib.rs --brief "..."`: calls `decide route` strictly once at subagent/atom spawn (never mutating mid-session `tools[]`).
-- `engram telemetry summary [--kind rerank|ci_slice|extract|route] [--since-hours 24] [--recent 10]`: reads local token-savings metrics from `<project_dir>/telemetry.db` (set `ENGRAM_TELEMETRY_DISABLE=1` to opt out of helper recording).
+- `python3 adapters/claude-code/engram-elr-v2.py batch-preflight --role api-builder --path src/lib.rs --brief "..."`: delegates to `engram-elr-preflight.py` to run `engram --read-only boot | decide batch-preflight` concurrently with `engram --read-only impact --blast` strictly at spawn time.
+- `engram telemetry outcome --event-id <ID> (--passed-first-gate | --failed-first-gate) [--terra-rounds N] [--ci-failures N] [--atom A] [--pr P]`: links review/CI outcomes to WAL telemetry events.
+- `engram telemetry summary [--kind rerank|ci_slice|extract|route|batch_preflight|visual_check|pack|preflight_diff] [--since-hours 24] [--recent 10]`: reads local token-savings and outcome-lift metrics from `<project_dir>/telemetry.db` (set `ENGRAM_TELEMETRY_DISABLE=1` to opt out of helper recording).
+- `engram --read-only preflight-diff [--base REF | --diff-file PATH|-]`: runs the deterministic anti-R18 unified-diff gate against staged/unstaged or provided diffs (exits `2` on blocking findings).
 
 ## Pi
 

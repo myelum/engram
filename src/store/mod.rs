@@ -32,6 +32,7 @@ pub mod ledger_tx;
 mod link_graph;
 pub mod match_store;
 pub mod migrations;
+pub mod outcomes;
 pub mod quirks;
 mod rev_store;
 pub mod review_store;

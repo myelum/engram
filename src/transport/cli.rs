@@ -25,6 +25,7 @@ use crate::transport::cli_ops::{
     emit_domain_error, open_dispatcher, read_bounded_stdin, resolve_bound_paths, write_stderr_code,
     write_stdout,
 };
+use crate::transport::cli_preflight::cmd_preflight_diff;
 use crate::transport::cli_remember::{cmd_remember, cmd_unpin};
 use crate::transport::cli_telemetry::cmd_telemetry;
 use crate::transport::cli_ticket::{TicketCommand, TicketRead, cmd_ticket_read, cmd_ticket_write};
@@ -54,16 +55,21 @@ pub fn run() -> ExitCode {
     code
 }
 
-/// Strict zero-write invocations (`--read-only` and `impact --blast`) never create or append logs.
+/// Strict zero-write invocations (`--read-only`, `impact --blast`, read-only `preflight-diff`)
+/// never create or append logs.
 fn suppresses_cmdlog(cli: &Cli) -> bool {
-    cli.read_only || matches!(&cli.command, Command::Impact(args) if args.blast)
+    cli.read_only
+        || matches!(&cli.command, Command::Impact(args) if args.blast)
+        || matches!(&cli.command, Command::PreflightDiff(args) if args.rule_add_code.is_none())
 }
 
-/// True when raw args before `--` request `--read-only` or `impact --blast` so even CLI parse
-/// failures never create or append a command log.
+/// True when raw args before `--` request `--read-only`, `impact --blast`, or read-only
+/// `preflight-diff` so even CLI parse failures never create or append a command log.
 fn argv_suppresses_cmdlog(argv: &[std::ffi::OsString]) -> bool {
     let mut saw_impact = false;
     let mut saw_blast = false;
+    let mut saw_preflight_diff = false;
+    let mut saw_rule_add = false;
     for arg in argv.iter().skip(1).take_while(|arg| *arg != "--") {
         if *arg == "--read-only" {
             return true;
@@ -72,9 +78,16 @@ fn argv_suppresses_cmdlog(argv: &[std::ffi::OsString]) -> bool {
             saw_impact = true;
         } else if *arg == "--blast" {
             saw_blast = true;
+        } else if *arg == "preflight-diff" || *arg == "preflight_diff" {
+            saw_preflight_diff = true;
+        } else if arg
+            .to_str()
+            .is_some_and(|s| s == "--rule-add-code" || s.starts_with("--rule-add-code="))
+        {
+            saw_rule_add = true;
         }
     }
-    saw_impact && saw_blast
+    (saw_impact && saw_blast) || (saw_preflight_diff && !saw_rule_add)
 }
 
 /// Parse failures that mean nothing is wrong except that no command was named.
@@ -140,6 +153,9 @@ fn run_command(cli: Cli, via_admin: bool) -> ExitCode {
             cmd_revoke(cli.root.as_deref(), &story, &expect_claim, confirm)
         }),
         Command::Telemetry(args) => cmd_telemetry(cli.root.as_deref(), cli.read_only, args),
+        Command::PreflightDiff(args) => {
+            cmd_preflight_diff(cli.root.as_deref(), cli.read_only, args)
+        }
         Command::Mcp {
             allow_cache_refresh,
             allow_write,
