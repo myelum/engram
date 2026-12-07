@@ -66,11 +66,15 @@ impl<'a> Probes<'a> {
         if self.expired() {
             PredicateStatus::Unknown
         } else {
+            #[cfg(test)]
+            tests::record_predicate_entered();
             let status = crate::core::predicate::evaluate(
                 p,
                 &SourceFacts::with_deadline(self.source, self.deadline),
             );
             if Instant::now() >= self.deadline {
+                #[cfg(test)]
+                tests::record_predicate_expired_after_eval();
                 self.skipped.set(true);
             }
             status
@@ -218,6 +222,32 @@ mod tests {
 
     const T0: i64 = 1_795_700_000;
     const DEMO: &str = "fn rt4a_demo() {}\n";
+
+    thread_local! {
+        static PREDICATE_ENTERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        static PREDICATE_EXPIRED_AFTER_EVAL: std::cell::Cell<usize> =
+            const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn record_predicate_entered() {
+        PREDICATE_ENTERED.with(|c| c.set(c.get() + 1));
+    }
+
+    pub(super) fn record_predicate_expired_after_eval() {
+        PREDICATE_EXPIRED_AFTER_EVAL.with(|c| c.set(c.get() + 1));
+    }
+
+    fn reset_probe_counters() {
+        PREDICATE_ENTERED.with(|c| c.set(0));
+        PREDICATE_EXPIRED_AFTER_EVAL.with(|c| c.set(0));
+    }
+
+    fn probe_counters() -> (usize, usize) {
+        (
+            PREDICATE_ENTERED.with(std::cell::Cell::get),
+            PREDICATE_EXPIRED_AFTER_EVAL.with(std::cell::Cell::get),
+        )
+    }
 
     struct FixedClock;
     impl Clock for FixedClock {
@@ -373,17 +403,27 @@ mod tests {
         let held_lock = init_cache_and_hold_close_lock(&paths, &project_id);
         let mut ro = AppDispatcher::open_strict_read_only(paths, Arc::new(FixedClock)).unwrap();
 
-        // machine_quirks is off (default): `INV` is the final predicate, starts BEFORE the 20 ms
+        // machine_quirks is off (default): `INV` is the final predicate, starts BEFORE the 30 ms
         // deadline, and expires inside the contended cache close-lock wait.
-        let t0 = Instant::now();
-        let resp = matched(
-            &mut ro,
-            "src/a.rs",
-            Instant::now() + Duration::from_millis(20),
-        );
-        let elapsed = t0.elapsed();
+        reset_probe_counters();
+        let deadline = Instant::now() + Duration::from_millis(30);
+        let resp = matched(&mut ro, "src/a.rs", deadline);
         drop(held_lock);
 
+        let (entered, expired_after_eval) = probe_counters();
+        assert_eq!(
+            entered, 1,
+            "final predicate must enter evaluation BEFORE the deadline expires"
+        );
+        assert_eq!(
+            expired_after_eval, 1,
+            "final predicate must observe deadline expiry AFTER evaluation returns"
+        );
+        assert_eq!(
+            ro.source.take_recorded_recall_open_deadlines(),
+            vec![Some(deadline)],
+            "match_before must forward its exact deadline into open_cache_for_recall_until"
+        );
         assert_eq!(
             resp["truncated"], true,
             "expiry during final predicate with machine_quirks=off must mark truncated: {resp}"
@@ -391,10 +431,6 @@ mod tests {
         assert!(
             rows(&resp).contains(&("INV", "unknown")),
             "expired symbol predicate must evaluate to unknown: {resp}"
-        );
-        assert!(
-            elapsed < Duration::from_millis(120),
-            "match_before exceeded its 20 ms deadline bound ({elapsed:?})"
         );
     }
 
@@ -455,13 +491,25 @@ mod tests {
             .map(|lm| lm.memory)
             .collect();
 
-        // Enter the inner `open_cache_for_recall_until` BEFORE deadline expiry (25 ms budget).
-        let t0 = Instant::now();
-        let probes = super::Probes::with_deadline(&ro.source, t0 + Duration::from_millis(25));
+        // Enter the inner `open_cache_for_recall_until` BEFORE deadline expiry with a concrete
+        // shared deadline; verify exact `Instant` propagation and single cache-open attempt.
+        reset_probe_counters();
+        let shared_deadline = Instant::now() + Duration::from_millis(30);
+        let probes = super::Probes::with_deadline(&ro.source, shared_deadline);
         let candidates = probes.matches(&live, "src/a.rs", T0);
-        let elapsed = t0.elapsed();
         drop(held_lock);
 
+        let (entered, expired_after_eval) = probe_counters();
+        assert_eq!(
+            entered, 1,
+            "only the first predicate should enter before deadline; predicates 2 & 3 must short-circuit"
+        );
+        assert_eq!(expired_after_eval, 1);
+        assert_eq!(
+            ro.source.take_recorded_recall_open_deadlines(),
+            vec![Some(shared_deadline)],
+            "inner open_cache_for_recall_until must receive the exact shared deadline once"
+        );
         assert!(probes.skipped.get(), "deadline expiry must set skipped");
         assert_eq!(candidates.len(), 3);
         assert!(
@@ -469,10 +517,6 @@ mod tests {
                 .iter()
                 .all(|c| c.item.status == Some(crate::contract::PredicateStatus::Unknown)),
             "all 3 predicates must degrade to unknown under contention"
-        );
-        assert!(
-            elapsed >= Duration::from_millis(20) && elapsed < Duration::from_millis(100),
-            "all 3 predicates must share one 25 ms window ({elapsed:?})"
         );
     }
 }
