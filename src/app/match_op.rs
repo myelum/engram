@@ -168,7 +168,7 @@ impl AppDispatcher {
     ) -> Result<String, DomainError> {
         let as_of_secs = floor_to_minute_secs(self.clock.now_utc_secs());
         let source = &self.source;
-        let facts = SourceFacts::with_deadline(source, deadline);
+        let probes = Probes::with_deadline(source, deadline);
         // Not `ledger_mut()`: it borrows the whole dispatcher, and the closures hold `source`.
         let ledger = self.ledger.as_mut().ok_or_else(|| {
             DomainError::new(
@@ -176,36 +176,18 @@ impl AppDispatcher {
                 "ledger closed after integrity failure; restore from verified backup",
             )
         })?;
-        let skipped = Cell::new(false);
-        let expired = || {
-            let is_expired = Instant::now() >= deadline;
-            skipped.set(skipped.get() || is_expired);
-            is_expired
-        };
         let candidates = ledger.match_candidates(
             &args.path,
             as_of_secs,
-            |evidence| {
-                if expired() {
-                    EvidenceFreshness::Unknown.into()
-                } else {
-                    source.probe_evidence(evidence)
-                }
-            },
-            |predicate| {
-                if expired() {
-                    PredicateStatus::Unknown
-                } else {
-                    crate::core::predicate::evaluate(predicate, &facts)
-                }
-            },
+            |evidence| probes.evidence(evidence),
+            |predicate| probes.predicate(predicate),
         )?;
         let mut ranked = rank_matches(candidates, &args.exclude);
         // `expired` also marks the answer, so ask only when there is a lookup to skip.
-        if self.quirks_enabled()? && !expired() {
+        if self.quirks_enabled()? && !probes.expired() {
             (ranked.quirks, ranked.quirks_error) = self.stored_quirks(&[args.path.as_str()]);
         }
-        pack_match_envelope(ranked, skipped.get(), budget)
+        pack_match_envelope(ranked, probes.skipped.get(), budget)
     }
 }
 
@@ -357,5 +339,140 @@ mod tests {
         // Nothing here needed a probe, so nothing can be missing.
         let idle = matched(&mut app, "README.md", Instant::now());
         assert_eq!(idle["truncated"], false, "{idle}");
+    }
+
+    fn init_cache_and_hold_close_lock(
+        paths: &crate::store::ProjectPaths,
+        project_id: &str,
+    ) -> fs::File {
+        drop(
+            crate::store::cache::WorktreeCache::open_or_rebuild_quiesced(
+                &paths.cache_db,
+                project_id,
+                &paths.root_id,
+            )
+            .unwrap(),
+        );
+        let mut os = paths.cache_db.as_os_str().to_os_string();
+        os.push(".close.lock");
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(std::path::PathBuf::from(os))
+            .unwrap();
+        file.lock().unwrap();
+        file
+    }
+
+    #[test]
+    fn match_before_marks_truncated_when_final_symbol_predicate_expires_during_eval() {
+        let (_tmp, app) = project();
+        let paths = app.paths.clone();
+        let project_id = app.ledger().unwrap().project_id().to_owned();
+        drop(app);
+        let held_lock = init_cache_and_hold_close_lock(&paths, &project_id);
+        let mut ro = AppDispatcher::open_strict_read_only(paths, Arc::new(FixedClock)).unwrap();
+
+        // machine_quirks is off (default): `INV` is the final predicate, starts BEFORE the 20 ms
+        // deadline, and expires inside the contended cache close-lock wait.
+        let t0 = Instant::now();
+        let resp = matched(
+            &mut ro,
+            "src/a.rs",
+            Instant::now() + Duration::from_millis(20),
+        );
+        let elapsed = t0.elapsed();
+        drop(held_lock);
+
+        assert_eq!(
+            resp["truncated"], true,
+            "expiry during final predicate with machine_quirks=off must mark truncated: {resp}"
+        );
+        assert!(
+            rows(&resp).contains(&("INV", "unknown")),
+            "expired symbol predicate must evaluate to unknown: {resp}"
+        );
+        assert!(
+            elapsed < Duration::from_millis(120),
+            "match_before exceeded its 20 ms deadline bound ({elapsed:?})"
+        );
+    }
+
+    #[test]
+    fn probes_with_deadline_shares_single_window_across_inner_cache_opens() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("repo");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
+            root.join("src/a.rs"),
+            "pub fn alpha() {}\npub fn beta() {}\npub fn gamma() {}\n",
+        )
+        .unwrap();
+        let canonical = fs::canonicalize(&root).unwrap();
+        let paths = build_project_paths(
+            tmp.path().join("data"),
+            compute_project_key(None, &canonical),
+            compute_root_id(&canonical),
+            canonical,
+        );
+        let (project_id, _, _) = LedgerStore::init_or_register_root(&paths, T0).unwrap();
+        let mut writer =
+            AppDispatcher::open(paths.clone(), Capabilities::full(), Arc::new(FixedClock)).unwrap();
+        let changes: Vec<Value> = ["alpha", "beta", "gamma"]
+            .iter()
+            .enumerate()
+            .map(|(i, sym)| {
+                json!({
+                    "type": "memory.put",
+                    "id": format!("INV-P-{i}"),
+                    "kind": "invariant",
+                    "text": sym,
+                    "predicate": {"type": "symbol_exists", "path": "src/a.rs", "symbol": sym},
+                })
+            })
+            .collect();
+        let head = writer.head_hash().unwrap();
+        dispatch(
+            &mut writer,
+            "commit",
+            &json!({
+                "expectHead": head,
+                "requestId": "164a0000-0000-4000-8000-000000000009",
+                "message": "three symbol predicates",
+                "changes": changes,
+            }),
+        );
+        drop(writer);
+
+        let held_lock = init_cache_and_hold_close_lock(&paths, &project_id);
+        let mut ro = AppDispatcher::open_strict_read_only(paths, Arc::new(FixedClock)).unwrap();
+        let live: Vec<_> = ro
+            .ledger_mut()
+            .unwrap()
+            .head_live_memories(T0)
+            .unwrap()
+            .into_iter()
+            .map(|lm| lm.memory)
+            .collect();
+
+        // Enter the inner `open_cache_for_recall_until` BEFORE deadline expiry (25 ms budget).
+        let t0 = Instant::now();
+        let probes = super::Probes::with_deadline(&ro.source, t0 + Duration::from_millis(25));
+        let candidates = probes.matches(&live, "src/a.rs", T0);
+        let elapsed = t0.elapsed();
+        drop(held_lock);
+
+        assert!(probes.skipped.get(), "deadline expiry must set skipped");
+        assert_eq!(candidates.len(), 3);
+        assert!(
+            candidates
+                .iter()
+                .all(|c| c.item.status == Some(crate::contract::PredicateStatus::Unknown)),
+            "all 3 predicates must degrade to unknown under contention"
+        );
+        assert!(
+            elapsed >= Duration::from_millis(20) && elapsed < Duration::from_millis(100),
+            "all 3 predicates must share one 25 ms window ({elapsed:?})"
+        );
     }
 }
