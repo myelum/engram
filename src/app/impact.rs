@@ -102,7 +102,7 @@ impl AppDispatcher {
             .into_iter()
             .map(|lm| lm.memory)
             .collect();
-        let probes = Probes::new(&self.source);
+        let probes = Probes::with_deadline(&self.source, deadline);
 
         let (mut co_changed_map, git_timed_out) = match git_handle {
             Some(handle) => handle.finish(&confined_paths, deadline),
@@ -133,5 +133,148 @@ impl AppDispatcher {
 
         let truncated = cache_incomplete || git_timed_out || probes.skipped.get();
         pack_impact_envelope(ImpactData { items, unknown }, truncated, budget)
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "end-to-end impact --blast deadline contention regression test"
+)]
+mod tests {
+    use std::fs::{self, OpenOptions};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+
+    use crate::app::{AppDispatcher, Capabilities, Clock};
+    use crate::contract::decode_and_validate_request;
+    use crate::store::cache::WorktreeCache;
+    use crate::store::ledger::LedgerStore;
+    use crate::store::{build_project_paths, compute_project_key, compute_root_id};
+
+    const T0: i64 = 1_795_700_000;
+
+    struct FixedClock;
+    impl Clock for FixedClock {
+        fn now_utc_secs(&self) -> i64 {
+            T0
+        }
+    }
+
+    fn dispatch(app: &mut AppDispatcher, op: &str, args: &Value) -> Value {
+        let raw = serde_json::to_vec(&json!({"v": 1, "op": op, "args": args})).unwrap();
+        let res = app.dispatch(decode_and_validate_request(&raw).unwrap());
+        assert!(res.ok, "{op} must succeed: {}", res.json_with_lf);
+        serde_json::from_str(&res.json_with_lf).unwrap()
+    }
+
+    fn seed_four_symbol_predicates(paths: &crate::store::ProjectPaths) -> String {
+        let (project_id, _head, _created) = LedgerStore::init_or_register_root(paths, T0).unwrap();
+        let mut writer =
+            AppDispatcher::open(paths.clone(), Capabilities::full(), Arc::new(FixedClock)).unwrap();
+        let changes: Vec<Value> = ["alpha", "beta", "gamma", "delta"]
+            .iter()
+            .enumerate()
+            .map(|(idx, sym)| {
+                json!({
+                    "type": "memory.put",
+                    "id": format!("INV-SYM-{idx}"),
+                    "kind": "invariant",
+                    "text": format!("{sym} must remain exported in src/core.rs"),
+                    "predicate": {
+                        "type": "symbol_exists",
+                        "path": "src/core.rs",
+                        "symbol": sym
+                    }
+                })
+            })
+            .collect();
+        let head = writer.head_hash().unwrap();
+        dispatch(
+            &mut writer,
+            "commit",
+            &json!({
+                "expectHead": head,
+                "requestId": "18000000-0000-4000-8000-000000000001",
+                "message": "seed four symbol predicates",
+                "changes": changes,
+            }),
+        );
+        project_id
+    }
+
+    #[test]
+    fn impact_blast_shares_single_deadline_across_cache_and_multiple_symbol_predicates() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("repo");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
+            root.join("src/core.rs"),
+            "pub fn alpha() {}\npub fn beta() {}\npub fn gamma() {}\npub fn delta() {}\n",
+        )
+        .unwrap();
+        let canonical = fs::canonicalize(&root).unwrap();
+        let paths = build_project_paths(
+            tmp.path().join("data"),
+            compute_project_key(None, &canonical),
+            compute_root_id(&canonical),
+            canonical,
+        );
+        let project_id = seed_four_symbol_predicates(&paths);
+        drop(
+            WorktreeCache::open_or_rebuild_quiesced(&paths.cache_db, &project_id, &paths.root_id)
+                .unwrap(),
+        );
+
+        // Hold LOCK_EX on `cache.db.close.lock` throughout the full `impact --blast` dispatch.
+        let close_lock_path = {
+            let mut os = paths.cache_db.as_os_str().to_os_string();
+            os.push(".close.lock");
+            std::path::PathBuf::from(os)
+        };
+        let held_lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&close_lock_path)
+            .unwrap();
+        held_lock.lock().unwrap();
+
+        let mut ro = AppDispatcher::open_strict_read_only(paths, Arc::new(FixedClock)).unwrap();
+        let t0 = Instant::now();
+        let resp = dispatch(
+            &mut ro,
+            "impact",
+            &json!({"paths": ["src/core.rs"], "blast": true}),
+        );
+        let elapsed = t0.elapsed();
+        drop(held_lock);
+
+        assert_eq!(resp["ok"], true, "{resp}");
+        assert_eq!(
+            resp["truncated"], true,
+            "contended blast must report truncated: {resp}"
+        );
+        let item = &resp["data"]["items"][0];
+        assert_eq!(item["cacheStatus"], "stale", "{item}");
+        // Single 50 ms budget shared across collect_cache_blast + all 4 symbol predicates
+        // (without deadline propagation, 1 + 4 waits would take >= 200 ms).
+        assert!(
+            elapsed < Duration::from_millis(120),
+            "impact --blast restarted close-lock waits across symbol predicates (took {elapsed:?})"
+        );
+        let memories = item["memories"].as_array().unwrap();
+        assert_eq!(
+            memories.len(),
+            4,
+            "expected 4 symbol-predicate memories: {item}"
+        );
+        assert!(
+            memories.iter().all(|m| m["status"] == "unknown"),
+            "post-deadline symbol predicates must short-circuit to unknown: {memories:?}"
+        );
     }
 }

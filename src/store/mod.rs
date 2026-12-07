@@ -287,6 +287,14 @@ pub fn verify_private_path(path: &Path, expect_dir: bool) -> Result<(), DomainEr
             "failed to inspect storage path metadata",
         )
     })?;
+    verify_private_metadata(path, &meta, expect_dir)
+}
+
+fn verify_private_metadata(
+    path: &Path,
+    meta: &fs::Metadata,
+    expect_dir: bool,
+) -> Result<(), DomainError> {
     if meta.file_type().is_symlink() {
         return Err(refuse_path(
             ErrorCode::PermissionDenied,
@@ -342,13 +350,14 @@ pub fn verify_private_path(path: &Path, expect_dir: bool) -> Result<(), DomainEr
 }
 
 /// Verifies a SQLite database file and any existing `-wal` / `-shm` sidecars (including dangling
-/// symlinks) are private regular files owned by the current user.
+/// symlinks) are private regular files owned by the current user, using one `symlink_metadata`
+/// syscall per sidecar so concurrent WAL sidecar removal cannot trigger a TOCTOU I/O error.
 pub fn verify_db_and_sidecars(db_path: &Path) -> Result<(), DomainError> {
     verify_private_path(db_path, false)?;
     for suffix in ["-wal", "-shm"] {
         let sidecar = sidecar_path(db_path, suffix);
         match fs::symlink_metadata(&sidecar) {
-            Ok(_) => verify_private_path(&sidecar, false)?,
+            Ok(meta) => verify_private_metadata(&sidecar, &meta, false)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => {
                 return Err(DomainError::new(

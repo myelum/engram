@@ -1,5 +1,7 @@
 //! Warm cache handle checkout/lifecycle and evidence helper methods for [`SourceEngine`].
 
+use std::time::Instant;
+
 use crate::contract::{DomainError, ErrorCode, SkippedCounts};
 use crate::source::SourceEngine;
 use crate::source::discovery::{PublishFileInput, RefreshOutcome, publish_verified_read};
@@ -22,9 +24,14 @@ impl SourceEngine {
         can_publish: bool,
         pre_io_gen: Option<u64>,
         now_secs: i64,
+        deadline: Option<Instant>,
         skipped: &mut SkippedCounts,
     ) -> Result<Option<Vec<CachedSymbolRow>>, DomainError> {
-        let mut cache = match self.checkout_cache(can_publish)? {
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            skipped.busy += 1;
+            return Ok(None);
+        }
+        let mut cache = match self.checkout_cache_until(can_publish, deadline)? {
             CacheOpenResult::Ready(c) => c,
             CacheOpenResult::Busy => {
                 skipped.busy += 1;
@@ -91,6 +98,14 @@ impl SourceEngine {
     }
 
     pub(super) fn checkout_cache(&self, writable: bool) -> Result<CacheOpenResult, DomainError> {
+        self.checkout_cache_until(writable, None)
+    }
+
+    pub(super) fn checkout_cache_until(
+        &self,
+        writable: bool,
+        deadline: Option<Instant>,
+    ) -> Result<CacheOpenResult, DomainError> {
         if let Some((was_writable, cache)) = self.warm_cache.borrow_mut().take()
             && (!writable || was_writable)
             && self.cache_db_path.exists()
@@ -98,7 +113,7 @@ impl SourceEngine {
         {
             return Ok(CacheOpenResult::Ready(cache));
         }
-        self.open_cache_for_recall(writable)
+        self.open_cache_for_recall_until(writable, deadline)
     }
 
     pub(super) fn return_cache(&self, writable: bool, cache: WorktreeCache) {
@@ -152,14 +167,26 @@ impl SourceEngine {
         &self,
         allow_cache_refresh: bool,
     ) -> Result<CacheOpenResult, DomainError> {
+        self.open_cache_for_recall_until(allow_cache_refresh, None)
+    }
+
+    pub(super) fn open_cache_for_recall_until(
+        &self,
+        allow_cache_refresh: bool,
+        deadline: Option<Instant>,
+    ) -> Result<CacheOpenResult, DomainError> {
         self.drop_warm_cache();
         if !allow_cache_refresh && self.strict_zero_write {
-            let deadline = std::time::Instant::now() + crate::source::L2_SERVICE_DEADLINE;
+            let effective_deadline =
+                deadline.unwrap_or_else(|| Instant::now() + crate::source::L2_SERVICE_DEADLINE);
+            if Instant::now() >= effective_deadline {
+                return Ok(CacheOpenResult::Busy);
+            }
             return WorktreeCache::open_strict_read_only_until(
                 &self.cache_db_path,
                 &self.project_id,
                 &self.root_id,
-                Some(deadline),
+                Some(effective_deadline),
             );
         }
         if !allow_cache_refresh

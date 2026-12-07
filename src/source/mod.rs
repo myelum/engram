@@ -88,7 +88,7 @@ impl SourceEngine {
         })
     }
 
-    /// Enables strict zero-write SQLite opens (`mode=ro&immutable=1` when `-wal` is absent/empty)
+    /// Enables strict zero-write coordinated `SQLITE_OPEN_READ_ONLY` + `.close.lock` opens
     /// for all read-only `cache.db` opens on this engine (`impact --blast`).
     pub fn set_strict_zero_write(&mut self, strict: bool) {
         self.strict_zero_write = strict;
@@ -331,9 +331,16 @@ impl SourceEngine {
             can_publish,
             pre_io_gen,
             now_secs,
+            deadline,
             skipped,
         )? {
             return Ok(rows);
+        }
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            if skipped.busy == 0 {
+                skipped.busy += 1;
+            }
+            return Ok(Vec::new());
         }
 
         let text = std::str::from_utf8(&read.bytes)

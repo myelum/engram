@@ -36,9 +36,13 @@ pub(super) struct Probes<'a> {
 
 impl<'a> Probes<'a> {
     pub(super) fn new(source: &'a SourceEngine) -> Self {
+        Self::with_deadline(source, Instant::now() + 3 * L2_SERVICE_DEADLINE)
+    }
+
+    pub(super) fn with_deadline(source: &'a SourceEngine, deadline: Instant) -> Self {
         Self {
             source,
-            deadline: Instant::now() + 3 * L2_SERVICE_DEADLINE,
+            deadline,
             skipped: Cell::new(false),
         }
     }
@@ -62,7 +66,14 @@ impl<'a> Probes<'a> {
         if self.expired() {
             PredicateStatus::Unknown
         } else {
-            crate::core::predicate::evaluate(p, &SourceFacts::new(self.source))
+            let status = crate::core::predicate::evaluate(
+                p,
+                &SourceFacts::with_deadline(self.source, self.deadline),
+            );
+            if Instant::now() >= self.deadline {
+                self.skipped.set(true);
+            }
+            status
         }
     }
 
@@ -157,7 +168,7 @@ impl AppDispatcher {
     ) -> Result<String, DomainError> {
         let as_of_secs = floor_to_minute_secs(self.clock.now_utc_secs());
         let source = &self.source;
-        let facts = SourceFacts::new(source);
+        let facts = SourceFacts::with_deadline(source, deadline);
         // Not `ledger_mut()`: it borrows the whole dispatcher, and the closures hold `source`.
         let ledger = self.ledger.as_mut().ok_or_else(|| {
             DomainError::new(
