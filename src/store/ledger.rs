@@ -22,9 +22,9 @@ use crate::store::migrations::{
     verify_ledger_on_open,
 };
 pub(crate) use crate::store::sidecars::{
-    SidecarConnection, SidecarKeeper, acquire_sidecar_close_shared, ensure_sidecar_close_lock,
-    explain_missing_sidecars, has_missing_sidecars, keep_sidecars, missing_close_lock_error,
-    missing_sidecars_error,
+    SidecarCloseLockOutcome, SidecarConnection, SidecarKeeper, acquire_sidecar_close_shared_until,
+    acquire_strict_ledger_close_lock, ensure_sidecar_close_lock, explain_missing_sidecars,
+    has_missing_sidecars, keep_sidecars,
 };
 use crate::store::{
     MaintenanceLockGuard, ProjectPaths, is_sqlite_disk_full, map_sqlite_read_err, path_fs_identity,
@@ -69,34 +69,38 @@ impl LedgerStore {
     /// Coordinated read-only open (`impact --blast`): fences missing-sidecar verification and
     /// SQLite WAL/SHM establishment under `engram.db.close.lock` (`LOCK_SH`, `INV-3e66e624`).
     pub fn open_strict_read_only(paths: ProjectPaths) -> Result<Self, DomainError> {
-        Self::open_inner(paths, true, true)
+        Self::open_inner(paths, true, true, None)
+    }
+
+    /// Deadline-bounded variant of [`Self::open_strict_read_only`]: returns `Busy` if
+    /// `engram.db.close.lock` remains exclusively contended past `deadline`.
+    pub fn open_strict_read_only_until(
+        paths: ProjectPaths,
+        deadline: Option<Instant>,
+    ) -> Result<Self, DomainError> {
+        Self::open_inner(paths, true, true, deadline)
     }
 
     /// Opens an existing `engram.db`, checking permissions, sidecars, maintenance lock, header,
     /// `PRAGMA quick_check`, root registration, and project identity (`ARCHITECTURE.md:171`).
     pub fn open_with_mode(paths: ProjectPaths, read_only: bool) -> Result<Self, DomainError> {
-        Self::open_inner(paths, read_only, false)
+        Self::open_inner(paths, read_only, false, None)
     }
 
     fn open_inner(
         paths: ProjectPaths,
         read_only: bool,
         require_existing_sidecars: bool,
+        close_deadline: Option<Instant>,
     ) -> Result<Self, DomainError> {
         verify_private_path(&paths.project_dir, true)?;
-        verify_db_and_sidecars(&paths.ledger_db)?;
-        let lock = MaintenanceLockGuard::acquire_shared(&paths.maintenance_lock, read_only)?;
-        let _close_lock = if require_existing_sidecars {
-            let guard = acquire_sidecar_close_shared(&paths.ledger_db)?
-                .ok_or_else(missing_close_lock_error)?;
+        if !require_existing_sidecars {
             verify_db_and_sidecars(&paths.ledger_db)?;
-            if has_missing_sidecars(&paths.ledger_db) {
-                return Err(missing_sidecars_error());
-            }
-            Some(guard)
-        } else {
-            None
-        };
+        }
+        let lock = MaintenanceLockGuard::acquire_shared(&paths.maintenance_lock, read_only)?;
+        let _close_lock = require_existing_sidecars
+            .then(|| acquire_strict_ledger_close_lock(&paths.ledger_db, close_deadline))
+            .transpose()?;
         let conn = SidecarConnection::open_with_mode(
             &paths.ledger_db,
             read_only,

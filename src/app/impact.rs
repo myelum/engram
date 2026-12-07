@@ -23,7 +23,8 @@ impl AppDispatcher {
         paths: ProjectPaths,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, DomainError> {
-        let ledger = LedgerStore::open_strict_read_only(paths.clone())?;
+        let deadline = Instant::now() + L2_SERVICE_DEADLINE;
+        let ledger = LedgerStore::open_strict_read_only_until(paths.clone(), Some(deadline))?;
         let mut source = SourceEngine::new(
             paths.root_path.clone(),
             paths.cache_db.clone(),

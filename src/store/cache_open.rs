@@ -2,7 +2,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OpenFlags};
 
@@ -12,8 +12,8 @@ use crate::store::cache::{
 };
 use crate::store::cache_rows::create_cache_db;
 use crate::store::ledger::{
-    SidecarConnection, acquire_sidecar_close_shared, ensure_sidecar_close_lock,
-    has_missing_sidecars,
+    SidecarCloseLockOutcome, SidecarConnection, acquire_sidecar_close_shared_until,
+    ensure_sidecar_close_lock, has_missing_sidecars,
 };
 use crate::store::ledger_init::sidecar_path;
 use crate::store::{
@@ -44,7 +44,7 @@ impl WorktreeCache {
         root_id: &str,
         read_only: bool,
     ) -> Result<CacheOpenResult, DomainError> {
-        Self::open_existing_mode(db_path, project_id, root_id, read_only, false)
+        Self::open_existing_mode(db_path, project_id, root_id, read_only, false, None)
     }
 
     /// Strictly coordinated read-only open for `impact --blast`: refuses missing WAL sidecars
@@ -54,7 +54,18 @@ impl WorktreeCache {
         project_id: &str,
         root_id: &str,
     ) -> Result<CacheOpenResult, DomainError> {
-        Self::open_existing_mode(db_path, project_id, root_id, true, true)
+        Self::open_existing_mode(db_path, project_id, root_id, true, true, None)
+    }
+
+    /// Deadline-bounded variant of [`Self::open_strict_read_only`]: returns `Busy` if
+    /// `cache.db.close.lock` remains exclusively contended past `deadline`.
+    pub fn open_strict_read_only_until(
+        db_path: &Path,
+        project_id: &str,
+        root_id: &str,
+        deadline: Option<Instant>,
+    ) -> Result<CacheOpenResult, DomainError> {
+        Self::open_existing_mode(db_path, project_id, root_id, true, true, deadline)
     }
 
     fn open_existing_mode(
@@ -63,6 +74,7 @@ impl WorktreeCache {
         root_id: &str,
         read_only: bool,
         require_existing_sidecars: bool,
+        close_deadline: Option<Instant>,
     ) -> Result<CacheOpenResult, DomainError> {
         #[cfg(test)]
         std::thread::sleep(TEST_OPEN_DELAY.get());
@@ -85,12 +97,15 @@ impl WorktreeCache {
             return Ok(CacheOpenResult::NeedsRebuild);
         }
         let _close_lock = if require_existing_sidecars {
-            let Some(guard) = acquire_sidecar_close_shared(db_path)? else {
-                return Ok(CacheOpenResult::Unreadable(unreadable_cache_error(
-                    "cache.db.close.lock is missing and read-only mode creates no files",
-                )));
-            };
-            Some(guard)
+            match acquire_sidecar_close_shared_until(db_path, close_deadline)? {
+                SidecarCloseLockOutcome::Locked(guard) => Some(guard),
+                SidecarCloseLockOutcome::Busy => return Ok(CacheOpenResult::Busy),
+                SidecarCloseLockOutcome::Missing => {
+                    return Ok(CacheOpenResult::Unreadable(unreadable_cache_error(
+                        "cache.db.close.lock is missing and read-only mode creates no files",
+                    )));
+                }
+            }
         } else {
             None
         };

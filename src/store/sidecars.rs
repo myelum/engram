@@ -5,8 +5,7 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OpenFlags};
 
@@ -40,22 +39,38 @@ pub(crate) fn ensure_sidecar_close_lock(db: &Path) -> Result<File, DomainError> 
     open_lock_file(&lock_path, false)
 }
 
-/// Shared flock guard on `<db>.close.lock` held by strict read-only opens from BEFORE checking
-/// `has_missing_sidecars` until AFTER SQLite has established WAL/SHM coordination.
+/// Shared flock guard on `<db>.close.lock` held by strict read-only opens from BEFORE verifying
+/// WAL sidecars until AFTER SQLite has established WAL/SHM coordination.
 pub(crate) struct SidecarCloseReadGuard {
     _file: File,
 }
 
+/// Outcome of acquiring `<db>.close.lock` (`LOCK_SH`) without creating any files.
+pub(crate) enum SidecarCloseLockOutcome {
+    Locked(SidecarCloseReadGuard),
+    Missing,
+    Busy,
+}
+
 /// Opens an existing `<db>.close.lock` read-only (never creating files) and acquires a shared
-/// flock. Returns `Ok(None)` when `<db>.close.lock` does not exist so strict read-only callers
-/// can fail closed without invoking SQLite.
-pub(crate) fn acquire_sidecar_close_shared(
+/// flock, optionally bounded by `deadline`.
+///
+/// When `deadline` is `Some(limit)`, retries `try_lock_shared()` with <= 1 ms sleeps until
+/// `Instant::now() >= limit`, returning `Busy` if the exclusive close lock remains contended.
+/// When `deadline` is `None`, blocks on `lock_shared()` (retrying `EINTR`) until released.
+pub(crate) fn acquire_sidecar_close_shared_until(
     db: &Path,
-) -> Result<Option<SidecarCloseReadGuard>, DomainError> {
+    deadline: Option<Instant>,
+) -> Result<SidecarCloseLockOutcome, DomainError> {
+    if let Some(limit) = deadline
+        && Instant::now() >= limit
+    {
+        return Ok(SidecarCloseLockOutcome::Busy);
+    }
     let lock_path = sidecar_close_lock_path(db);
     let file = match OpenOptions::new().read(true).open(&lock_path) {
         Ok(f) => f,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(SidecarCloseLockOutcome::Missing),
         Err(_) => {
             return Err(DomainError::new(
                 ErrorCode::IoError,
@@ -65,14 +80,12 @@ pub(crate) fn acquire_sidecar_close_shared(
     };
     verify_private_path(&lock_path, false)?;
     match file.try_lock_shared() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => {
-            #[cfg(test)]
-            tests::notify_reader_blocked(db);
-            file.lock_shared().map_err(|_| {
-                DomainError::new(ErrorCode::Busy, "sidecar close lock is busy; retry shortly")
-            })?;
+        Ok(()) => {
+            return Ok(SidecarCloseLockOutcome::Locked(SidecarCloseReadGuard {
+                _file: file,
+            }));
         }
+        Err(TryLockError::WouldBlock) => {}
         Err(_) => {
             return Err(DomainError::new(
                 ErrorCode::IoError,
@@ -80,7 +93,75 @@ pub(crate) fn acquire_sidecar_close_shared(
             ));
         }
     }
-    Ok(Some(SidecarCloseReadGuard { _file: file }))
+    #[cfg(test)]
+    tests::notify_reader_blocked(db);
+    let Some(limit) = deadline else {
+        loop {
+            match file.lock_shared() {
+                Ok(()) => {
+                    return Ok(SidecarCloseLockOutcome::Locked(SidecarCloseReadGuard {
+                        _file: file,
+                    }));
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    return Err(DomainError::new(
+                        ErrorCode::Busy,
+                        "sidecar close lock is busy; retry shortly",
+                    ));
+                }
+            }
+        }
+    };
+    loop {
+        let now = Instant::now();
+        if now >= limit {
+            return Ok(SidecarCloseLockOutcome::Busy);
+        }
+        let rem = limit.saturating_duration_since(now);
+        std::thread::sleep(rem.min(Duration::from_millis(1)));
+        if Instant::now() >= limit {
+            return Ok(SidecarCloseLockOutcome::Busy);
+        }
+        match file.try_lock_shared() {
+            Ok(()) => {
+                return Ok(SidecarCloseLockOutcome::Locked(SidecarCloseReadGuard {
+                    _file: file,
+                }));
+            }
+            Err(TryLockError::WouldBlock) => continue,
+            Err(_) => {
+                return Err(DomainError::new(
+                    ErrorCode::IoError,
+                    "failed acquiring shared sidecar close lock",
+                ));
+            }
+        }
+    }
+}
+
+/// Acquires `engram.db.close.lock` (`LOCK_SH`, optionally bounded by `deadline`), then verifies
+/// `engram.db` and its WAL sidecars strictly under the lock so a concurrent last-writer close
+/// cannot cause spurious pre-lock metadata errors or missing-sidecar races (`INV-3e66e624`).
+pub(crate) fn acquire_strict_ledger_close_lock(
+    db: &Path,
+    deadline: Option<Instant>,
+) -> Result<SidecarCloseReadGuard, DomainError> {
+    let guard = match acquire_sidecar_close_shared_until(db, deadline)? {
+        SidecarCloseLockOutcome::Locked(guard) => guard,
+        SidecarCloseLockOutcome::Missing => return Err(missing_close_lock_error()),
+        SidecarCloseLockOutcome::Busy => {
+            return Err(DomainError::new(
+                ErrorCode::Busy,
+                "engram.db close lock is busy; retry shortly",
+            ));
+        }
+    };
+    crate::store::verify_db_and_sidecars(db)?;
+    if has_missing_sidecars(db) {
+        return Err(missing_sidecars_error());
+    }
+    Ok(guard)
 }
 
 /// Actionable error when `<db>.close.lock` is absent during a strict read-only ledger open.
@@ -92,62 +173,73 @@ pub(crate) fn missing_close_lock_error() -> DomainError {
     )
 }
 
-struct LockCloseOnDrop(Arc<File>);
-
-impl Drop for LockCloseOnDrop {
-    fn drop(&mut self) {
-        let _ = self.0.lock();
+fn lock_exclusive_retrying<F>(mut lock_fn: F) -> std::io::Result<()>
+where
+    F: FnMut() -> std::io::Result<()>,
+{
+    loop {
+        match lock_fn() {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
     }
 }
 
-struct RestoreSidecarsOnDrop {
+/// Executes the fenced writable-close protocol:
+/// 1. Acquires `LOCK_EX` (retrying `ErrorKind::Interrupted`).
+/// 2. If a fatal OS lock error occurs, fails closed by leaking `conn` via [`std::mem::forget`]
+///    and skipping `restore_fn` / `unlock()`, so SQLite never executes an uncoordinated
+///    `sqlite3WalClose` that could unlink `-wal`/`-shm` while a strict reader holds `LOCK_SH`.
+/// 3. Once `LOCK_EX` is held, drops `conn` and invokes `restore_fn(db)` (`keep_sidecars`) before
+///    the caller releases `LOCK_EX`.
+fn close_writable_connection<F, R>(conn: Connection, db: &Path, lock_fn: F, restore_fn: R) -> bool
+where
+    F: FnMut() -> std::io::Result<()>,
+    R: FnOnce(&Path),
+{
+    if lock_exclusive_retrying(lock_fn).is_err() {
+        std::mem::forget(conn);
+        return false;
+    }
+    drop(conn);
+    #[cfg(test)]
+    tests::notify_writer_mid_close(db);
+    restore_fn(db);
+    true
+}
+
+struct WritableCloseFence {
     db: PathBuf,
-    lock_file: Arc<File>,
-}
-
-impl Drop for RestoreSidecarsOnDrop {
-    fn drop(&mut self) {
-        #[cfg(test)]
-        tests::notify_writer_mid_close(&self.db);
-        keep_sidecars(&self.db);
-        let _ = self.lock_file.unlock();
-    }
+    lock_file: File,
 }
 
 /// SQLite connection whose writable close is fenced under `<db>.close.lock` (`LOCK_EX`)
 /// together with [`SidecarKeeper`] WAL sidecar restoration (`INV-3e66e624`).
 ///
-/// Field drop order (Rust RFC 1857, top to bottom) guarantees:
-/// 1. `LockCloseOnDrop` acquires `LOCK_EX` on `<db>.close.lock` (blocking concurrent strict
-///    read-only opens while keeping the shared `Arc<File>` descriptor alive).
-/// 2. `conn` closes (SQLite may unlink `-wal`/`-shm` if this was the last connection).
-/// 3. `RestoreSidecarsOnDrop` restores `-wal`/`-shm` via `keep_sidecars` and then unlocks and
-///    drops the last `Arc<File>` reference, releasing `LOCK_EX`.
+/// If acquiring `LOCK_EX` fails with a non-`EINTR` OS error, [`Drop`] fails closed by forgetting
+/// `conn` instead of running an uncoordinated SQLite close that could unlink `-wal`/`-shm`.
 pub(crate) struct SidecarConnection {
-    _acquire_close_lock: Option<LockCloseOnDrop>,
-    conn: Connection,
-    _restore_sidecars: Option<RestoreSidecarsOnDrop>,
+    conn: Option<Connection>,
+    fence: Option<WritableCloseFence>,
 }
 
 impl SidecarConnection {
     /// Wraps an already-opened read-only connection (no close lock or sidecar restoration).
     pub(crate) fn readonly(conn: Connection) -> Self {
         Self {
-            _acquire_close_lock: None,
-            conn,
-            _restore_sidecars: None,
+            conn: Some(conn),
+            fence: None,
         }
     }
 
     /// Wraps an already-opened writable connection with its pre-opened `<db>.close.lock`.
     pub(crate) fn writable(conn: Connection, db: &Path, close_lock: File) -> Self {
-        let shared = Arc::new(close_lock);
         Self {
-            _acquire_close_lock: Some(LockCloseOnDrop(Arc::clone(&shared))),
-            conn,
-            _restore_sidecars: Some(RestoreSidecarsOnDrop {
+            conn: Some(conn),
+            fence: Some(WritableCloseFence {
                 db: db.to_path_buf(),
-                lock_file: shared,
+                lock_file: close_lock,
             }),
         }
     }
@@ -183,17 +275,44 @@ impl SidecarConnection {
     }
 }
 
+impl Drop for SidecarConnection {
+    fn drop(&mut self) {
+        let Some(conn) = self.conn.take() else {
+            return;
+        };
+        if let Some(fence) = self.fence.take() {
+            let locked = close_writable_connection(
+                conn,
+                &fence.db,
+                || fence.lock_file.lock(),
+                keep_sidecars,
+            );
+            if locked {
+                let _ = fence.lock_file.unlock();
+            }
+        } else {
+            drop(conn);
+        }
+    }
+}
+
 impl Deref for SidecarConnection {
     type Target = Connection;
 
     fn deref(&self) -> &Self::Target {
-        &self.conn
+        let Some(conn) = self.conn.as_ref() else {
+            unreachable!("SidecarConnection::conn is only taken in Drop");
+        };
+        conn
     }
 }
 
 impl DerefMut for SidecarConnection {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.conn
+        let Some(conn) = self.conn.as_mut() else {
+            unreachable!("SidecarConnection::conn is only taken in Drop");
+        };
+        conn
     }
 }
 
@@ -558,5 +677,193 @@ mod tests {
         drop(ro_cache);
         assert!(!has_missing_sidecars(&paths.ledger_db));
         assert!(!has_missing_sidecars(&paths.cache_db));
+    }
+
+    fn init_wal_db(db: &Path) -> Connection {
+        let conn = Connection::open(db).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL; CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (1);",
+        )
+        .unwrap();
+        assert!(
+            !has_missing_sidecars(db),
+            "WAL DB must have -wal/-shm sidecars while open"
+        );
+        conn
+    }
+
+    #[test]
+    fn close_retries_interrupted_lock_then_closes_and_restores_sidecars() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = tmp.path().join("retry.db");
+        let conn = init_wal_db(&db);
+        let mut lock_attempts = 0usize;
+        let mut restored = false;
+
+        let ok = close_writable_connection(
+            conn,
+            &db,
+            || {
+                lock_attempts += 1;
+                if lock_attempts < 3 {
+                    Err(std::io::Error::from(ErrorKind::Interrupted))
+                } else {
+                    Ok(())
+                }
+            },
+            |p| {
+                restored = true;
+                keep_sidecars(p);
+            },
+        );
+
+        assert!(ok, "EINTR retries must succeed once lock succeeds");
+        assert_eq!(lock_attempts, 3);
+        assert!(restored, "keep_sidecars must run once LOCK_EX is acquired");
+        assert!(!has_missing_sidecars(&db));
+    }
+
+    #[test]
+    fn failed_exclusive_close_lock_forgets_connection_and_preserves_sidecars() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = tmp.path().join("fail_closed.db");
+        let conn = init_wal_db(&db);
+        let mut restore_called = false;
+
+        let ok = close_writable_connection(
+            conn,
+            &db,
+            || Err(std::io::Error::other("injected OS lock failure")),
+            |_| {
+                restore_called = true;
+            },
+        );
+
+        assert!(!ok, "fatal OS lock failure must report unlocked");
+        assert!(
+            !restore_called,
+            "restore must not run uncoordinated when LOCK_EX failed"
+        );
+        assert!(
+            !has_missing_sidecars(&db),
+            "forgetting the connection must prevent uncoordinated SQLite close from unlinking sidecars"
+        );
+
+        // Positive control on a separate DB: dropping a last writable connection directly really
+        // does unlink `-wal`/`-shm`, proving `mem::forget` above prevented sidecar removal.
+        let control_db = tmp.path().join("control.db");
+        let control_conn = init_wal_db(&control_db);
+        drop(control_conn);
+        assert!(
+            has_missing_sidecars(&control_db),
+            "control drop without SidecarKeeper must unlink WAL sidecars"
+        );
+    }
+
+    #[test]
+    fn strict_readonly_returns_busy_within_deadline_when_close_lock_contended() {
+        let (_tmp, paths) = make_paths();
+        let init_cache =
+            WorktreeCache::open_or_rebuild_quiesced(&paths.cache_db, "proj", &paths.root_id)
+                .unwrap();
+        drop(init_cache);
+
+        let ledger_lock = ensure_sidecar_close_lock(&paths.ledger_db).unwrap();
+        ledger_lock.lock().unwrap();
+        let t0 = Instant::now();
+        let ledger_err = LedgerStore::open_strict_read_only_until(
+            paths.clone(),
+            Some(Instant::now() + Duration::from_millis(20)),
+        )
+        .err()
+        .expect("contended ledger close lock must fail with Busy within deadline");
+        assert_eq!(ledger_err.code, ErrorCode::Busy);
+        assert!(
+            t0.elapsed() < Duration::from_millis(250),
+            "ledger close-lock wait exceeded deadline bound: {:?}",
+            t0.elapsed()
+        );
+        drop(ledger_lock);
+
+        let cache_lock = ensure_sidecar_close_lock(&paths.cache_db).unwrap();
+        cache_lock.lock().unwrap();
+        let t1 = Instant::now();
+        let cache_res = WorktreeCache::open_strict_read_only_until(
+            &paths.cache_db,
+            "proj",
+            &paths.root_id,
+            Some(Instant::now() + Duration::from_millis(20)),
+        )
+        .unwrap();
+        assert!(
+            matches!(cache_res, CacheOpenResult::Busy),
+            "contended cache close lock must return Busy within deadline"
+        );
+        assert!(
+            t1.elapsed() < Duration::from_millis(250),
+            "cache close-lock wait exceeded deadline bound: {:?}",
+            t1.elapsed()
+        );
+
+        // Already-expired deadline returns Busy immediately without sleeping.
+        let expired = Instant::now()
+            .checked_sub(Duration::from_millis(1))
+            .unwrap_or_else(Instant::now);
+        let t2 = Instant::now();
+        let fast_res = WorktreeCache::open_strict_read_only_until(
+            &paths.cache_db,
+            "proj",
+            &paths.root_id,
+            Some(expired),
+        )
+        .unwrap();
+        assert!(matches!(fast_res, CacheOpenResult::Busy));
+        assert!(t2.elapsed() < Duration::from_millis(50));
+        drop(cache_lock);
+    }
+
+    #[test]
+    fn ledger_strict_readonly_defers_sidecar_verification_until_close_lock_acquired() {
+        let (_tmp, paths) = make_paths();
+        let ledger_lock = ensure_sidecar_close_lock(&paths.ledger_db).unwrap();
+        ledger_lock.lock().unwrap();
+
+        // Simulate mid-close sidecar churn while LOCK_EX is held: remove `-shm`, and on Unix
+        // temporarily widen `-wal` mode to 0644 (any pre-lock `verify_db_and_sidecars` would fail
+        // immediately with PermissionDenied before ever waiting on `engram.db.close.lock`).
+        let shm = sidecar_path(&paths.ledger_db, "-shm");
+        let wal = sidecar_path(&paths.ledger_db, "-wal");
+        if shm.exists() {
+            fs::remove_file(&shm).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&wal, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+
+        let (blocked_tx, blocked_rx) = mpsc::sync_channel::<()>(1);
+        let r_paths = paths.clone();
+        let reader = std::thread::spawn(move || {
+            set_reader_blocked_hook(move |_| blocked_tx.send(()).unwrap());
+            let ro = LedgerStore::open_strict_read_only(r_paths).unwrap();
+            ro.head_hash().unwrap()
+        });
+
+        // Proves reader reached and blocked on `engram.db.close.lock` without pre-lock failure.
+        blocked_rx.recv().unwrap();
+
+        // Writer finishes restoring clean 0600 sidecars and releases LOCK_EX.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&wal, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        keep_sidecars(&paths.ledger_db);
+        drop(ledger_lock);
+
+        let head = reader.join().unwrap();
+        assert_eq!(head.len(), 64);
+        assert!(!has_missing_sidecars(&paths.ledger_db));
     }
 }

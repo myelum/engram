@@ -154,10 +154,12 @@ impl SourceEngine {
     ) -> Result<CacheOpenResult, DomainError> {
         self.drop_warm_cache();
         if !allow_cache_refresh && self.strict_zero_write {
-            return WorktreeCache::open_strict_read_only(
+            let deadline = std::time::Instant::now() + crate::source::L2_SERVICE_DEADLINE;
+            return WorktreeCache::open_strict_read_only_until(
                 &self.cache_db_path,
                 &self.project_id,
                 &self.root_id,
+                Some(deadline),
             );
         }
         if !allow_cache_refresh

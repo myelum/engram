@@ -156,10 +156,11 @@ impl SourceEngine {
         targets: &[(String, Option<&LiveFileBlastInfo>)],
         deadline: Instant,
     ) -> (Vec<CacheFileBlast>, bool) {
-        let opened = WorktreeCache::open_strict_read_only(
+        let opened = WorktreeCache::open_strict_read_only_until(
             &self.cache_db_path,
             &self.project_id,
             &self.root_id,
+            Some(deadline),
         );
         let cache = match opened {
             Ok(CacheOpenResult::Ready(c)) => c,
@@ -336,5 +337,82 @@ fn empty_cache_blast(status: ImpactCacheStatus) -> CacheFileBlast {
         cache_status: status,
         symbols: Vec::new(),
         callers: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "unit test verifying deadline-bounded close-lock contention in collect_cache_blast"
+)]
+mod tests {
+    use super::*;
+    use std::fs::{self, OpenOptions};
+    use std::time::Duration;
+
+    use crate::store::ledger::LedgerStore;
+    use crate::store::{
+        build_project_paths, compute_project_key, compute_root_id, path_fs_identity,
+    };
+
+    #[test]
+    fn collect_cache_blast_degrades_within_deadline_when_close_lock_contended() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().join("repo");
+        let data = tmp.path().join("data");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/lib.rs"), "pub fn alpha() {}\n").unwrap();
+        let root_canon = fs::canonicalize(&root).unwrap();
+        let fs_id = path_fs_identity(&root_canon).unwrap();
+        let project_key = compute_project_key(None, &root_canon);
+        let root_id = compute_root_id(&root_canon);
+        let paths = build_project_paths(data, project_key, root_id.clone(), root_canon.clone());
+        let (project_id, _head, _created) =
+            LedgerStore::init_or_register_root(&paths, 1_795_700_000).unwrap();
+        let init_cache =
+            WorktreeCache::open_or_rebuild_quiesced(&paths.cache_db, &project_id, &root_id)
+                .unwrap();
+        drop(init_cache);
+
+        let close_lock_path = {
+            let mut os = paths.cache_db.as_os_str().to_os_string();
+            os.push(".close.lock");
+            std::path::PathBuf::from(os)
+        };
+        let held_lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&close_lock_path)
+            .unwrap();
+        held_lock.lock().unwrap();
+
+        let engine = SourceEngine::new(
+            root_canon,
+            paths.cache_db.clone(),
+            project_id,
+            root_id,
+            fs_id,
+        )
+        .unwrap();
+        let live = engine.read_live_blast_file("src/lib.rs");
+        let targets = vec![("src/lib.rs".to_owned(), live.as_ref())];
+
+        let t0 = Instant::now();
+        let (results, truncated) =
+            engine.collect_cache_blast(&targets, Instant::now() + Duration::from_millis(25));
+        let elapsed = t0.elapsed();
+        drop(held_lock);
+
+        assert!(
+            truncated,
+            "contended cache.db.close.lock must mark blast result truncated"
+        );
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].cache_status, ImpactCacheStatus::Stale);
+        assert!(
+            elapsed < Duration::from_millis(250),
+            "collect_cache_blast blocked past service deadline ({elapsed:?})"
+        );
     }
 }
