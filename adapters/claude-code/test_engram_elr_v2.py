@@ -86,7 +86,7 @@ class EngramElrV2HelperTest(unittest.TestCase):
         self.assertIn("telemetry", tel_cmd)
         self.assertIn("record", tel_cmd)
         self.assertIn("extract", tel_cmd)
-        self.assertIn("openai/gpt-6-luna", tel_cmd)
+        self.assertIn("--model=openai/gpt-6-luna", tel_cmd)
 
     def test_ci_triage_honors_no_egress_sentinel_and_decide_offline(self) -> None:
         ir_json = json.dumps({"schema": "ir.v1", "lines": ["ok"]})
@@ -215,8 +215,8 @@ class EngramElrV2HelperTest(unittest.TestCase):
             self.assertEqual(out["selected_playbooks"], ["threat-model"])
             cmd = run_mock.call_args.args[0]
             self.assertIn("--offline", cmd)
-            self.assertIn("--role", cmd)
-            self.assertIn("--path", cmd)
+            self.assertIn("--role=api-builder", cmd)
+            self.assertIn("--path=crates/navo-fs/src/durable_replace_windows.rs", cmd)
 
             with (
                 mock.patch.dict(os.environ, {}, clear=True),

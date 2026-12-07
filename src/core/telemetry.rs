@@ -8,6 +8,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::contract::fields::{format_utc_timestamp, validate_text};
 use crate::contract::{DomainError, ErrorCode};
+use crate::core::telemetry_outcomes::summarize_outcomes;
+pub use crate::core::telemetry_outcomes::{
+    MAX_OUTCOME_ATOM_BYTES, MAX_OUTCOME_NOTE_BYTES, MAX_OUTCOME_PR_BYTES, TelemetryOutcomeInput,
+    TelemetryOutcomeKindSummary, TelemetryOutcomeRow, TelemetryOutcomeSummary,
+    TelemetryOutcomeView, validate_outcome_input,
+};
 
 /// Maximum UTF-8 bytes allowed for telemetry `backend`.
 pub const MAX_TELEMETRY_BACKEND_BYTES: usize = 64;
@@ -16,7 +22,7 @@ pub const MAX_TELEMETRY_MODEL_BYTES: usize = 128;
 /// Maximum recent events included when `--recent` is requested.
 pub const MAX_TELEMETRY_RECENT: usize = 50;
 
-/// ELR v2.0 operation kind recorded in the WAL telemetry ledger.
+/// ELR v2.0/v2.1 operation kind recorded in the WAL telemetry ledger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TelemetryKind {
@@ -24,6 +30,10 @@ pub enum TelemetryKind {
     CiSlice,
     Extract,
     Route,
+    BatchPreflight,
+    VisualCheck,
+    Pack,
+    PreflightDiff,
 }
 
 impl TelemetryKind {
@@ -35,19 +45,27 @@ impl TelemetryKind {
             Self::CiSlice => "ci_slice",
             Self::Extract => "extract",
             Self::Route => "route",
+            Self::BatchPreflight => "batch_preflight",
+            Self::VisualCheck => "visual_check",
+            Self::Pack => "pack",
+            Self::PreflightDiff => "preflight_diff",
         }
     }
 
-    /// Parses a telemetry kind string (accepts both `ci_slice` and `ci-slice`).
+    /// Parses a telemetry kind string (accepts both snake_case and kebab-case).
     pub fn parse(raw: &str) -> Result<Self, DomainError> {
         match raw {
             "rerank" => Ok(Self::Rerank),
             "ci_slice" | "ci-slice" => Ok(Self::CiSlice),
             "extract" => Ok(Self::Extract),
             "route" => Ok(Self::Route),
+            "batch_preflight" | "batch-preflight" => Ok(Self::BatchPreflight),
+            "visual_check" | "visual-check" => Ok(Self::VisualCheck),
+            "pack" => Ok(Self::Pack),
+            "preflight_diff" | "preflight-diff" => Ok(Self::PreflightDiff),
             _ => Err(DomainError::new(
                 ErrorCode::InvalidInput,
-                "telemetry kind must be one of: rerank, ci_slice, extract, route",
+                "telemetry kind must be one of: rerank, ci_slice, extract, route, batch_preflight, visual_check, pack, preflight_diff",
             )),
         }
     }
@@ -82,6 +100,7 @@ pub struct TelemetryRow {
 #[serde(rename_all = "camelCase")]
 pub struct TelemetryEventView {
     pub id: String,
+    pub event_id: i64,
     pub at: String,
     pub kind: TelemetryKind,
     pub backend: String,
@@ -97,6 +116,7 @@ impl From<&TelemetryRow> for TelemetryEventView {
     fn from(row: &TelemetryRow) -> Self {
         Self {
             id: row.id.to_string(),
+            event_id: row.id,
             at: format_utc_timestamp(row.at),
             kind: row.kind,
             backend: row.backend.clone(),
@@ -122,7 +142,7 @@ pub struct TelemetryKindSummary {
     pub avg_latency_ms: u64,
 }
 
-/// Aggregated ELR v2.0 telemetry summary response.
+/// Aggregated ELR v2.0/v2.1 telemetry summary response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TelemetrySummary {
@@ -138,6 +158,7 @@ pub struct TelemetrySummary {
     pub by_kind: Vec<TelemetryKindSummary>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub recent: Vec<TelemetryEventView>,
+    pub outcomes: TelemetryOutcomeSummary,
 }
 
 /// Validates and secret-screens a telemetry event input before persistence.
@@ -168,32 +189,35 @@ pub fn validate_telemetry_input(input: &TelemetryEventInput) -> Result<(), Domai
     Ok(())
 }
 
-/// Pure deterministic aggregation over persisted telemetry rows.
+/// Pure deterministic aggregation over persisted telemetry rows (no outcomes).
 #[must_use]
 pub fn summarize_events(
     rows: &[TelemetryRow],
     since_secs: Option<i64>,
     recent_limit: usize,
 ) -> TelemetrySummary {
-    let mut events = 0_u64;
-    let mut raw_tokens = 0_u64;
-    let mut emitted_tokens = 0_u64;
-    let mut total_latency_ms = 0_u64;
+    summarize_events_with_outcomes(rows, &[], since_secs, recent_limit)
+}
+
+/// Pure deterministic aggregation over persisted telemetry rows and joined outcome rows.
+#[must_use]
+pub fn summarize_events_with_outcomes(
+    rows: &[TelemetryRow],
+    outcomes: &[TelemetryOutcomeRow],
+    since_secs: Option<i64>,
+    recent_limit: usize,
+) -> TelemetrySummary {
+    let mut overall = BucketAcc::default();
     let mut buckets: BTreeMap<TelemetryKind, BucketAcc> = BTreeMap::new();
+    let mut event_kinds: BTreeMap<i64, TelemetryKind> = BTreeMap::new();
 
     for row in rows {
-        events = events.saturating_add(1);
-        raw_tokens = raw_tokens.saturating_add(row.raw_tokens);
-        emitted_tokens = emitted_tokens.saturating_add(row.emitted_tokens);
-        total_latency_ms = total_latency_ms.saturating_add(row.latency_ms);
-        let acc = buckets.entry(row.kind).or_default();
-        acc.events = acc.events.saturating_add(1);
-        acc.raw_tokens = acc.raw_tokens.saturating_add(row.raw_tokens);
-        acc.emitted_tokens = acc.emitted_tokens.saturating_add(row.emitted_tokens);
-        acc.total_latency_ms = acc.total_latency_ms.saturating_add(row.latency_ms);
+        event_kinds.insert(row.id, row.kind);
+        overall.add(row);
+        buckets.entry(row.kind).or_default().add(row);
     }
 
-    let saved_tokens = raw_tokens.saturating_sub(emitted_tokens);
+    let saved_tokens = overall.raw_tokens.saturating_sub(overall.emitted_tokens);
     let by_kind = buckets
         .into_iter()
         .map(|(kind, acc)| {
@@ -224,16 +248,20 @@ pub fn summarize_events(
     };
 
     TelemetrySummary {
-        events,
-        raw_tokens,
-        emitted_tokens,
+        events: overall.events,
+        raw_tokens: overall.raw_tokens,
+        emitted_tokens: overall.emitted_tokens,
         saved_tokens,
-        reduction_pct: compute_reduction_pct(raw_tokens, saved_tokens),
-        total_latency_ms,
-        avg_latency_ms: total_latency_ms.checked_div(events).unwrap_or(0),
+        reduction_pct: compute_reduction_pct(overall.raw_tokens, saved_tokens),
+        total_latency_ms: overall.total_latency_ms,
+        avg_latency_ms: overall
+            .total_latency_ms
+            .checked_div(overall.events)
+            .unwrap_or(0),
         since: since_secs.map(format_utc_timestamp),
         by_kind,
         recent,
+        outcomes: summarize_outcomes(outcomes, &event_kinds),
     }
 }
 
@@ -245,7 +273,16 @@ struct BucketAcc {
     total_latency_ms: u64,
 }
 
-fn compute_reduction_pct(raw_tokens: u64, saved_tokens: u64) -> f64 {
+impl BucketAcc {
+    fn add(&mut self, row: &TelemetryRow) {
+        self.events = self.events.saturating_add(1);
+        self.raw_tokens = self.raw_tokens.saturating_add(row.raw_tokens);
+        self.emitted_tokens = self.emitted_tokens.saturating_add(row.emitted_tokens);
+        self.total_latency_ms = self.total_latency_ms.saturating_add(row.latency_ms);
+    }
+}
+
+pub(crate) fn compute_reduction_pct(raw_tokens: u64, saved_tokens: u64) -> f64 {
     if raw_tokens == 0 {
         return 0.0;
     }
