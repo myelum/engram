@@ -336,7 +336,7 @@ impl SourceEngine {
         )? {
             return Ok(rows);
         }
-        if deadline.is_some_and(|d| Instant::now() >= d) {
+        if self.strict_zero_write && deadline.is_some_and(|d| Instant::now() >= d) {
             if skipped.busy == 0 {
                 skipped.busy += 1;
             }
