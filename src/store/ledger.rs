@@ -1,13 +1,11 @@
 //! Authoritative ledger store (`engram.db`): verified open, clock-in-tx write runner,
 //! commit, rollback, snapshot header reads, and online backup.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
-};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::contract::{CommitArgs, DomainError, EffectiveBudget, ErrorCode, RollbackArgs};
 use crate::core::ledger::{hash_commit_request, hash_rollback_request};
@@ -22,6 +20,11 @@ use crate::store::ledger_tx::{execute_commit_tx, execute_rollback_tx};
 use crate::store::migrations::{
     configure_ledger_connection, configure_ledger_readonly, online_backup_ledger,
     verify_ledger_on_open,
+};
+pub(crate) use crate::store::sidecars::{
+    SidecarCloseLockOutcome, SidecarConnection, SidecarKeeper, acquire_sidecar_close_shared_until,
+    acquire_strict_ledger_close_lock, ensure_sidecar_close_lock, explain_missing_sidecars,
+    has_missing_sidecars, keep_sidecars,
 };
 use crate::store::{
     MaintenanceLockGuard, ProjectPaths, is_sqlite_disk_full, map_sqlite_read_err, path_fs_identity,
@@ -47,14 +50,13 @@ pub struct SnapshotHeader {
 
 /// Verified handle to one project's authoritative `engram.db` ledger.
 pub struct LedgerStore {
-    pub(crate) conn: Connection,
+    pub(crate) conn: SidecarConnection,
     pub(crate) paths: ProjectPaths,
     pub(crate) project_id: String,
     pub(crate) root_fs_identity: String,
     /// Operator channel (D4) for the commit rules; false until the app grants it.
     operator: bool,
-    // Drop order: `conn` closes, then the keeper reopens, then the lock releases.
-    _sidecars: Option<SidecarKeeper>,
+    // Drop order: `conn` closes + restores sidecars under `.close.lock`, then `_lock` releases.
     _lock: MaintenanceLockGuard,
 }
 
@@ -64,22 +66,46 @@ impl LedgerStore {
         Self::open_with_mode(paths, false)
     }
 
+    /// Coordinated read-only open (`impact --blast`): fences missing-sidecar verification and
+    /// SQLite WAL/SHM establishment under `engram.db.close.lock` (`LOCK_SH`, `INV-3e66e624`).
+    pub fn open_strict_read_only(paths: ProjectPaths) -> Result<Self, DomainError> {
+        Self::open_inner(paths, true, true, None)
+    }
+
+    /// Deadline-bounded variant of [`Self::open_strict_read_only`]: returns `Busy` if
+    /// `engram.db.close.lock` remains exclusively contended past `deadline`.
+    pub fn open_strict_read_only_until(
+        paths: ProjectPaths,
+        deadline: Option<Instant>,
+    ) -> Result<Self, DomainError> {
+        Self::open_inner(paths, true, true, deadline)
+    }
+
     /// Opens an existing `engram.db`, checking permissions, sidecars, maintenance lock, header,
     /// `PRAGMA quick_check`, root registration, and project identity (`ARCHITECTURE.md:171`).
     pub fn open_with_mode(paths: ProjectPaths, read_only: bool) -> Result<Self, DomainError> {
-        verify_private_path(&paths.project_dir, true)?;
-        verify_db_and_sidecars(&paths.ledger_db)?;
-        let lock = MaintenanceLockGuard::acquire_shared(&paths.maintenance_lock, read_only)?;
+        Self::open_inner(paths, read_only, false, None)
+    }
 
-        let flags = if read_only {
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
-        } else {
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
-        };
-        // Declared before `conn`, so a failed open also closes the connection first.
-        let sidecars = (!read_only).then(|| SidecarKeeper::new(&paths.ledger_db));
-        let conn = Connection::open_with_flags(&paths.ledger_db, flags)
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening engram.db"))?;
+    fn open_inner(
+        paths: ProjectPaths,
+        read_only: bool,
+        require_existing_sidecars: bool,
+        close_deadline: Option<Instant>,
+    ) -> Result<Self, DomainError> {
+        verify_private_path(&paths.project_dir, true)?;
+        if !require_existing_sidecars {
+            verify_db_and_sidecars(&paths.ledger_db)?;
+        }
+        let lock = MaintenanceLockGuard::acquire_shared(&paths.maintenance_lock, read_only)?;
+        let _close_lock = require_existing_sidecars
+            .then(|| acquire_strict_ledger_close_lock(&paths.ledger_db, close_deadline))
+            .transpose()?;
+        let conn = SidecarConnection::open_with_mode(
+            &paths.ledger_db,
+            read_only,
+            "failed opening engram.db",
+        )?;
         // Set in-memory busy_timeout BEFORE verification so concurrent checkpoints do not look corrupt.
         conn.busy_timeout(Duration::from_millis(250))
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting busy_timeout"))?;
@@ -122,7 +148,6 @@ impl LedgerStore {
             project_id,
             root_fs_identity: current_fs_id,
             operator: false,
-            _sidecars: sidecars,
             _lock: lock,
         })
     }
@@ -388,51 +413,6 @@ pub fn decode_hex_hash(hex_str: &str) -> Result<[u8; 32], DomainError> {
     let raw = hex::decode(hex_str)
         .map_err(|_| DomainError::new(ErrorCode::InvalidInput, "invalid hex digest"))?;
     blob_to_hash(&raw)
-}
-
-/// SQLite deletes `-wal`/`-shm` on the last writable close, and a read-only data directory cannot
-/// create them again. One read-only open, read and close brings them back and never removes them.
-/// Call it after the writable close, under the database's lock. Best effort: errors are ignored.
-pub(crate) fn keep_sidecars(db: &Path) {
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let _ = Connection::open_with_flags(db, flags).and_then(|ro| {
-        ro.busy_timeout(Duration::from_millis(250))?;
-        ro.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
-    });
-}
-
-/// Runs [`keep_sidecars`] on drop. Declare it before the writable connection (locals drop in
-/// reverse order) and after the lock guard. Used for `engram.db` and the worktree `cache.db`.
-pub(crate) struct SidecarKeeper(PathBuf);
-
-impl SidecarKeeper {
-    pub(crate) fn new(db: &Path) -> Self {
-        Self(db.to_path_buf())
-    }
-}
-
-impl Drop for SidecarKeeper {
-    fn drop(&mut self) {
-        keep_sidecars(&self.0);
-    }
-}
-
-/// SQLite cannot read a WAL-mode ledger read-only when `-wal`/`-shm` are absent and the
-/// directory refuses to create them; replace the generic I/O error with that cause.
-fn explain_missing_sidecars(err: DomainError, read_only: bool, db: &Path) -> DomainError {
-    let missing = ["-wal", "-shm"].iter().any(|suffix| {
-        let mut sidecar = db.as_os_str().to_owned();
-        sidecar.push(suffix);
-        !Path::new(&sidecar).exists()
-    });
-    if !read_only || err.code != ErrorCode::IoError || !missing {
-        return err;
-    }
-    DomainError::new(
-        ErrorCode::IoError,
-        "engram.db WAL sidecars (-wal/-shm) are missing and a read-only data directory cannot \
-         create them; run `engram --read-only status` once with a writable data directory",
-    )
 }
 
 fn map_sqlite_write_err(err: rusqlite::Error) -> DomainError {

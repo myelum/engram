@@ -110,7 +110,7 @@ impl SourceEngine {
 
     /// Verifies the changed path against the root handle: every existing component must be a
     /// real directory/file (no symlinks, no escape). Missing components are fine (deleted files).
-    fn path_chain_confined(&self, path: &str) -> bool {
+    pub(crate) fn path_chain_confined(&self, path: &str) -> bool {
         matches!(
             stat_confined_regular_file(&self.root, path),
             Ok(_) | Err(FileSkipReason::Missing)
@@ -245,7 +245,7 @@ impl SourceEngine {
     }
 
     /// Whether a root-confined regular file exists at the exact relative spelling.
-    fn confined_exists(&self, rel: &str) -> bool {
+    pub(crate) fn confined_exists(&self, rel: &str) -> bool {
         stat_confined_regular_file(&self.root, rel).is_ok()
     }
 
@@ -263,13 +263,13 @@ fn impact_item(
     commands: Vec<String>,
     unsafe_name: bool,
 ) -> ImpactItem {
-    ImpactItem {
-        path: path.to_owned(),
-        manifest: Some(manifest.rel.clone()),
-        ecosystem: Some(manifest.ecosystem.as_str().to_owned()),
+    ImpactItem::basic(
+        path.to_owned(),
+        Some(manifest.rel.clone()),
+        Some(manifest.ecosystem.as_str().to_owned()),
         commands,
         unsafe_name,
-    }
+    )
 }
 
 /// Directory prefix of a clean relative path (`""` means the root).

@@ -113,6 +113,14 @@ pub(super) fn note_response(envelope: &str) {
     }
 }
 
+/// Discards any pending command log entry (used by strict zero-write commands such as
+/// `impact --blast` received via `engram request`).
+pub(super) fn discard() {
+    if let Ok(mut slot) = PENDING.lock() {
+        *slot = None;
+    }
+}
+
 /// Appends the line of the started run, if any.
 pub(super) fn finish() {
     let pending = PENDING.lock().ok().and_then(|mut slot| slot.take());

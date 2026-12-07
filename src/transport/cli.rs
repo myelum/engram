@@ -26,6 +26,7 @@ use crate::transport::cli_ops::{
     write_stdout,
 };
 use crate::transport::cli_remember::{cmd_remember, cmd_unpin};
+use crate::transport::cli_telemetry::cmd_telemetry;
 use crate::transport::cli_ticket::{TicketCommand, TicketRead, cmd_ticket_read, cmd_ticket_write};
 use crate::transport::{cli_hints, cmdlog};
 
@@ -35,18 +36,45 @@ pub fn run() -> ExitCode {
     let lists_admin = via_admin && is_bare(&argv);
     let code = match Cli::try_parse_from(argv.iter().cloned()) {
         Ok(cli) => {
-            cmdlog::start_parsed(&argv, cli.root.as_deref());
+            if !suppresses_cmdlog(&cli) {
+                cmdlog::start_parsed(&argv, cli.root.as_deref());
+            }
             run_command(cli, via_admin)
         }
         // Parsing first keeps bad global values an error for `engram admin` too.
         Err(err) if lists_admin && only_lacks_command(err.kind()) => {
-            cmdlog::start("admin", &argv);
+            if !argv_suppresses_cmdlog(&argv) {
+                cmdlog::start("admin", &argv);
+            }
             print_admin_help()
         }
         Err(err) => report_parse_outcome(&err, &argv),
     };
     cmdlog::finish();
     code
+}
+
+/// Strict zero-write invocations (`--read-only` and `impact --blast`) never create or append logs.
+fn suppresses_cmdlog(cli: &Cli) -> bool {
+    cli.read_only || matches!(&cli.command, Command::Impact(args) if args.blast)
+}
+
+/// True when raw args before `--` request `--read-only` or `impact --blast` so even CLI parse
+/// failures never create or append a command log.
+fn argv_suppresses_cmdlog(argv: &[std::ffi::OsString]) -> bool {
+    let mut saw_impact = false;
+    let mut saw_blast = false;
+    for arg in argv.iter().skip(1).take_while(|arg| *arg != "--") {
+        if *arg == "--read-only" {
+            return true;
+        }
+        if *arg == "impact" {
+            saw_impact = true;
+        } else if *arg == "--blast" {
+            saw_blast = true;
+        }
+    }
+    saw_impact && saw_blast
 }
 
 /// Parse failures that mean nothing is wrong except that no command was named.
@@ -75,7 +103,9 @@ fn report_parse_outcome(err: &clap::Error, argv: &[std::ffi::OsString]) -> ExitC
         let _ = err.print();
         return ExitCode::SUCCESS;
     }
-    cmdlog::start("cli_parse", argv);
+    if !argv_suppresses_cmdlog(argv) {
+        cmdlog::start("cli_parse", argv);
+    }
     cli_hints::emit_parse_error(
         format_cli_parse_error(err),
         cli_hints::missing_arg_hint(err),
@@ -109,6 +139,7 @@ fn run_command(cli: Cli, via_admin: bool) -> ExitCode {
         } => reject_ro_or(cli.read_only, || {
             cmd_revoke(cli.root.as_deref(), &story, &expect_claim, confirm)
         }),
+        Command::Telemetry(args) => cmd_telemetry(cli.root.as_deref(), cli.read_only, args),
         Command::Mcp {
             allow_cache_refresh,
             allow_write,
@@ -233,6 +264,9 @@ fn run_v1_request_command(
         Ok(r) => r,
         Err(err) => return emit_domain_error(&err),
     };
+    if matches!(&req.op, OperationV1::Impact(args) if args.blast) {
+        cmdlog::discard();
+    }
     let budget = resolve_budget(budget_tokens, budget_bytes, req.op.budget_profile()).ok();
     let outline = named && matches!(req.op, OperationV1::Outline(_));
     let inspect_retry = inspect_auto.then(|| cli_hints::ticket_retry(&req));

@@ -292,3 +292,11 @@ cargo test --locked --test conformance_v17_lease_model --test conformance_v17_le
 
 To make this a merge gate, require the `lease-conformance` check in the branch ruleset.
 Deployment gating, if needed, is separate.
+
+### Coverage review log
+
+- **v1.8 (`feat/elr-v2-a8-wiring`):** `src/store/ledger.rs` changed only connection-open/close
+  sidecar fencing (`engram.db.close.lock` + `SidecarConnection` for strict zero-write
+  `impact --blast` opens). No lease state transition, transaction SQL, precedence rule, or
+  heartbeat/claim behavior changed; existing finite-model and SQLite lease replay coverage
+  is unchanged.

@@ -36,9 +36,13 @@ pub(super) struct Probes<'a> {
 
 impl<'a> Probes<'a> {
     pub(super) fn new(source: &'a SourceEngine) -> Self {
+        Self::with_deadline(source, Instant::now() + 3 * L2_SERVICE_DEADLINE)
+    }
+
+    pub(super) fn with_deadline(source: &'a SourceEngine, deadline: Instant) -> Self {
         Self {
             source,
-            deadline: Instant::now() + 3 * L2_SERVICE_DEADLINE,
+            deadline,
             skipped: Cell::new(false),
         }
     }
@@ -62,7 +66,18 @@ impl<'a> Probes<'a> {
         if self.expired() {
             PredicateStatus::Unknown
         } else {
-            crate::core::predicate::evaluate(p, &SourceFacts::new(self.source))
+            #[cfg(test)]
+            tests::record_predicate_entered();
+            let status = crate::core::predicate::evaluate(
+                p,
+                &SourceFacts::with_deadline(self.source, self.deadline),
+            );
+            if Instant::now() >= self.deadline {
+                #[cfg(test)]
+                tests::record_predicate_expired_after_eval();
+                self.skipped.set(true);
+            }
+            status
         }
     }
 
@@ -157,7 +172,7 @@ impl AppDispatcher {
     ) -> Result<String, DomainError> {
         let as_of_secs = floor_to_minute_secs(self.clock.now_utc_secs());
         let source = &self.source;
-        let facts = SourceFacts::new(source);
+        let probes = Probes::with_deadline(source, deadline);
         // Not `ledger_mut()`: it borrows the whole dispatcher, and the closures hold `source`.
         let ledger = self.ledger.as_mut().ok_or_else(|| {
             DomainError::new(
@@ -165,36 +180,18 @@ impl AppDispatcher {
                 "ledger closed after integrity failure; restore from verified backup",
             )
         })?;
-        let skipped = Cell::new(false);
-        let expired = || {
-            let is_expired = Instant::now() >= deadline;
-            skipped.set(skipped.get() || is_expired);
-            is_expired
-        };
         let candidates = ledger.match_candidates(
             &args.path,
             as_of_secs,
-            |evidence| {
-                if expired() {
-                    EvidenceFreshness::Unknown.into()
-                } else {
-                    source.probe_evidence(evidence)
-                }
-            },
-            |predicate| {
-                if expired() {
-                    PredicateStatus::Unknown
-                } else {
-                    crate::core::predicate::evaluate(predicate, &facts)
-                }
-            },
+            |evidence| probes.evidence(evidence),
+            |predicate| probes.predicate(predicate),
         )?;
         let mut ranked = rank_matches(candidates, &args.exclude);
         // `expired` also marks the answer, so ask only when there is a lookup to skip.
-        if self.quirks_enabled()? && !expired() {
+        if self.quirks_enabled()? && !probes.expired() {
             (ranked.quirks, ranked.quirks_error) = self.stored_quirks(&[args.path.as_str()]);
         }
-        pack_match_envelope(ranked, skipped.get(), budget)
+        pack_match_envelope(ranked, probes.skipped.get(), budget)
     }
 }
 
@@ -225,6 +222,32 @@ mod tests {
 
     const T0: i64 = 1_795_700_000;
     const DEMO: &str = "fn rt4a_demo() {}\n";
+
+    thread_local! {
+        static PREDICATE_ENTERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        static PREDICATE_EXPIRED_AFTER_EVAL: std::cell::Cell<usize> =
+            const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn record_predicate_entered() {
+        PREDICATE_ENTERED.with(|c| c.set(c.get() + 1));
+    }
+
+    pub(super) fn record_predicate_expired_after_eval() {
+        PREDICATE_EXPIRED_AFTER_EVAL.with(|c| c.set(c.get() + 1));
+    }
+
+    fn reset_probe_counters() {
+        PREDICATE_ENTERED.with(|c| c.set(0));
+        PREDICATE_EXPIRED_AFTER_EVAL.with(|c| c.set(0));
+    }
+
+    fn probe_counters() -> (usize, usize) {
+        (
+            PREDICATE_ENTERED.with(std::cell::Cell::get),
+            PREDICATE_EXPIRED_AFTER_EVAL.with(std::cell::Cell::get),
+        )
+    }
 
     struct FixedClock;
     impl Clock for FixedClock {
@@ -346,5 +369,156 @@ mod tests {
         // Nothing here needed a probe, so nothing can be missing.
         let idle = matched(&mut app, "README.md", Instant::now());
         assert_eq!(idle["truncated"], false, "{idle}");
+    }
+
+    fn init_cache_and_hold_close_lock(
+        paths: &crate::store::ProjectPaths,
+        project_id: &str,
+    ) -> fs::File {
+        drop(
+            crate::store::cache::WorktreeCache::open_or_rebuild_quiesced(
+                &paths.cache_db,
+                project_id,
+                &paths.root_id,
+            )
+            .unwrap(),
+        );
+        let mut os = paths.cache_db.as_os_str().to_os_string();
+        os.push(".close.lock");
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(std::path::PathBuf::from(os))
+            .unwrap();
+        file.lock().unwrap();
+        file
+    }
+
+    #[test]
+    fn match_before_marks_truncated_when_final_symbol_predicate_expires_during_eval() {
+        let (_tmp, app) = project();
+        let paths = app.paths.clone();
+        let project_id = app.ledger().unwrap().project_id().to_owned();
+        drop(app);
+        let held_lock = init_cache_and_hold_close_lock(&paths, &project_id);
+        let mut ro = AppDispatcher::open_strict_read_only(paths, Arc::new(FixedClock)).unwrap();
+
+        // machine_quirks is off (default): `INV` is the final predicate, starts BEFORE the 30 ms
+        // deadline, and expires actively inside `acquire_sidecar_close_shared_until`'s lock wait.
+        reset_probe_counters();
+        crate::store::clear_recorded_close_lock_events();
+        let deadline = Instant::now() + Duration::from_millis(30);
+        let resp = matched(&mut ro, "src/a.rs", deadline);
+        drop(held_lock);
+
+        let (entered, expired_after_eval) = probe_counters();
+        assert_eq!(
+            entered, 1,
+            "final predicate must enter evaluation BEFORE the deadline expires"
+        );
+        assert_eq!(
+            expired_after_eval, 1,
+            "final predicate must observe deadline expiry AFTER evaluation returns"
+        );
+        assert_eq!(
+            crate::store::take_recorded_close_lock_events(),
+            vec![(
+                Some(deadline),
+                crate::store::CloseLockOutcomeKind::BusyInWait
+            )],
+            "final predicate must expire actively inside the close-lock wait using exact deadline"
+        );
+        assert_eq!(
+            resp["truncated"], true,
+            "expiry during final predicate with machine_quirks=off must mark truncated: {resp}"
+        );
+        assert!(
+            rows(&resp).contains(&("INV", "unknown")),
+            "expired symbol predicate must evaluate to unknown: {resp}"
+        );
+    }
+
+    #[test]
+    fn probes_with_deadline_shares_single_window_across_inner_cache_opens() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("repo");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
+            root.join("src/a.rs"),
+            "pub fn alpha() {}\npub fn beta() {}\npub fn gamma() {}\n",
+        )
+        .unwrap();
+        let canonical = fs::canonicalize(&root).unwrap();
+        let paths = build_project_paths(
+            tmp.path().join("data"),
+            compute_project_key(None, &canonical),
+            compute_root_id(&canonical),
+            canonical,
+        );
+        let (project_id, _, _) = LedgerStore::init_or_register_root(&paths, T0).unwrap();
+        let mut writer =
+            AppDispatcher::open(paths.clone(), Capabilities::full(), Arc::new(FixedClock)).unwrap();
+        let changes: Vec<Value> = ["alpha", "beta", "gamma"]
+            .iter()
+            .enumerate()
+            .map(|(i, sym)| {
+                json!({
+                    "type": "memory.put",
+                    "id": format!("INV-P-{i}"),
+                    "kind": "invariant",
+                    "text": sym,
+                    "predicate": {"type": "symbol_exists", "path": "src/a.rs", "symbol": sym},
+                })
+            })
+            .collect();
+        let head = writer.head_hash().unwrap();
+        dispatch(
+            &mut writer,
+            "commit",
+            &json!({
+                "expectHead": head,
+                "requestId": "164a0000-0000-4000-8000-000000000009",
+                "message": "three symbol predicates",
+                "changes": changes,
+            }),
+        );
+        drop(writer);
+
+        let held_lock = init_cache_and_hold_close_lock(&paths, &project_id);
+        let mut ro = AppDispatcher::open_strict_read_only(paths, Arc::new(FixedClock)).unwrap();
+        let live: Vec<_> = ro
+            .ledger_mut()
+            .unwrap()
+            .head_live_memories(T0)
+            .unwrap()
+            .into_iter()
+            .map(|lm| lm.memory)
+            .collect();
+
+        // Enter the inner `acquire_sidecar_close_shared_until` BEFORE deadline expiry with a
+        // concrete shared deadline; verify exact `Instant` + `BusyInWait` and single wait loop.
+        reset_probe_counters();
+        crate::store::clear_recorded_close_lock_events();
+        let shared_deadline = Instant::now() + Duration::from_millis(30);
+        let probes = super::Probes::with_deadline(&ro.source, shared_deadline);
+        let candidates = probes.matches(&live, "src/a.rs", T0);
+        drop(held_lock);
+
+        let (entered, expired_after_eval) = probe_counters();
+        assert_eq!((entered, expired_after_eval), (1, 1));
+        assert_eq!(
+            crate::store::take_recorded_close_lock_events(),
+            vec![(
+                Some(shared_deadline),
+                crate::store::CloseLockOutcomeKind::BusyInWait
+            )],
+        );
+        assert!(probes.skipped.get(), "deadline expiry must set skipped");
+        assert_eq!(candidates.len(), 3);
+        assert!(
+            candidates
+                .iter()
+                .all(|c| c.item.status == Some(crate::contract::PredicateStatus::Unknown)),
+        );
     }
 }

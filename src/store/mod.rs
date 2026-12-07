@@ -13,6 +13,7 @@ mod cache_search;
 mod claim_rules;
 mod commit_memory;
 mod commit_v16;
+mod fs_locks;
 mod handoff_select;
 pub mod handoff_store;
 pub mod handoff_v16;
@@ -36,23 +37,31 @@ mod rev_store;
 pub mod review_store;
 pub mod roots;
 pub mod settings_store;
+mod sidecars;
 mod status_v16;
+pub mod telemetry;
+mod telemetry_init;
 mod ticket_commit;
 
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
-
+pub(crate) use self::fs_locks::open_lock_file;
+pub use self::fs_locks::{
+    MaintenanceLockGuard, build_project_paths, compute_project_key, compute_root_id,
+    file_size_or_zero, is_data_dir_read_only, path_fs_identity, sync_dir,
+};
 use self::ledger_init::sidecar_path;
 pub use self::roots::{
     RegisteredRootEntry, RootRegistryFile, load_root_registry, resolve_registered_root,
     save_root_registry, update_root_registry,
 };
+pub use self::sidecars::has_missing_sidecars;
+#[cfg(test)]
+pub(crate) use self::sidecars::{
+    CloseLockOutcomeKind, clear_recorded_close_lock_events, take_recorded_close_lock_events,
+};
 use crate::contract::{DomainError, ErrorCode, error_fits_floor};
-
-/// Message prefix of [`data_dir_read_only_error`].
-const DATA_DIR_READ_ONLY: &str = "engram data directory is read-only";
 
 /// Default local ledger storage cap (512 MiB, with 32 MiB reserved WAL headroom).
 pub const DEFAULT_LEDGER_STORAGE_CAP_BYTES: u64 = 512 * 1024 * 1024;
@@ -282,6 +291,14 @@ pub fn verify_private_path(path: &Path, expect_dir: bool) -> Result<(), DomainEr
             "failed to inspect storage path metadata",
         )
     })?;
+    verify_private_metadata(path, &meta, expect_dir)
+}
+
+fn verify_private_metadata(
+    path: &Path,
+    meta: &fs::Metadata,
+    expect_dir: bool,
+) -> Result<(), DomainError> {
     if meta.file_type().is_symlink() {
         return Err(refuse_path(
             ErrorCode::PermissionDenied,
@@ -337,13 +354,14 @@ pub fn verify_private_path(path: &Path, expect_dir: bool) -> Result<(), DomainEr
 }
 
 /// Verifies a SQLite database file and any existing `-wal` / `-shm` sidecars (including dangling
-/// symlinks) are private regular files owned by the current user.
+/// symlinks) are private regular files owned by the current user, using one `symlink_metadata`
+/// syscall per sidecar so concurrent WAL sidecar removal cannot trigger a TOCTOU I/O error.
 pub fn verify_db_and_sidecars(db_path: &Path) -> Result<(), DomainError> {
     verify_private_path(db_path, false)?;
     for suffix in ["-wal", "-shm"] {
         let sidecar = sidecar_path(db_path, suffix);
         match fs::symlink_metadata(&sidecar) {
-            Ok(_) => verify_private_path(&sidecar, false)?,
+            Ok(meta) => verify_private_metadata(&sidecar, &meta, false)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => {
                 return Err(DomainError::new(
@@ -360,174 +378,4 @@ pub fn verify_db_and_sidecars(db_path: &Path) -> Result<(), DomainError> {
 #[must_use]
 pub fn is_sqlite_disk_full(err: &rusqlite::Error) -> bool {
     matches!(err.sqlite_error_code(), Some(rusqlite::ErrorCode::DiskFull))
-}
-
-/// Computes a stable OS filesystem identity string for a canonical directory path.
-pub fn path_fs_identity(path: &Path) -> Result<String, DomainError> {
-    let meta = fs::metadata(path).map_err(|_| {
-        DomainError::new(ErrorCode::IoError, "failed to read root directory metadata")
-    })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        Ok(format!("unix:{}:{}", meta.dev(), meta.ino()))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = meta;
-        Ok(format!("path:{}", path.to_string_lossy()))
-    }
-}
-
-/// Derives deterministic project key (hex SHA-256) from canonical Git common dir or directory root.
-#[must_use]
-pub fn compute_project_key(git_common_dir: Option<&Path>, canonical_root: &Path) -> String {
-    let mut hasher = Sha256::new();
-    if let Some(common) = git_common_dir {
-        hasher.update(b"git:");
-        hasher.update(common.to_string_lossy().as_bytes());
-    } else {
-        hasher.update(b"dir:");
-        hasher.update(canonical_root.to_string_lossy().as_bytes());
-    }
-    hex::encode(hasher.finalize())
-}
-
-/// Derives deterministic short root ID (`wt-<16 hex>`) for one canonical worktree root.
-#[must_use]
-pub fn compute_root_id(canonical_root: &Path) -> String {
-    let digest = Sha256::digest(canonical_root.to_string_lossy().as_bytes());
-    format!("wt-{}", &hex::encode(digest)[..16])
-}
-
-/// Builds `ProjectPaths` for a `(data_dir, project_key, root_id, root_path)`.
-#[must_use]
-pub fn build_project_paths(
-    data_dir: PathBuf,
-    project_key: String,
-    root_id: String,
-    root_path: PathBuf,
-) -> ProjectPaths {
-    let project_dir = data_dir.join("projects").join(&project_key);
-    let ledger_db = project_dir.join("engram.db");
-    let maintenance_lock = project_dir.join("maintenance.lock");
-    let worktree_cache_dir = project_dir.join("worktrees").join(&root_id);
-    let cache_db = worktree_cache_dir.join("cache.db");
-    ProjectPaths {
-        data_dir,
-        project_key,
-        project_dir,
-        ledger_db,
-        maintenance_lock,
-        root_id,
-        root_path,
-        worktree_cache_dir,
-        cache_db,
-    }
-}
-
-/// RAII guard holding either a shared (normal client) or exclusive (`migrate`/`restore`) lock on
-/// `<project_dir>/maintenance.lock`.
-pub struct MaintenanceLockGuard {
-    _file: File,
-}
-
-impl MaintenanceLockGuard {
-    /// Acquires a non-blocking shared lock; returns `Busy` if an exclusive maintenance op is active.
-    /// `read_only` opens an existing lock file without write access and never creates it.
-    pub fn acquire_shared(lock_path: &Path, read_only: bool) -> Result<Self, DomainError> {
-        let file = open_lock_file(lock_path, read_only)?;
-        file.try_lock_shared().map_err(|_| {
-            DomainError::new(
-                ErrorCode::Busy,
-                "project maintenance lock is held exclusively; retry shortly",
-            )
-        })?;
-        Ok(Self { _file: file })
-    }
-
-    /// Acquires a non-blocking exclusive lock for `migrate`; fails with `Busy` if clients are open.
-    pub fn acquire_exclusive(lock_path: &Path) -> Result<Self, DomainError> {
-        let file = open_lock_file(lock_path, false)?;
-        file.try_lock().map_err(|_| {
-            DomainError::new(
-                ErrorCode::Busy,
-                "active clients hold the project open; quiesce clients before maintenance",
-            )
-        })?;
-        Ok(Self { _file: file })
-    }
-}
-
-/// Opens a lock file; read-write mode creates it (`0600`), read-only mode needs it to exist.
-pub(crate) fn open_lock_file(lock_path: &Path, read_only: bool) -> Result<File, DomainError> {
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    if !read_only {
-        opts.write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-    }
-    let file = opts
-        .open(lock_path)
-        .map_err(|e| lock_open_error(&e, read_only))?;
-    verify_private_path(lock_path, false)?;
-    Ok(file)
-}
-
-fn lock_open_error(err: &std::io::Error, read_only: bool) -> DomainError {
-    use std::io::ErrorKind;
-    match err.kind() {
-        ErrorKind::NotFound if read_only => DomainError::new(
-            ErrorCode::IoError,
-            "maintenance.lock is missing and --read-only never creates it; \
-             run one engram command with a writable data directory first",
-        ),
-        ErrorKind::ReadOnlyFilesystem | ErrorKind::PermissionDenied if !read_only => {
-            data_dir_read_only_error()
-        }
-        _ => DomainError::new(ErrorCode::IoError, "failed to open maintenance lock"),
-    }
-}
-
-/// Error for a write-mode open on an unwritable data directory (read-only mount or modes).
-fn data_dir_read_only_error() -> DomainError {
-    DomainError::new(
-        ErrorCode::PermissionDenied,
-        format!(
-            "{DATA_DIR_READ_ONLY}; pass --read-only for read commands, \
-             writes need a writable data directory"
-        ),
-    )
-}
-
-/// True when `err` came from [`data_dir_read_only_error`]; read commands may then reopen read-only.
-#[must_use]
-pub fn is_data_dir_read_only(err: &DomainError) -> bool {
-    err.code == ErrorCode::PermissionDenied && err.message.starts_with(DATA_DIR_READ_ONLY)
-}
-
-/// Fsyncs a directory for POSIX crash atomicity after renames, propagating errors on Unix.
-pub fn sync_dir(dir: &Path) -> Result<(), DomainError> {
-    #[cfg(unix)]
-    {
-        let f = File::open(dir)
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening dir for fsync"))?;
-        f.sync_all()
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "failed fsyncing directory"))?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = dir;
-    }
-    Ok(())
-}
-
-/// Computes file size in bytes, returning 0 if the file does not exist.
-#[must_use]
-pub fn file_size_or_zero(path: &Path) -> u64 {
-    fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }

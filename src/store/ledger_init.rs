@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::contract::{DomainError, ErrorCode, detect_secret};
 use crate::core::ledger::{SnapshotPreimage, hash_changes, hash_snapshot};
-use crate::store::ledger::{LedgerStore, SidecarKeeper, load_head_snapshot_tx};
+use crate::store::ledger::{LedgerStore, SidecarConnection, load_head_snapshot_tx};
 use crate::store::ledger_sets::seed_empty_sets;
 use crate::store::ledger_tx::insert_snapshot_row;
 use crate::store::migrations::{
@@ -53,12 +53,11 @@ impl LedgerStore {
         }
 
         verify_db_and_sidecars(&paths.ledger_db)?;
-        let _sidecars = SidecarKeeper::new(&paths.ledger_db);
-        let mut conn = Connection::open_with_flags(
+        let mut conn = SidecarConnection::open_writable(
             &paths.ledger_db,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening engram.db for init"))?;
+            "failed opening engram.db for init",
+        )?;
         conn.busy_timeout(Duration::from_millis(250))
             .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting busy_timeout"))?;
         verify_ledger_on_open(&conn)?;

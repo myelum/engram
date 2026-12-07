@@ -3,6 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::contract::responses::{BootHandoffHint, SymbolHit};
+use crate::contract::responses_impact::{
+    ImpactCacheStatus, ImpactCaller, ImpactCoChange, ImpactGate, ImpactLineBudget, ImpactSymbol,
+};
 use crate::contract::types::MemoryKind;
 use crate::contract::types_v16::{SettingKey, Settings};
 
@@ -145,7 +148,7 @@ pub struct MatchData {
     pub quirks_error: Option<String>,
 }
 
-/// Fixed-template test command suggestion for one changed path in `impact`.
+/// Fixed-template test command suggestion (and optional `--blast` radar) for one changed path in `impact`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImpactItem {
@@ -158,6 +161,47 @@ pub struct ImpactItem {
     pub commands: Vec<String>,
     #[serde(skip_serializing_if = "is_false")]
     pub unsafe_name: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_budget: Option<ImpactLineBudget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_status: Option<ImpactCacheStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub symbols: Option<Vec<ImpactSymbol>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub callers: Option<Vec<ImpactCaller>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub co_changed: Option<Vec<ImpactCoChange>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memories: Option<Vec<MatchItem>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gates: Option<Vec<ImpactGate>>,
+}
+
+impl ImpactItem {
+    /// Constructs a classic v1.6 `ImpactItem` with all additive `--blast` fields omitted.
+    #[must_use]
+    pub fn basic(
+        path: String,
+        manifest: Option<String>,
+        ecosystem: Option<String>,
+        commands: Vec<String>,
+        unsafe_name: bool,
+    ) -> Self {
+        Self {
+            path,
+            manifest,
+            ecosystem,
+            commands,
+            unsafe_name,
+            line_budget: None,
+            cache_status: None,
+            symbols: None,
+            callers: None,
+            co_changed: None,
+            memories: None,
+            gates: None,
+        }
+    }
 }
 
 /// Response payload for `impact`.
@@ -521,25 +565,19 @@ mod tests {
     fn impact_capture_quirks_and_commits_skip_empty_fields() {
         assert_eq!(to_json(&ImpactData::default()), serde_json::json!({}));
 
-        let safe_impact = ImpactItem {
-            path: "src/lib.rs".to_owned(),
-            manifest: None,
-            ecosystem: None,
-            commands: vec![],
-            unsafe_name: false,
-        };
+        let safe_impact = ImpactItem::basic("src/lib.rs".to_owned(), None, None, vec![], false);
         assert_eq!(
             to_json(&safe_impact),
             serde_json::json!({ "path": "src/lib.rs" })
         );
 
-        let unsafe_impact = ImpactItem {
-            path: "src/lib.rs".to_owned(),
-            manifest: Some("Cargo.toml".to_owned()),
-            ecosystem: Some("cargo".to_owned()),
-            commands: vec!["cargo nextest run -p engram".to_owned()],
-            unsafe_name: true,
-        };
+        let unsafe_impact = ImpactItem::basic(
+            "src/lib.rs".to_owned(),
+            Some("Cargo.toml".to_owned()),
+            Some("cargo".to_owned()),
+            vec!["cargo nextest run -p engram".to_owned()],
+            true,
+        );
         assert_eq!(
             to_json(&ImpactData {
                 items: vec![unsafe_impact],

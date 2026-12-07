@@ -374,6 +374,121 @@ class EngramElrContextTest(unittest.TestCase):
                 self.assertNotIn("reranked via `decide rerank-engram`", ctx)
                 self.assertIn(raw_boot, ctx)
 
+    def test_rejects_float_version_bool_version_and_non_dict_hot_elements(self) -> None:
+        """Cross-Wave P2-1: match engram-reflex envelope.rs strict v == int(1) & object-only data.hot."""
+        raw_boot = _make_boot(12)
+        p2_bad_outputs = [
+            json.dumps({"ok": True, "packet": {"v": 1.0, "ok": True, "data": {"hot": []}}, "stats": {}}),
+            json.dumps({"ok": True, "packet": {"v": True, "ok": True, "data": {"hot": []}}, "stats": {}}),
+            json.dumps({"ok": True, "packet": {"v": 1, "ok": True, "data": {"hot": ["not-a-dict"]}}, "stats": {}}),
+            json.dumps({"ok": True, "packet": {"v": 1, "ok": True, "data": {"hot": [123]}}, "stats": {}}),
+            json.dumps({"ok": True, "packet": {"v": 1, "ok": True, "data": {"hot": [None]}}, "stats": {}}),
+            json.dumps(
+                {
+                    "ok": True,
+                    "packet": {"v": 1, "ok": True, "data": {"hot": [{"id": "DEC-1"}, "bad-item"]}},
+                    "stats": {},
+                }
+            ),
+        ]
+        self.assertFalse(self.mod._is_valid_engram_v1_packet({"v": 1.0, "ok": True, "data": {"hot": []}}))
+        self.assertFalse(self.mod._is_valid_engram_v1_packet({"v": True, "ok": True, "data": {"hot": []}}))
+        self.assertFalse(self.mod._is_valid_engram_v1_packet({"v": 1, "ok": True, "data": {"hot": ["x"]}}))
+        self.assertTrue(self.mod._is_valid_engram_v1_packet({"v": 1, "ok": True, "data": {"hot": [{"id": "D1"}]}}))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for payload_stdout in p2_bad_outputs:
+                stderr = io.StringIO()
+                with (
+                    mock.patch.dict(os.environ, {}, clear=True),
+                    mock.patch.object(self.mod, "_run_engram_boot", return_value=(0, raw_boot)),
+                    mock.patch.object(self.mod, "git_dirty_context", return_value=([], 0)),
+                    mock.patch.object(
+                        self.mod.subprocess,
+                        "run",
+                        return_value=mock.Mock(returncode=0, stdout=payload_stdout, stderr=""),
+                    ),
+                    contextlib.redirect_stderr(stderr),
+                ):
+                    out = self.mod.build_claude_hook_output(
+                        {"cwd": tmpdir},
+                        engram_bin="/usr/bin/engram",
+                        decide_bin="/usr/bin/decide",
+                    )
+                self.assertIn("WARNING: decide rerank-engram returned an invalid packet envelope", stderr.getvalue())
+                ctx = out["hookSpecificOutput"]["additionalContext"]
+                self.assertNotIn("reranked via `decide rerank-engram`", ctx)
+                self.assertIn(raw_boot, ctx)
+
+    def test_emits_non_blocking_wal_telemetry_and_fails_open(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_engram = pathlib.Path(tmpdir) / "engram"
+            fake_engram.write_text("#!/bin/sh\n", encoding="utf-8")
+            fake_engram.chmod(fake_engram.stat().st_mode | stat.S_IXUSR)
+
+            raw_boot = _make_boot(12)
+            raw_obj = json.loads(raw_boot)
+            pruned_packet = {"v": 1, "ok": True, "data": {"hot": raw_obj["data"]["hot"][:3]}}
+            rr_stdout = json.dumps(
+                {
+                    "ok": True,
+                    "packet": pruned_packet,
+                    "stats": {
+                        "latency_ms": 180,
+                        "kept": 3,
+                        "total_hot": 12,
+                        "provider": "openrouter",
+                        "model": "perplexity/pplx-decider-v1.3:free",
+                        "fallback_used": False,
+                    },
+                }
+            )
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch.object(self.mod, "_run_engram_boot", return_value=(0, raw_boot)),
+                mock.patch.object(self.mod, "git_dirty_context", return_value=([], 0)),
+                mock.patch.object(
+                    self.mod.subprocess,
+                    "run",
+                    return_value=mock.Mock(returncode=0, stdout=rr_stdout, stderr=""),
+                ),
+                mock.patch.object(self.mod.subprocess, "Popen") as popen_mock,
+            ):
+                out = self.mod.build_claude_hook_output(
+                    {"cwd": tmpdir},
+                    engram_bin=str(fake_engram),
+                    decide_bin="/usr/bin/decide",
+                )
+            self.assertIn("reranked via `decide rerank-engram`", out["hookSpecificOutput"]["additionalContext"])
+            popen_mock.assert_called_once()
+            tel_cmd = popen_mock.call_args.args[0]
+            self.assertEqual(tel_cmd[0], str(fake_engram))
+            self.assertIn("telemetry", tel_cmd)
+            self.assertIn("record", tel_cmd)
+            self.assertIn("rerank", tel_cmd)
+            self.assertIn("perplexity/pplx-decider-v1.3:free", tel_cmd)
+
+            # ENGRAM_TELEMETRY_DISABLE=1 skips telemetry cleanly.
+            with (
+                mock.patch.dict(os.environ, {"ENGRAM_TELEMETRY_DISABLE": "1"}, clear=True),
+                mock.patch.object(self.mod.subprocess, "Popen") as popen_disabled,
+            ):
+                self.mod._emit_telemetry_async(
+                    str(fake_engram), tmpdir, kind="rerank", backend="openrouter",
+                    model=None, raw_tokens=100, emitted_tokens=20, latency_ms=10,
+                )
+            popen_disabled.assert_not_called()
+
+            # Popen OSError fails open without raising.
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch.object(self.mod.subprocess, "Popen", side_effect=OSError("spawn failed")),
+            ):
+                self.mod._emit_telemetry_async(
+                    str(fake_engram), tmpdir, kind="rerank", backend="openrouter",
+                    model=None, raw_tokens=100, emitted_tokens=20, latency_ms=10,
+                )
+
     def test_main_fails_safe_on_malformed_stdin_and_missing_binaries(self) -> None:
         for bad_stdin in ("{not valid json", "[]", ""):
             stdout = io.StringIO()

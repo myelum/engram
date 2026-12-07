@@ -132,11 +132,17 @@ impl MatchArgs {
     }
 }
 
-/// Arguments for `impact` (emit fixed-template test commands for changed file paths).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+const fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Arguments for `impact` (emit fixed-template test commands and optional `--blast` radar for changed file paths).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ImpactArgs {
     pub paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub blast: bool,
 }
 
 impl ImpactArgs {
@@ -431,17 +437,36 @@ mod tests {
         assert!(
             ImpactArgs {
                 paths: vec!["src/lib.rs".to_owned(); 32],
+                blast: false,
             }
             .validate()
             .is_ok()
         );
         assert_eq!(
-            ImpactArgs { paths: vec![] }.validate().unwrap_err().code,
+            serde_json::to_value(&ImpactArgs {
+                paths: vec!["src/lib.rs".to_owned()],
+                blast: false,
+            })
+            .unwrap(),
+            serde_json::json!({ "paths": ["src/lib.rs"] })
+        );
+        let parsed_blast: ImpactArgs =
+            serde_json::from_str(r#"{"paths":["src/lib.rs"],"blast":true}"#).unwrap();
+        assert!(parsed_blast.blast);
+        assert_eq!(
+            ImpactArgs {
+                paths: vec![],
+                blast: false,
+            }
+            .validate()
+            .unwrap_err()
+            .code,
             ErrorCode::InvalidInput
         );
         assert_eq!(
             ImpactArgs {
                 paths: vec!["src/lib.rs".to_owned(); 33],
+                blast: false,
             }
             .validate()
             .unwrap_err()

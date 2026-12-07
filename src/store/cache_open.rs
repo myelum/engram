@@ -2,17 +2,19 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
-use uuid::Uuid;
+use rusqlite::{Connection, OpenFlags};
 
 use crate::contract::{DomainError, ErrorCode};
 use crate::store::cache::{
     CACHE_APPLICATION_ID, CACHE_FORMAT_VERSION, WorktreeCache, is_sqlite_busy,
 };
-use crate::store::cache_rows::CACHE_SCHEMA_SQL;
-use crate::store::ledger::SidecarKeeper;
+use crate::store::cache_rows::create_cache_db;
+use crate::store::ledger::{
+    SidecarCloseLockOutcome, SidecarConnection, acquire_sidecar_close_shared_until,
+    ensure_sidecar_close_lock, has_missing_sidecars,
+};
 use crate::store::ledger_init::sidecar_path;
 use crate::store::{
     ensure_private_dir, open_private_file_create, verify_db_and_sidecars, verify_private_path,
@@ -42,6 +44,38 @@ impl WorktreeCache {
         root_id: &str,
         read_only: bool,
     ) -> Result<CacheOpenResult, DomainError> {
+        Self::open_existing_mode(db_path, project_id, root_id, read_only, false, None)
+    }
+
+    /// Strictly coordinated read-only open for `impact --blast`: refuses missing WAL sidecars
+    /// without creating them and opens with coordinated `SQLITE_OPEN_READ_ONLY` (`INV-3e66e624`).
+    pub fn open_strict_read_only(
+        db_path: &Path,
+        project_id: &str,
+        root_id: &str,
+    ) -> Result<CacheOpenResult, DomainError> {
+        Self::open_existing_mode(db_path, project_id, root_id, true, true, None)
+    }
+
+    /// Deadline-bounded variant of [`Self::open_strict_read_only`]: returns `Busy` if
+    /// `cache.db.close.lock` remains exclusively contended past `deadline`.
+    pub fn open_strict_read_only_until(
+        db_path: &Path,
+        project_id: &str,
+        root_id: &str,
+        deadline: Option<Instant>,
+    ) -> Result<CacheOpenResult, DomainError> {
+        Self::open_existing_mode(db_path, project_id, root_id, true, true, deadline)
+    }
+
+    fn open_existing_mode(
+        db_path: &Path,
+        project_id: &str,
+        root_id: &str,
+        read_only: bool,
+        require_existing_sidecars: bool,
+        close_deadline: Option<Instant>,
+    ) -> Result<CacheOpenResult, DomainError> {
         #[cfg(test)]
         std::thread::sleep(TEST_OPEN_DELAY.get());
         let Some(parent) = db_path.parent() else {
@@ -62,8 +96,33 @@ impl WorktreeCache {
         if !db_path.exists() {
             return Ok(CacheOpenResult::NeedsRebuild);
         }
+        let _close_lock = if require_existing_sidecars {
+            match acquire_sidecar_close_shared_until(db_path, close_deadline)? {
+                SidecarCloseLockOutcome::Locked(guard) => Some(guard),
+                SidecarCloseLockOutcome::Busy => return Ok(CacheOpenResult::Busy),
+                SidecarCloseLockOutcome::Missing => {
+                    return Ok(CacheOpenResult::Unreadable(unreadable_cache_error(
+                        "cache.db.close.lock is missing and read-only mode creates no files",
+                    )));
+                }
+            }
+        } else {
+            None
+        };
         verify_db_and_sidecars(db_path)?;
-        open_and_check_handle(db_path, project_id, root_id, read_only, lock_file)
+        if require_existing_sidecars && has_missing_sidecars(db_path) {
+            return Ok(CacheOpenResult::Unreadable(unreadable_cache_error(
+                "cache.db WAL sidecars (-wal/-shm) are missing; run `engram index` with a writable data directory",
+            )));
+        }
+        open_and_check_handle(
+            db_path,
+            project_id,
+            root_id,
+            read_only,
+            require_existing_sidecars,
+            lock_file,
+        )
     }
 
     /// Acquires an exclusive lifecycle lock (`cache.lock`), double-checks whether a concurrent
@@ -134,50 +193,6 @@ impl WorktreeCache {
     }
 }
 
-/// Writes the schema and `cache_meta` into the empty file at `db_path`. The caller holds the
-/// exclusive `cache.lock`.
-///
-/// Everything after the connection pragmas commits once: an interrupted creation leaves a file
-/// without an application id, which the next open rebuilds. One commit per statement also cost an
-/// fsync each (about 180 ms on btrfs).
-fn create_cache_db(db_path: &Path, project_id: &str, root_id: &str) -> Result<(), DomainError> {
-    // Declared before `conn`: the writable close deletes the sidecars, then the keeper restores them.
-    let _sidecars = SidecarKeeper::new(db_path);
-    let mut conn = Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|_| DomainError::new(ErrorCode::IoError, "failed creating worktree cache.db"))?;
-    conn.busy_timeout(Duration::from_millis(0))
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting cache timeout"))?;
-    conn.execute_batch(
-        "PRAGMA foreign_keys = ON;\
-         PRAGMA journal_mode = WAL;\
-         PRAGMA synchronous = FULL;\
-         PRAGMA wal_autocheckpoint = 1000;",
-    )
-    .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting cache PRAGMAs"))?;
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed starting cache setup"))?;
-    tx.execute_batch(CACHE_SCHEMA_SQL)
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed initializing cache schema"))?;
-    tx.pragma_update(None, "application_id", CACHE_APPLICATION_ID)
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting cache app_id"))?;
-    tx.pragma_update(None, "user_version", CACHE_FORMAT_VERSION)
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed setting cache user_version"))?;
-
-    let incarnation = Uuid::new_v4().hyphenated().to_string();
-    tx.execute(
-        "INSERT INTO cache_meta (singleton, project_id, root_id, format_version, incarnation, generation, next_file_gen, discovery_phase, discovery_cursor, baseline_id)
-         VALUES (1, ?1, ?2, ?3, ?4, 1, 1, 'tracked', '', '')",
-        params![project_id, root_id, CACHE_FORMAT_VERSION, incarnation],
-    )
-    .map_err(|_| DomainError::new(ErrorCode::IoError, "failed inserting cache_meta"))?;
-    tx.commit()
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "failed committing cache setup"))
-}
-
 enum LockedRecheck {
     Healthy,
     Busy,
@@ -202,7 +217,7 @@ fn recheck_existing_cache_locked(
         };
     }
     let check_lock = open_cache_lock_file(lock_path, false)?;
-    match open_and_check_handle(db_path, project_id, root_id, false, check_lock)? {
+    match open_and_check_handle(db_path, project_id, root_id, false, false, check_lock)? {
         CacheOpenResult::Ready(c) => {
             let healthy = !deep_verify || verify_cache_tables_healthy(&c.conn);
             Ok(if healthy {
@@ -262,6 +277,7 @@ fn open_and_check_handle(
     project_id: &str,
     root_id: &str,
     read_only: bool,
+    require_existing_sidecars: bool,
     lock_file: File,
 ) -> Result<CacheOpenResult, DomainError> {
     let flags = if read_only {
@@ -269,22 +285,19 @@ fn open_and_check_handle(
     } else {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
     };
-    // Declared before the handle, so a failed attempt also closes the connection first.
-    let sidecars = (!read_only).then(|| SidecarKeeper::new(db_path));
-    // A read-only open blocked by missing WAL sidecars retries once after 10 ms, giving a
-    // concurrent writable close time to restore them (`SidecarKeeper`). The block can surface
-    // at open or at the first read, so the whole attempt is retried.
+    let mut close_lock = (!read_only)
+        .then(|| ensure_sidecar_close_lock(db_path))
+        .transpose()?;
     let attempt = retry_sidecar_block_once(
         db_path,
-        read_only,
-        || open_and_check_inner(db_path, project_id, root_id, flags),
+        read_only && !require_existing_sidecars,
+        || open_and_check_inner(db_path, project_id, root_id, flags, close_lock.take()),
         || std::thread::sleep(Duration::from_millis(10)),
     );
     match attempt {
         Ok(conn) => Ok(CacheOpenResult::Ready(WorktreeCache {
             conn,
             db_path: db_path.to_path_buf(),
-            _sidecars: sidecars,
             _lifecycle_lock: lock_file,
         })),
         Err(OpenCheckErr::Rebuild) => Ok(CacheOpenResult::NeedsRebuild),
@@ -299,8 +312,13 @@ fn open_and_check_inner(
     project_id: &str,
     root_id: &str,
     flags: OpenFlags,
-) -> Result<Connection, OpenCheckErr> {
-    let conn = Connection::open_with_flags(db_path, flags).map_err(OpenCheckErr::Sqlite)?;
+    close_lock: Option<File>,
+) -> Result<SidecarConnection, OpenCheckErr> {
+    let raw = Connection::open_with_flags(db_path, flags).map_err(OpenCheckErr::Sqlite)?;
+    let conn = match close_lock {
+        Some(lock) => SidecarConnection::writable(raw, db_path, lock),
+        None => SidecarConnection::readonly(raw),
+    };
     if conn.busy_timeout(Duration::from_millis(0)).is_err() {
         return Err(OpenCheckErr::Rebuild);
     }

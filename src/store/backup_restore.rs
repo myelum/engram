@@ -8,7 +8,7 @@ use rusqlite::backup::Backup;
 use rusqlite::{Connection, OpenFlags, params};
 
 use crate::contract::{DomainError, ErrorCode};
-use crate::store::ledger::{SidecarKeeper, keep_sidecars};
+use crate::store::ledger::{SidecarConnection, ensure_sidecar_close_lock, keep_sidecars};
 use crate::store::ledger_check::deep_check_conn;
 use crate::store::migrations::{
     apply_pending_migrations, configure_ledger_connection, verify_ledger_at_version,
@@ -117,12 +117,11 @@ pub fn run_operator_migrate(
         uuid::Uuid::new_v4()
     ));
 
-    let _sidecars = SidecarKeeper::new(ledger_db);
-    let mut conn = Connection::open_with_flags(
+    let mut conn = SidecarConnection::open_writable(
         ledger_db,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|_| DomainError::new(ErrorCode::IoError, "failed opening ledger for migrate"))?;
+        "failed opening ledger for migrate",
+    )?;
     configure_ledger_connection(&conn)?;
     let src_ver: i32 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
@@ -250,6 +249,7 @@ fn stage_and_fence_restore(
     drop(conn);
     verify_db_and_sidecars(&dest_db)?;
     keep_sidecars(&dest_db);
+    let _ = ensure_sidecar_close_lock(&dest_db)?;
     sync_dir(staging_dir)?;
     Ok(new_epoch)
 }
