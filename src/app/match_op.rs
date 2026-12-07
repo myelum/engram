@@ -404,8 +404,9 @@ mod tests {
         let mut ro = AppDispatcher::open_strict_read_only(paths, Arc::new(FixedClock)).unwrap();
 
         // machine_quirks is off (default): `INV` is the final predicate, starts BEFORE the 30 ms
-        // deadline, and expires inside the contended cache close-lock wait.
+        // deadline, and expires actively inside `acquire_sidecar_close_shared_until`'s lock wait.
         reset_probe_counters();
+        crate::store::clear_recorded_close_lock_events();
         let deadline = Instant::now() + Duration::from_millis(30);
         let resp = matched(&mut ro, "src/a.rs", deadline);
         drop(held_lock);
@@ -420,9 +421,12 @@ mod tests {
             "final predicate must observe deadline expiry AFTER evaluation returns"
         );
         assert_eq!(
-            ro.source.take_recorded_recall_open_deadlines(),
-            vec![Some(deadline)],
-            "match_before must forward its exact deadline into open_cache_for_recall_until"
+            crate::store::take_recorded_close_lock_events(),
+            vec![(
+                Some(deadline),
+                crate::store::CloseLockOutcomeKind::BusyInWait
+            )],
+            "final predicate must expire actively inside the close-lock wait using exact deadline"
         );
         assert_eq!(
             resp["truncated"], true,
@@ -491,24 +495,23 @@ mod tests {
             .map(|lm| lm.memory)
             .collect();
 
-        // Enter the inner `open_cache_for_recall_until` BEFORE deadline expiry with a concrete
-        // shared deadline; verify exact `Instant` propagation and single cache-open attempt.
+        // Enter the inner `acquire_sidecar_close_shared_until` BEFORE deadline expiry with a
+        // concrete shared deadline; verify exact `Instant` + `BusyInWait` and single wait loop.
         reset_probe_counters();
+        crate::store::clear_recorded_close_lock_events();
         let shared_deadline = Instant::now() + Duration::from_millis(30);
         let probes = super::Probes::with_deadline(&ro.source, shared_deadline);
         let candidates = probes.matches(&live, "src/a.rs", T0);
         drop(held_lock);
 
         let (entered, expired_after_eval) = probe_counters();
+        assert_eq!((entered, expired_after_eval), (1, 1));
         assert_eq!(
-            entered, 1,
-            "only the first predicate should enter before deadline; predicates 2 & 3 must short-circuit"
-        );
-        assert_eq!(expired_after_eval, 1);
-        assert_eq!(
-            ro.source.take_recorded_recall_open_deadlines(),
-            vec![Some(shared_deadline)],
-            "inner open_cache_for_recall_until must receive the exact shared deadline once"
+            crate::store::take_recorded_close_lock_events(),
+            vec![(
+                Some(shared_deadline),
+                crate::store::CloseLockOutcomeKind::BusyInWait
+            )],
         );
         assert!(probes.skipped.get(), "deadline expiry must set skipped");
         assert_eq!(candidates.len(), 3);
@@ -516,7 +519,6 @@ mod tests {
             candidates
                 .iter()
                 .all(|c| c.item.status == Some(crate::contract::PredicateStatus::Unknown)),
-            "all 3 predicates must degrade to unknown under contention"
         );
     }
 }

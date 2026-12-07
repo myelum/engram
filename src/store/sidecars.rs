@@ -52,6 +52,11 @@ pub(crate) enum SidecarCloseLockOutcome {
     Busy,
 }
 
+#[cfg(test)]
+pub(crate) use self::tests::{
+    CloseLockOutcomeKind, clear_recorded_close_lock_events, take_recorded_close_lock_events,
+};
+
 /// Opens an existing `<db>.close.lock` read-only (never creating files) and acquires a shared
 /// flock, optionally bounded by `deadline`.
 ///
@@ -65,12 +70,18 @@ pub(crate) fn acquire_sidecar_close_shared_until(
     if let Some(limit) = deadline
         && Instant::now() >= limit
     {
+        #[cfg(test)]
+        tests::record_close_lock_event(deadline, CloseLockOutcomeKind::BusyBeforeWait);
         return Ok(SidecarCloseLockOutcome::Busy);
     }
     let lock_path = sidecar_close_lock_path(db);
     let file = match OpenOptions::new().read(true).open(&lock_path) {
         Ok(f) => f,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(SidecarCloseLockOutcome::Missing),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            #[cfg(test)]
+            tests::record_close_lock_event(deadline, CloseLockOutcomeKind::Missing);
+            return Ok(SidecarCloseLockOutcome::Missing);
+        }
         Err(_) => {
             return Err(DomainError::new(
                 ErrorCode::IoError,
@@ -81,6 +92,8 @@ pub(crate) fn acquire_sidecar_close_shared_until(
     verify_private_path(&lock_path, false)?;
     match file.try_lock_shared() {
         Ok(()) => {
+            #[cfg(test)]
+            tests::record_close_lock_event(deadline, CloseLockOutcomeKind::Locked);
             return Ok(SidecarCloseLockOutcome::Locked(SidecarCloseReadGuard {
                 _file: file,
             }));
@@ -95,10 +108,19 @@ pub(crate) fn acquire_sidecar_close_shared_until(
     }
     #[cfg(test)]
     tests::notify_reader_blocked(db);
+    wait_sidecar_close_shared_until(file, deadline)
+}
+
+fn wait_sidecar_close_shared_until(
+    file: File,
+    deadline: Option<Instant>,
+) -> Result<SidecarCloseLockOutcome, DomainError> {
     let Some(limit) = deadline else {
         loop {
             match file.lock_shared() {
                 Ok(()) => {
+                    #[cfg(test)]
+                    tests::record_close_lock_event(deadline, CloseLockOutcomeKind::Locked);
                     return Ok(SidecarCloseLockOutcome::Locked(SidecarCloseReadGuard {
                         _file: file,
                     }));
@@ -116,15 +138,21 @@ pub(crate) fn acquire_sidecar_close_shared_until(
     loop {
         let now = Instant::now();
         if now >= limit {
+            #[cfg(test)]
+            tests::record_close_lock_event(Some(limit), CloseLockOutcomeKind::BusyInWait);
             return Ok(SidecarCloseLockOutcome::Busy);
         }
         let rem = limit.saturating_duration_since(now);
         std::thread::sleep(rem.min(Duration::from_millis(1)));
         if Instant::now() >= limit {
+            #[cfg(test)]
+            tests::record_close_lock_event(Some(limit), CloseLockOutcomeKind::BusyInWait);
             return Ok(SidecarCloseLockOutcome::Busy);
         }
         match file.try_lock_shared() {
             Ok(()) => {
+                #[cfg(test)]
+                tests::record_close_lock_event(Some(limit), CloseLockOutcomeKind::Locked);
                 return Ok(SidecarCloseLockOutcome::Locked(SidecarCloseReadGuard {
                     _file: file,
                 }));
@@ -428,9 +456,32 @@ mod tests {
 
     type PathHook = Box<dyn FnOnce(&Path)>;
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum CloseLockOutcomeKind {
+        Locked,
+        Missing,
+        BusyBeforeWait,
+        BusyInWait,
+    }
+
     thread_local! {
         static WRITER_MID_CLOSE_HOOK: RefCell<Option<PathHook>> = RefCell::new(None);
         static READER_BLOCKED_HOOK: RefCell<Option<PathHook>> = RefCell::new(None);
+        static RECORDED_CLOSE_LOCK_EVENTS: RefCell<Vec<(Option<Instant>, CloseLockOutcomeKind)>> =
+            const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn record_close_lock_event(deadline: Option<Instant>, kind: CloseLockOutcomeKind) {
+        RECORDED_CLOSE_LOCK_EVENTS.with(|cell| cell.borrow_mut().push((deadline, kind)));
+    }
+
+    pub(crate) fn clear_recorded_close_lock_events() {
+        RECORDED_CLOSE_LOCK_EVENTS.with(|cell| cell.borrow_mut().clear());
+    }
+
+    pub(crate) fn take_recorded_close_lock_events() -> Vec<(Option<Instant>, CloseLockOutcomeKind)>
+    {
+        RECORDED_CLOSE_LOCK_EVENTS.with(|cell| std::mem::take(&mut *cell.borrow_mut()))
     }
 
     pub(super) fn notify_writer_mid_close(db: &Path) {

@@ -175,8 +175,6 @@ impl SourceEngine {
         allow_cache_refresh: bool,
         deadline: Option<Instant>,
     ) -> Result<CacheOpenResult, DomainError> {
-        #[cfg(test)]
-        self.recall_open_deadlines.borrow_mut().push(deadline);
         self.drop_warm_cache();
         if !allow_cache_refresh && self.strict_zero_write {
             let effective_deadline =

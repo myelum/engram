@@ -64,8 +64,6 @@ pub struct SourceEngine {
     pub(super) git: GitWorktreeInfo,
     pub(super) strict_zero_write: bool,
     pub(super) warm_cache: std::cell::RefCell<Option<(bool, WorktreeCache)>>,
-    #[cfg(test)]
-    pub(super) recall_open_deadlines: std::cell::RefCell<Vec<Option<Instant>>>,
 }
 
 impl SourceEngine {
@@ -87,14 +85,7 @@ impl SourceEngine {
             git,
             strict_zero_write: false,
             warm_cache: std::cell::RefCell::new(None),
-            #[cfg(test)]
-            recall_open_deadlines: std::cell::RefCell::new(Vec::new()),
         })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn take_recorded_recall_open_deadlines(&self) -> Vec<Option<Instant>> {
-        std::mem::take(&mut *self.recall_open_deadlines.borrow_mut())
     }
 
     /// Enables strict zero-write coordinated `SQLITE_OPEN_READ_ONLY` + `.close.lock` opens
