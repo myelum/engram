@@ -282,4 +282,4 @@ Copyright 2026 Myelum contributors. The `license` field in `Cargo.toml` is `MIT 
 
 ---
 
-[Architecture](docs/ARCHITECTURE.md) · [Benchmark Report](docs/BENCHMARK-REPORT.md) · [Roadmap](docs/ROADMAP.md) · [License](#license) · [Original RECON notes](docs/archive/recon/README.md)
+[Architecture](docs/ARCHITECTURE.md) · [Benchmark Report](docs/BENCHMARK-REPORT.md) · [Roadmap](docs/ROADMAP.md) · [License](#license)

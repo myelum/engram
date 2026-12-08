@@ -1,5 +1,5 @@
 /**
- * Read-only Bun HTTP server for Engram's public product showcase (`engram.erzago.duckdns.org`).
+ * Read-only Bun HTTP server for Engram's public product showcase.
  * Serves the static Vite bundle alongside strictly safe aggregate telemetry (`/api/overview`,
  * `/api/health`).
  */

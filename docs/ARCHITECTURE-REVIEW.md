@@ -1,6 +1,6 @@
 # Architecture Review: `engram` v1.0
 
-**Target document:** [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) (cross-checked against [`README.md`](../README.md), [`docs/ROADMAP.md`](ROADMAP.md), and [`docs/archive/recon/`](archive/recon/README.md))  
+**Target document:** [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) (cross-checked against [`README.md`](../README.md) and [`docs/ROADMAP.md`](ROADMAP.md))  
 **Date:** 2026-11-27  
 **Summary:** The systems foundation (ledger/cache semantic split, deterministic integer decay, fenced live leases, trust boundaries, and honest benchmark methodology) is strong. Before locking v1.0 or writing code, however, several structural performance/contract issues, an over-scoped v1.0 runner/hook block, and key usability gaps (starting with the inability to search stored memory) should be resolved.
 
